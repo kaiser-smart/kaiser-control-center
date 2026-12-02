@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+// Match the historical scheduled event; synthetic source timestamps are intentional.
+const originalDateNow = Date.now;
+Date.now = () => Date.parse("2026-07-16T08:05:00.000Z");
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import { runCollectionDailyRoutePreparationAutomation } from "../functions/_lib/collection-routes-automation-runner.js";
+import { prepareCollectionDailyRouteDraftsAutomation } from "../functions/_lib/collection-daily-routes-store.js";
 
 class D1Statement {
   constructor(database, sql, values = []) { this.database = database; this.sql = sql; this.values = values; }
@@ -30,6 +34,7 @@ class D1Database {
 }
 
 const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0001_create_users.sql",
   "../migrations/0002_add_user_manager.sql",
@@ -88,6 +93,13 @@ for (let index = 1; index <= 9; index += 1) {
 
 const env = { SMART_ODPADY_DB: db, DB_CORE: db, DB_AUDIT: db, DB_ARCHIVE: db };
 const scheduledTime = new Date("2026-07-16T08:05:00.000Z").getTime();
+// A future source clock is unverified, even though its age is below the upper limit.
+sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-phase1b'").run('2026-07-16T09:00:00.000Z');
+const future = await prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) });
+assert.equal(future.status, 'skipped');
+assert.equal(future.reason, 'snapshot_stale');
+assert.equal(sqlite.prepare('SELECT count(*) AS n FROM collection_daily_route_runs').get().n, 0);
+sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-phase1b'").run('2026-07-16T08:00:00.000Z');
 const first = await runCollectionDailyRoutePreparationAutomation(env, {
   scheduledTime,
   cron: "*/15 * * * *",
@@ -116,3 +128,5 @@ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_rout
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM module_automation_runs WHERE rule_id = 'collection-routes-daily-draft-preparation-phase1b'").get().count, 1);
 
 console.log("collection routes cloud preparation tests passed");
+
+Date.now = originalDateNow;

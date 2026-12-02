@@ -114,7 +114,7 @@ function compactTables(shell, state) {
     // Multi-span calendars keep their existing structure; permission inputs stay in their original form.
     if (table.querySelector('th[colspan], th[rowspan]') || /calendar/.test(table.className)) return;
     const headers = [...table.querySelectorAll('thead th, [role="columnheader"]')].map(node => node.textContent.trim());
-    const rows = [...table.querySelectorAll('tbody > tr, .fleet-table__row, .fleet-work-table__row')].filter(row => !row.querySelector('td[colspan]'));
+    const rows = [...table.querySelectorAll('tbody > tr, .fleet-table__row, .fleet-work-table__row')].filter(row => row.closest('table, .fleet-table, .fleet-work-table') === table && !row.querySelector('td[colspan]'));
     table.classList.add('mobile-records');
     rows.forEach((row, rowIndex) => {
       const cells = [...row.children].filter(cell => cell.matches('td, [role="cell"]'));

@@ -78,6 +78,7 @@ assert.equal(
 );
 
 const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 sqlite.exec(readFileSync(new URL("../migrations/0015_create_module_rules.sql", import.meta.url), "utf8"));
 sqlite.exec(readFileSync(new URL("../migrations/0017_create_collection_routes_phase1a.sql", import.meta.url), "utf8"));
 sqlite.exec(readFileSync(new URL("../migrations/0038_create_collection_daily_routes.sql", import.meta.url), "utf8"));

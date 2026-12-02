@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {assertCollectionRoutesRefreshCapacity} from '../functions/_lib/collection-routes-refresh-capacity.js';
+const db=size=>({prepare:()=>({all:async()=>({meta:{size_after:size}})})});
+const env={DB_CORE:db(300000000),DB_AUDIT:db(3100000000),DB_ARCHIVE:db(6500000000),D1_CAPACITY_BLOCK_BULK_WRITES:'true'};
+const input={rows:3500,bytes:5000000};
+await assert.rejects(assertCollectionRoutesRefreshCapacity(env,input),e=>e.code==='collection_routes_refresh_capacity_blocked');
+env.COLLECTION_ROUTES_BOUNDED_REFRESH_ENABLED='true';
+await assertCollectionRoutesRefreshCapacity(env,input);
+await assert.rejects(assertCollectionRoutesRefreshCapacity(env,{...input,rows:10001}),e=>e.code==='collection_routes_refresh_payload_limit');
+await assert.rejects(assertCollectionRoutesRefreshCapacity(env,{...input,bytes:40*1024*1024}),e=>e.code==='collection_routes_refresh_payload_limit');
+await assert.rejects(assertCollectionRoutesRefreshCapacity({...env,DB_ARCHIVE:db(6990000000)},input),e=>e.code==='collection_routes_refresh_target_full');
+await assert.rejects(assertCollectionRoutesRefreshCapacity({...env,DB_ARCHIVE:db(undefined)},input),e=>e.code==='collection_routes_refresh_capacity_unverified');
+await assertCollectionRoutesRefreshCapacity({...env,DB_ARCHIVE:db(6990000000)},{...input,unchanged:true});
+console.log('Bounded Vistos refresh: scoped opt-in, payload and measured capacity limits passed.');

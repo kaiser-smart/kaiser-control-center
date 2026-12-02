@@ -1,3 +1,4 @@
+import { assertCollectionRoutesRefreshCapacity } from "./collection-routes-refresh-capacity.js";
 import { getModuleDatabase } from "./databases.js";
 const VISTOS_NOT_CONFIGURED_MESSAGE = "Vistos API není nakonfigurováno";
 export const COLLECTION_ROUTES_MANUAL_IMPORT_MAX_FILE_SIZE_BYTES = 1024 * 1024;
@@ -4666,7 +4667,7 @@ function buildVistosKommunalRouteDraftRows(mappedRows) {
     .slice(0, 80);
 }
 
-async function persistCollectionRoutesImportPreview(env, user, preview, {
+export async function persistCollectionRoutesImportPreview(env, user, preview, {
   phase,
   mode,
   source,
@@ -4684,10 +4685,10 @@ async function persistCollectionRoutesImportPreview(env, user, preview, {
   const createdAt = nowIso();
   const batchId = randomId("collection-import-batch");
   const siteIds = new Map();
-  const maxPersistRows = Number.isFinite(Number(persistRowsLimit)) && Number(persistRowsLimit) >= 0
+  const maxPersistRows = persistRowsLimit != null && Number.isFinite(Number(persistRowsLimit)) && Number(persistRowsLimit) >= 0
     ? Math.floor(Number(persistRowsLimit))
     : null;
-  const maxDerivedRows = Number.isFinite(Number(derivedRowsLimit)) && Number(derivedRowsLimit) >= 0
+  const maxDerivedRows = derivedRowsLimit != null && Number.isFinite(Number(derivedRowsLimit)) && Number(derivedRowsLimit) >= 0
     ? Math.floor(Number(derivedRowsLimit))
     : null;
   const rowsToPersist = maxPersistRows === null ? preview.rows : preview.rows.slice(0, maxPersistRows);
@@ -4716,6 +4717,33 @@ async function persistCollectionRoutesImportPreview(env, user, preview, {
     ...metadata
   };
 
+  if (sourceMode === "vistos-komunal-preview") {
+    const payload = JSON.stringify(rowsToPersist.map(row => [row.rowNumber, manualRowSummary(row), row.issues || []]));
+    const bytes = new TextEncoder().encode(payload);
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const contentHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    const previous = await db.prepare(`SELECT id, metadata_json FROM collection_import_batches
+      WHERE source_mode = 'vistos-komunal-preview' AND api_status = 'ready'
+        AND id = (SELECT id FROM collection_import_batches WHERE source_mode = 'vistos-komunal-preview' AND api_status = 'ready' ORDER BY created_at DESC LIMIT 1)
+        AND json_extract(metadata_json, '$.contentHash') = ?
+        AND (SELECT count(*) FROM collection_import_rows WHERE batch_id = collection_import_batches.id) = ?
+      ORDER BY created_at DESC LIMIT 1`).bind(contentHash, rowsToPersist.length).first();
+    try {
+      await assertCollectionRoutesRefreshCapacity(env, {rows:preview.rows.length,bytes:bytes.byteLength,unchanged:Boolean(previous)});
+    } catch (error) {
+      throw new CollectionRoutesStoreError("Obnova Vistosu nemá ověřenou kapacitu pro úplný zápis. Poslední úplný snímek zůstává zachovaný.", 503, error.code);
+    }
+    metadataJson.contentHash = contentHash;
+    metadataJson.sourceVerifiedAt = createdAt;
+    if (previous) {
+      await db.prepare(`UPDATE collection_import_batches
+        SET metadata_json = json_set(metadata_json, '$.sourceVerifiedAt', ?) WHERE id = ? AND api_status = 'ready'`)
+        .bind(createdAt, previous.id).run();
+      const { batch } = await getCollectionImportBatch(env, previous.id);
+      return {batch,summary:preview.summary,previewRows:preview.previewRows,apiStatus:"ready",unchanged:true};
+    }
+  }
+
   try {
     await db
       .prepare(`
@@ -4733,7 +4761,7 @@ async function persistCollectionRoutesImportPreview(env, user, preview, {
           finished_at,
           metadata_json
         )
-        VALUES (?, ?, ?, 'preview', 'ready', ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, 'preview', 'pending', ?, ?, ?, ?, ?, ?, ?)
       `)
       .bind(
         batchId,
@@ -4744,7 +4772,7 @@ async function persistCollectionRoutesImportPreview(env, user, preview, {
         preview.summary.issueCount,
         cleanString(user?.id),
         createdAt,
-        createdAt,
+        null,
         jsonString(metadataJson)
       )
       .run();
@@ -4958,6 +4986,13 @@ async function persistCollectionRoutesImportPreview(env, user, preview, {
       }
     }
 
+    // Publish only after every row and derived record has been stored. A failed
+    // import stays pending, so readers retain the previous complete snapshot.
+    await db.prepare(`
+      UPDATE collection_import_batches
+      SET api_status = 'ready', finished_at = ?
+      WHERE id = ? AND api_status = 'pending'
+    `).bind(nowIso(), batchId).run();
     const { batch } = await getCollectionImportBatch(env, batchId);
     return {
       batch,
@@ -5202,6 +5237,10 @@ async function loadVistosKommunalPreviewData(env) {
         ? "ContractRow se nepodařilo napárovat na načtené Komunál smlouvy. Preview zobrazuje smlouvy jako needs_review."
         : ""
   };
+
+  if (contractsPage.capped || contractRowsPage.capped || productsPage.capped || !svozKaiserField?.confirmed) {
+    throw new CollectionRoutesStoreError("Vistos nevrátil úplné podklady nebo ověřený filtr Svoz Kaiser. Poslední úplný snímek zůstává zachovaný.", 503, "collection_routes_vistos_source_incomplete");
+  }
 
   return {
     configured: true,
@@ -5499,6 +5538,7 @@ function rowToBatch(row) {
     issueCount: numericValue(row?.issue_count),
     createdByUserId: cleanString(row?.created_by_user_id),
     createdAt: cleanString(row?.created_at),
+    sourceVerifiedAt: cleanString(parseJson(row?.metadata_json, {}).sourceVerifiedAt || row?.created_at),
     finishedAt: cleanString(row?.finished_at),
     metadata: parseJson(row?.metadata_json, {})
   };

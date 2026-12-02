@@ -85,6 +85,7 @@ class D1Database {
 
 function openDatabase(rowCount) {
   const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
   for (const migration of [
     "../migrations/0001_create_users.sql",
     "../migrations/0002_add_user_manager.sql",
@@ -102,14 +103,14 @@ function openDatabase(rowCount) {
       created_by_user_id, created_at, finished_at, metadata_json
     ) VALUES (
       'batch-scale', 'vistos', 'vistos-komunal-preview', 'preview', 'ready', 'scale test', ?, 0,
-      'dispatcher-scale', '2026-07-12T10:00:00.000Z', '2026-07-12T10:00:00.000Z', '{}'
+      'dispatcher-scale', '${new Date().toISOString()}', '${new Date().toISOString()}', '{}'
     )
   `).run(rowCount);
 
   const insertRow = sqlite.prepare(`
     INSERT INTO collection_import_rows (
       id, batch_id, row_number, source_entity, source_id, status, summary_json, issues_json, created_at
-    ) VALUES (?, 'batch-scale', ?, 'ContractRow', ?, 'preview', ?, '[]', '2026-07-12T10:00:00.000Z')
+    ) VALUES (?, 'batch-scale', ?, 'ContractRow', ?, 'preview', ?, '[]', '${new Date().toISOString()}')
   `);
   const sourceRowIds = [];
   sqlite.exec("BEGIN");

@@ -37,6 +37,7 @@ class D1Database {
 
 function database(test = false) {
   const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
   for (const migration of [
     "../migrations/0001_create_users.sql",
     "../migrations/0002_add_user_manager.sql",

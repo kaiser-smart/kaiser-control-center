@@ -9,7 +9,7 @@ function valueOrUnknown(value, fallback = UNKNOWN) {
 
 export const versionInfo = {
   appName: "Smart odpady",
-  version: valueOrUnknown(buildMeta.version, "v0.1.901"),
+  version: valueOrUnknown(buildMeta.version, "v0.1.902"),
   status: "development",
   backupName: "Pneumatiky v KCC – chráněná evidence",
   backupNote: "Evidence Pneumatik je součástí KCC; data, změny i audit jsou vedené přes chráněné API a D1.",
@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Trasy svozu: aktuální podklady a ochrana změn", text: "Obnova z Vistosu ověřuje kapacitu a úplnost dat, neměnné podklady znovu neukládá. Souběžné změny trasy se bezpečně odmítnou; starší trasy najdete v historii." },
   { title: "Pohledávky: spolehlivější přehled faktur", text: "Přehled používá dokončený import. Při prvním otevření ukazuje postup přípravy a úplné výsledky zobrazí až po jejím dokončení." },
   { title: "Datové schránky: přehled a opětovné odeslání", text: "Denní přehled má novou přehlednou úpravu s přímými odkazy a tlačítkem Přeposlat. Správce jej může po kontrole období a příjemců znovu odeslat a ověřit výsledek bez vytvoření další kopie." },
   { title: "Datové schránky: přeposlání z denního přehledu", text: "Každá zpráva v denním přehledu má tlačítko Přeposlat. Otevře návrh e-mailu s údaji o zprávě a odkazy na její obsah a přílohy; adresáta i odeslání zvolíte ve své poště." },
