@@ -19,7 +19,7 @@ export async function runScheduledDataBoxDigest(controller, env, { fetchImpl = f
   }
   try {
     const response = await fetchImpl(`${origin(env)}/api/data-box-plus/internal-daily-digest`, {
-      method: "POST", redirect: "error", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      method: "POST", redirect: "manual", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: "{}", signal: AbortSignal.timeout(240_000)
     });
     const result = await response.json().catch(() => ({}));
