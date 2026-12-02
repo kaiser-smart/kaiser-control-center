@@ -1,4 +1,5 @@
 import { collectionRoutesSnapshotHealth } from "../../src/data/collectionRoutesSnapshotHealth.js";
+import { productionDriverDumpSites } from "./collection-route-production-dump-sites.js";
 import { getModuleDatabase } from "./databases.js";
 import { runCrossDatabaseBatch } from "./cross-database-workflows.js";
 import { getUsers } from "./auth.js";
@@ -303,14 +304,17 @@ function publicDriverDumpSite(site = {}) {
 async function driverOperationsForRun(db, runRow, stops = []) {
   const currentStop = (Array.isArray(stops) ? stops : []).find((stop) => cleanString(stop.status) === "planned")
     || (Array.isArray(stops) ? stops : []).find((stop) => cleanString(stop.status) === "problem")
+    || (runDataScope(runRow) !== COLLECTION_DAILY_ROUTE_SCOPE_TEST
+      ? [...(Array.isArray(stops) ? stops : [])].reverse().find((stop) => cleanString(stop.status) === "done") : null)
     || null;
   const wasteType = cleanString(currentStop?.wasteType).toUpperCase();
   if (runDataScope(runRow) !== COLLECTION_DAILY_ROUTE_SCOPE_TEST) {
+    const dumpSites = currentStop ? productionDriverDumpSites(currentStop) : [];
     return {
-      dumpSites: [],
+      dumpSites,
       wasteType,
-      source: "production-config-not-connected",
-      status: "waiting",
+      source: "approved-operational-definitions",
+      status: dumpSites.length ? "configured" : "waiting",
       testEstimate: false
     };
   }
