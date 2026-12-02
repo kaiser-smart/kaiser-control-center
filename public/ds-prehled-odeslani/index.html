@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="same-origin">
+  <title>Opětovné odeslání přehledu | SO.ai</title>
+  <link rel="stylesheet" href="/src/styles.css">
+  <style>
+    body.digest-resend-page { margin: 0; min-height: 100vh; padding: clamp(20px, 5vw, 64px) 16px; background: #f6f7f3; color: #202821; font: 16px/1.6 Quicksand, Arial, sans-serif; }
+    .digest-resend-page *, .digest-resend-page *::before, .digest-resend-page *::after { box-sizing: border-box; }
+    .digest-resend-page__card { width: min(100%, 720px); margin: 0 auto; padding: clamp(24px, 5vw, 44px); border: 1px solid #dfe5dc; border-radius: 24px; background: #fff; box-shadow: 0 16px 42px #242d2210; }
+    .digest-resend-page__brand { margin: 0 0 24px; color: #52614c; font-size: 14px; font-weight: 700; letter-spacing: .06em; }
+    .digest-resend-page h1 { margin: 0 0 16px; font-size: clamp(26px, 4vw, 36px); line-height: 1.2; }
+    .digest-resend-page__intro { margin: 0 0 24px; color: #52614c; }
+    .digest-resend-page__status { min-height: 52px; margin: 0 0 24px; padding: 14px 16px; border: 1px solid #dfe5dc; border-radius: 12px; background: #f6f7f3; overflow-wrap: anywhere; }
+    .digest-resend-page__status[data-error="true"] { border-color: #e4b3ad; background: #fff9f8; }
+    .digest-resend-page__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .digest-resend-page .primary-action { background: #a3ca30; border-color: #a3ca30; color: #fff; font: inherit; font-weight: 700; }
+    .digest-resend-page .primary-action:disabled { opacity: .5; cursor: not-allowed; }
+    .digest-resend-page .secondary-action { font: inherit; }
+    .digest-resend-page__back { display: inline-block; margin-top: 24px; color: #42504a; text-underline-offset: 3px; }
+    .digest-resend-page__note { margin: 24px 0 0; color: #657164; font-size: 14px; }
+    .digest-resend-page :focus-visible { outline: 3px solid #42504a; outline-offset: 4px; }
+    .digest-resend-page [hidden] { display: none !important; }
+    @media (max-width: 480px) { .digest-resend-page__actions > button { width: 100%; } }
+  </style>
+</head>
+<body class="digest-resend-page">
+  <main id="app" class="digest-resend-page__card">
+    <p class="digest-resend-page__brand">SO.ai · DATOVÉ SCHRÁNKY</p>
+    <h1>Odeslat denní přehled znovu</h1>
+    <p class="digest-resend-page__intro">Před odesláním zkontrolujete období, odesílatele a všechny příjemce. Odeslání potvrdíte až v následujícím dialogu.</p>
+    <p class="digest-resend-page__status" data-digest-page-status role="status" aria-live="polite">Ověřuji přihlášení…</p>
+    <div class="digest-resend-page__actions">
+      <button class="primary-action" type="button" data-digest-page-open disabled>Zkontrolovat přehled</button>
+      <button class="secondary-action" type="button" data-digest-page-retry hidden>Ověřit přihlášení</button>
+    </div>
+    <p class="digest-resend-page__note">Dnešní denní přehled lze tímto způsobem odeslat znovu jednou.</p>
+    <a class="digest-resend-page__back" href="/datove-schranky-plus">Zpět do datových schránek</a>
+    <noscript><p>Pro kontrolu a potvrzení odeslání je potřeba zapnutý JavaScript.</p></noscript>
+  </main>
+  <script type="module">
+    import { mountDataBoxDigestResendPage } from "/src/components/DataBoxDigestResendPage.js?v=0.1.899";
+    mountDataBoxDigestResendPage(document.getElementById("app"));
+  </script>
+</body>
+</html>

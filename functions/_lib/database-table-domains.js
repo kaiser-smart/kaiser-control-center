@@ -80,6 +80,7 @@ export const DATABASE_TABLES = Object.freeze({
     "customer_message_opt_out",
     "data_box_actions",
     "data_box_attachments",
+    "data_box_daily_digest_resends",
     "data_box_daily_digest_runs",
     "data_box_digest_links",
     "data_box_messages",

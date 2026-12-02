@@ -189,8 +189,8 @@ async function auditOutcome(db, audit, run, outcome, now) {
       .bind(status, status, outcome.providerMessageId || null, outcome.errorCode || null, now.toISOString(), audit.id),
     db.prepare(`UPDATE communication_threads SET status = ?, last_event_at = ?, updated_at = ? WHERE thread_id = ?`)
       .bind(`outbound_${status}`, now.toISOString(), now.toISOString(), audit.threadId),
-    db.prepare(`INSERT INTO communication_events (id, event_type, channel, module_key, entity_type, entity_id, thread_id, communication_message_id, status, detail, raw_payload, created_at) VALUES (?, ?, 'email', 'data-box-plus', 'daily-digest', ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(`comm-event-${crypto.randomUUID()}`, `email_outbound_${status}`, run.id, audit.threadId, audit.id, status, detail, JSON.stringify({ providerHttpStatus: outcome.httpStatus || null, providerMessageId: outcome.providerMessageId || null }), now.toISOString())
+    db.prepare(`INSERT INTO communication_events (id, event_type, channel, module_key, entity_type, entity_id, thread_id, communication_message_id, status, detail, raw_payload, created_at) VALUES (?, ?, 'email', 'data-box-plus', ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(`comm-event-${crypto.randomUUID()}`, `email_outbound_${status}`, audit.entityType || "daily-digest", run.id, audit.threadId, audit.id, status, detail, JSON.stringify({ providerHttpStatus: outcome.httpStatus || null, providerMessageId: outcome.providerMessageId || null }), now.toISOString())
   ]);
 }
 
@@ -201,7 +201,7 @@ async function sendToProvider(settings, email, audit, fetchImpl) {
     reply_to: { email: settings.identity.replyTo, name: settings.identity.fromName },
     subject: email.subject,
     headers: communicationHeaders(audit),
-    custom_args: { kso_audit_id: audit.auditId, kso_thread_id: audit.threadId, kso_module_key: "data-box-plus", kso_entity_type: "daily-digest", kso_entity_id: audit.entityId },
+    custom_args: { kso_audit_id: audit.auditId, kso_thread_id: audit.threadId, kso_module_key: "data-box-plus", kso_entity_type: audit.entityType || "daily-digest", kso_entity_id: audit.entityId },
     tracking_settings: { click_tracking: { enable: false, enable_text: false }, open_tracking: { enable: false }, subscription_tracking: { enable: false } },
     content: [{ type: "text/plain", value: email.text }, { type: "text/html", value: email.html }]
   };
@@ -222,6 +222,39 @@ async function sendToProvider(settings, email, audit, fetchImpl) {
   }
 }
 
+async function prepareDelivery(env, { window, settings, run, now, clock, heartbeat, entityType = "daily-digest", metadata = {} }) {
+  const snapshot = await readSnapshot(env, window, now, heartbeat);
+  let attachmentCount = 0;
+  let unavailableAttachmentCount = 0;
+  for (let offset = 0; offset < snapshot.messages.length; offset += 8) {
+    await heartbeat();
+    const batch = snapshot.messages.slice(offset, offset + 8);
+    const issued = await Promise.allSettled(batch.map((message) => issueDataBoxDigestLink(env, { messageId: message.id, runId: attemptId(run), now: clock(), ttlDays: settings.ttlDays })));
+    if (issued.some((item) => item.status === "rejected")) throw new DataBoxDailyDigestError("digest_link_creation_failed", "Přímé odkazy se nepodařilo připravit.");
+    for (let index = 0; index < batch.length; index += 1) {
+      const message = { ...batch[index], link: issued[index].value };
+      snapshot.groupMap.get(message.mailbox_id).messages.push(message);
+      attachmentCount += message.link.attachments.length;
+      unavailableAttachmentCount += message.link.attachments.filter((file) => !file.available).length;
+    }
+  }
+  for (const group of snapshot.groups) group.messages.sort((a, b) => timestamp(b.receipt_at) - timestamp(a.receipt_at) || a.id.localeCompare(b.id));
+  if (unavailableAttachmentCount) snapshot.warnings.push(`Počet aktuálně nedostupných příloh: ${unavailableAttachmentCount}. Jejich názvy jsou uvedeny u zpráv.`);
+  const email = renderDataBoxDigestEmail({ window, groups: snapshot.groups, warnings: snapshot.warnings, fromEmail: settings.identity.fromEmail, linkTtlDays: settings.ttlDays });
+  if (encoder.encode(email.html).byteLength + encoder.encode(email.text).byteLength > MAX_EMAIL_BYTES) throw new DataBoxDailyDigestError("digest_email_too_large", "Přehled je příliš rozsáhlý pro jeden e-mail; nebyl zkrácen ani odeslán.", { retryable: false });
+  await heartbeat();
+  const audit = await createOutgoingCommunicationAudit(env, {
+    moduleKey: "data-box-plus", entityType, entityId: run.id, channel: "email", provider: "SendGrid",
+    threadId: `kso:data-box-plus:${entityType}:${attemptId(run)}`,
+    fromName: settings.identity.fromName, fromAddress: settings.identity.fromEmail, replyTo: settings.identity.replyTo,
+    toAddress: settings.to.join(", "), subject: email.subject, status: "composing",
+    bodyPreview: `Denní přehled: ${email.messageCount} zpráv, ${snapshot.groups.length} schránek. Přímé odkazy jsou pouze v e-mailu.`,
+    metadata: { periodStart: window.periodStart, periodEnd: window.periodEnd, messageCount: email.messageCount, warningCount: snapshot.warnings.length, ...metadata },
+    rawPayload: { runId: run.id, recipientCount: settings.to.length, ...metadata }
+  });
+  return { snapshot, email, audit, attachmentCount, unavailableAttachmentCount };
+}
+
 export async function runDataBoxDailyDigest(env, options = {}) {
   const clock = options.clock || (() => options.now === undefined ? new Date() : new Date(options.now));
   const now = clock();
@@ -238,35 +271,9 @@ export async function runDataBoxDailyDigest(env, options = {}) {
   try {
     if (claimed.previousAttemptId) await revokeDataBoxDigestLinksForRun(env, claimed.previousAttemptId, { now: clock() });
     const heartbeat = () => keepLease(db, run, clock());
-    const snapshot = await readSnapshot(env, window, now, heartbeat);
-    let attachmentCount = 0;
-    let unavailableAttachmentCount = 0;
-    for (let offset = 0; offset < snapshot.messages.length; offset += 8) {
-      await heartbeat();
-      const batch = snapshot.messages.slice(offset, offset + 8);
-      const issued = await Promise.allSettled(batch.map((message) => issueDataBoxDigestLink(env, { messageId: message.id, runId: attemptId(run), now: clock(), ttlDays: settings.ttlDays })));
-      if (issued.some((item) => item.status === "rejected")) throw new DataBoxDailyDigestError("digest_link_creation_failed", "Přímé odkazy se nepodařilo připravit.");
-      for (let index = 0; index < batch.length; index += 1) {
-        const message = { ...batch[index], link: issued[index].value };
-        snapshot.groupMap.get(message.mailbox_id).messages.push(message);
-        attachmentCount += message.link.attachments.length;
-        unavailableAttachmentCount += message.link.attachments.filter((file) => !file.available).length;
-      }
-    }
-    for (const group of snapshot.groups) group.messages.sort((a, b) => timestamp(b.receipt_at) - timestamp(a.receipt_at) || a.id.localeCompare(b.id));
-    if (unavailableAttachmentCount) snapshot.warnings.push(`Počet aktuálně nedostupných příloh: ${unavailableAttachmentCount}. Jejich názvy jsou uvedeny u zpráv.`);
-    const email = renderDataBoxDigestEmail({ window, groups: snapshot.groups, warnings: snapshot.warnings, fromEmail: settings.identity.fromEmail, linkTtlDays: settings.ttlDays });
-    if (encoder.encode(email.html).byteLength + encoder.encode(email.text).byteLength > MAX_EMAIL_BYTES) throw new DataBoxDailyDigestError("digest_email_too_large", "Přehled je příliš rozsáhlý pro jeden e-mail; nebyl zkrácen ani odeslán.", { retryable: false });
-    await heartbeat();
-    audit = await createOutgoingCommunicationAudit(env, {
-      moduleKey: "data-box-plus", entityType: "daily-digest", entityId: run.id, channel: "email", provider: "SendGrid",
-      threadId: `kso:data-box-plus:daily-digest:${attemptId(run)}`,
-      fromName: settings.identity.fromName, fromAddress: settings.identity.fromEmail, replyTo: settings.identity.replyTo,
-      toAddress: settings.to.join(", "), subject: email.subject, status: "composing",
-      bodyPreview: `Denní přehled: ${email.messageCount} zpráv, ${snapshot.groups.length} schránek. Přímé odkazy jsou pouze v e-mailu.`,
-      metadata: { periodStart: window.periodStart, periodEnd: window.periodEnd, messageCount: email.messageCount, warningCount: snapshot.warnings.length },
-      rawPayload: { runId: run.id, recipientCount: settings.to.length }
-    });
+    const prepared = await prepareDelivery(env, { window, settings, run, now, clock, heartbeat });
+    const { snapshot, email, attachmentCount, unavailableAttachmentCount } = prepared;
+    audit = prepared.audit;
     const markedAt = clock();
     if (!dataBoxDigestWindow(markedAt).due || dataBoxDigestWindow(markedAt).runDate !== window.runDate) throw new DataBoxDailyDigestError("digest_send_window_elapsed", "Časové okno pro denní přehled skončilo.", { retryable: false });
     const marked = await db.prepare(`
@@ -362,3 +369,14 @@ export async function dataBoxDailyDigestStatus(env, { now = new Date() } = {}) {
     runs: (rows.results || []).map((run) => ({ ...run, deliveryConfirmed: false, requiresReview: run.status === "sending" || run.status === "unknown" }))
   };
 }
+
+// Internal delivery primitives shared with the separately authenticated manual
+// resend route. The cron entry point keeps its own date and claim policy.
+export {
+  config as dataBoxDigestDeliveryConfig,
+  hashRecipients as dataBoxDigestRecipientsHash,
+  readSnapshot as readDataBoxDigestSnapshot,
+  prepareDelivery as prepareDataBoxDigestDelivery,
+  sendToProvider as sendDataBoxDigestToProvider,
+  auditOutcome as recordDataBoxDigestDeliveryOutcome
+};
