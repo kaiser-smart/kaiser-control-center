@@ -5,6 +5,49 @@ const TTL = 30 * 24 * 60 * 60 * 1000;
 const RETRY = 15 * 60 * 1000;
 const text = value => String(value ?? "").trim();
 const addressKey = value => text(value).normalize("NFC").replace(/\s+/g, " ").toLocaleLowerCase("cs");
+const words = value => text(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().match(/[a-z]+/g) || [];
+
+export function ruianAddressPlaceQuery(address) {
+  const postal = text(address).match(/(?:PSČ\s*)?(\d{3}\s?\d{2})\s*$/i);
+  if (!postal) return null;
+  const withoutPostal = text(address).slice(0, postal.index).replace(/[,\s]+$/, "");
+  const house = withoutPostal.match(/\b(\d+)(?:\/(\d+)([a-z]?))?\s*$/i);
+  if (!house) return null;
+  const parts = [`psc=${Number(postal[1].replace(/\s/g, ""))}`, `cislodomovni=${Number(house[1])}`, "platido IS NULL"];
+  if (house[2]) {
+    parts.push(`cisloorientacni=${Number(house[2])}`);
+    parts.push(house[3] ? `LOWER(cisloorientacnipismeno)='${house[3].toLowerCase()}'`
+      : "(cisloorientacnipismeno IS NULL OR cisloorientacnipismeno='')");
+  }
+  const url = new URL("https://ags.cuzk.gov.cz/arcgis/rest/services/RUIAN/MapServer/1/query");
+  url.searchParams.set("where", parts.join(" AND "));
+  url.searchParams.set("outFields", "kod,adresa,nespravny,platido");
+  url.searchParams.set("outSR", "4326");
+  url.searchParams.set("returnGeometry", "true");
+  url.searchParams.set("resultRecordCount", "50");
+  url.searchParams.set("f", "json");
+  return url;
+}
+
+export function matchedRuianAddressPlace(address, payload = {}) {
+  if (payload.exceededTransferLimit || payload.error) return null;
+  const required = new Set(words(text(address).replace(/PSČ/gi, "")));
+  const numbers = value => text(value).toLowerCase().replace(/\b(\d{3})\s+(\d{2})\b/g, "$1$2").match(/\d+[a-z]?/g) || [];
+  const requiredNumbers = new Set(numbers(address));
+  const matches = (payload.features || []).filter(feature => {
+    const a = feature.attributes || {};
+    const found = new Set(words(a.adresa));
+    const foundNumbers = new Set(numbers(a.adresa));
+    return a.kod && a.platido == null && !["1", "A", "TRUE", "Y"].includes(text(a.nespravny).toUpperCase())
+      && [...required].every(word => found.has(word))
+      && [...requiredNumbers].every(number => foundNumbers.has(number))
+      && Number.isFinite(feature.geometry?.y) && feature.geometry.y >= 48 && feature.geometry.y <= 52
+      && Number.isFinite(feature.geometry?.x) && feature.geometry.x >= 12 && feature.geometry.x <= 19;
+  });
+  if (matches.length !== 1) return null;
+  const m = matches[0];
+  return { id: `ruian:${m.attributes.kod}`, position: { lat: m.geometry.y, lng: m.geometry.x }, address: { label: m.attributes.adresa } };
+}
 
 export function matchedAddressPlace(items = []) {
   const matches = items.filter(item => text(item.id) && item.resultType === "houseNumber"
@@ -63,6 +106,15 @@ export async function collectionRouteAddressPlaceLocations(env, db, stops) {
           if (response.ok) item = matchedAddressPlace((await response.json()).items || []);
           else status = `provider-${response.status}`;
         } catch { status = "provider-unavailable"; }
+        if (!item) {
+          const ruianUrl = ruianAddressPlaceQuery(address);
+          if (ruianUrl) {
+            try {
+              const response = await fetchImpl(ruianUrl.toString(), { signal: AbortSignal.timeout(6000) });
+              if (response.ok) item = matchedRuianAddressPlace(address, await response.json());
+            } catch { /* An unresolved address stays unresolved, never an approximate substitute. */ }
+          }
+        }
         const value = {
           address_key: key, source_address: address, status: item ? "matched" : status,
           latitude: item?.position?.lat ?? null, longitude: item?.position?.lng ?? null,
@@ -88,7 +140,7 @@ export async function collectionRouteAddressPlaceLocations(env, db, stops) {
     return { ...stop, addressText: address, sourceSummary: { ...stop.sourceSummary,
       latitude: matched ? row.latitude : null, longitude: matched ? row.longitude : null,
       locationSource: "ContractRow.PickupAddressRuian",
-      locationQuality: matched ? "here-address-match" : "address-location-unresolved",
+      locationQuality: matched ? (text(row.provider_id).startsWith("ruian:") ? "ruian-address-match" : "here-address-match") : "address-location-unresolved",
       locationProviderId: matched ? row.provider_id : ""
     } };
   });
