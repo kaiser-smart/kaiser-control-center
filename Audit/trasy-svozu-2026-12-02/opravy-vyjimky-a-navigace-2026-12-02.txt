@@ -1,0 +1,62 @@
+VYŘAZENÍ PROVOZNÍ VÝJIMKY A ZDROJ NAVIGACE – 2. 12. 2026
+
+PROVOZNÍ VÝJIMKA – HOTOVO A NASAZENO
+Ze čtvrtečního návrhu vozu A byla vyřazena jediná potvrzená položka:
+smlouva 2025-0440 SPLI, Contract 7514, ContractRow 33683, SKLO.
+Poznámka uvádí, že sklo není součástí svozové trasy.
+Návrh má 43 místo 44 zastávek. Ostatní položky smlouvy se nevyřazují.
+Vyřazení má auditní událost, původní řádek je uložen v metadatech trasy
+pro dohledání a případné obnovení. Zdrojová data Vistosu nebyla změněna.
+Kontrola nad stabilními ID brání opětovnému zařazení při nové přípravě.
+PR 309, commit 812cdefcd0736d2e39a83c6d31eaa9068320a199.
+
+NAVIGACE – SPRÁVNÝ ZDROJ NASAZEN A ŽIVĚ OVĚŘEN
+Vistos metadata potvrzují ContractRow.PickupAddressRuian, popisek Adresní místo.
+V importu je jeho hodnota vedena jako addressPlaceRaw.
+Nově mapa a navigace čerpají polohu výhradně z této adresy, nikoli ze
+souřadnic Nakladkovaadresa_FK nebo z názvu stanoviště.
+Poloha se dohledává přes jednoznačnou shodu HERE nebo přes přesný
+adresní bod oficiálního registru RÚIAN. Nejednoznačné, interpolované,
+neplatné či odlišné domy se nepřijímají jako přesná shoda.
+Poloha adresního bodu není fyzické GPS zaměření nádoby ani potvrzený vjezd.
+
+Živý příklad: Brno, Komín, Podveská 1344/28, PSČ 62400.
+RÚIAN 82732701, 49.214116497993395 / 16.56347214365757.
+Zdroj v odpovědi aplikace: ContractRow.PickupAddressRuian.
+Kvalita: ruian-address-match.
+Silniční navigace na tuto zastávku: apiStatus=ready, HERE Routing v8,
+412 bodů silniční geometrie, 29 navigačních pokynů.
+
+Načteno z 294 zastávek šesti návrhů: 279 poloh, 15 zatím nerozlišených.
+2. 12. A: 57/60; B: 56/58; C: 51/54.
+3. 12. A: 41/43; B: 40/44; C: 34/35.
+
+ZÁZNAMY K POROVNÁNÍ S PŮVODNÍM POLEM VISTOSU
+Níže jsou hodnoty z aktuálního importu, nikoli závěr o chybném zadání
+ve Vistosu. Některé adresy se opakují pro více zastávek.
+
+2025-0447 SDPI: Troubsko, PSČ 66441 (2 zastávky)
+2025-0273 SPLI: Brno, Židenice, Šámalova, PSČ 61500 (2 zastávky)
+2022-0492 SDPI: Modřice, Brněnská 287, PSČ 66442 (1 zastávka)
+2022-0258 SDPI: Brno, Dolní Heršpice, Skandinávská, PSČ 61900 (2 zastávky)
+2025-0289 SMAP: Brno, Maloměřice, Kulkova, PSČ 61400 (1 zastávka)
+SM20261127: Brno, Líšeň, Zaoralova, PSČ 62800 (2 zastávky)
+2019-0201 SDPI: Šlapanice, Brněnská, PSČ 66451 (1 zastávka)
+2024-0194 SDPI: Troubsko 80, PSČ 66441 (2 zastávky)
+2025-0295 SPLI: Šlapanice, Masarykovo náměstí, PSČ 66451 (1 zastávka)
+2024-0206 SPJA: Brno, Bohunice, Jihlavská, PSČ 62500 (1 zastávka)
+
+NASAZENÍ A OVĚŘENÍ
+PR 310: převod adresního místa na polohu a oddělená CORE cache.
+PR 311: trvalé zapnutí v produkční konfiguraci.
+PR 312: přesné ověření proti RÚIAN.
+Aktuální deployment: b4f3d09e-00f5-4cde-b6d9-dbcb2ea2a706, success.
+Commit: 647f83dc1a7c1800b96cef31efcf74e3a9b930f1.
+Testy: zdroj adresy, integrace mapy, odmítnutí jiného domu a města,
+nejednoznačné shody, RÚIAN, cache, výpadek poskytovatele, limity dotazů,
+denní trasy, souběžné změny, cloudová příprava, mapy, HERE sequence,
+databázové směrování a oddělené audity prošly; syntaxe a sestavení prošly.
+
+Tato oprava neřeší ostatní nálezy předchozího auditu: oddělení komodit,
+produkční optimalizaci pořadí, úplná pravidla všech výsypů a vynucení
+kontroly připravenosti před potvrzením. Plný ostrý provoz tím není schválen.

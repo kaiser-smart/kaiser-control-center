@@ -1,0 +1,216 @@
+SMART ODPADY / AUDIT / 2. 12. 2026
+
+Trasy svozu
+Připravenost ke spuštění
+
+VERDIKT: OSTRÝ PROVOZ ZATÍM NESPOUŠTĚT
+
+Rozhraní se načítá, ale současné podklady a některé zápisové postupy nedávají dostatečnou jistotu správného svozu. Audit obsahuje 17 nálezů a provozních mezer. Nejde o tvrzení, že v systému nemůže být další chyba.
+
+Rozhodující blokace
+
+1. Neaktuální zdroj: poslední použitelný snímek Vistosu je z 29. 7. 2026. Obnovu zastavuje zapnutá kapacitní pojistka. Pro prosinec nejsou připravené aktuální denní trasy.
+
+2. Chybějící ochrana v produkčním formuláři: kontrola dnešní trasy nabídla uložení nad starým snímkem. V pracovní kopii je připravené i serverové odmítnutí; v produkci tato změna nebyla ověřena jako nasazená.
+
+3. Souběh řidičských operací: samostatná lokální zkouška dokázala spustit trasu jedním řidičem a současně ji přepsat na jiného. Tato chyba zůstává otevřená.
+
+4. Navigační připravenost: z 362 zařazených zdrojových položek mělo souřadnice jen 5. Samotná přítomnost souřadnic nepotvrzuje fyzický bod u nádoby.
+
+Co je hotové
+
+Prověřeno všech šest hlavních sekcí, přihlášená produkce, vybrané databázové záznamy, konfigurace cloudového běhu a související kód. Připravený balík zahrnuje ochranu stáří dat, opravu ručního importu, zveřejnění importu až po dokončení zápisu a opravy navigace i textů. Změny jsou pouze v oddělené pracovní kopii.
+
+Běžná sada má po doplnění nového testu 32 úspěšných testovacích skriptů. Nová diagnostická zkouška souběhu cíleně selhává a dokládá otevřenou blokaci. Úspěch běžné sady proto neznamená připravenost pro provoz.
+
+Rozsah a meze: nejde o úplný penetrační ani terénní test. Neprovádělo se potvrzování či spouštění ostrých tras, změny zákaznických dat, odesílání zpráv, mazání ani vypnutí kapacitní ochrany.
+
+01 / OVĚŘENÁ PRODUKČNÍ FAKTA
+
+Stav systému
+
+Oblast | Zjištěný stav
+
+Zdroj Vistos | 29. 7. 2026 08:59:16, Europe/Prague; při auditu 126 dní starý.
+
+Úplnost poslední uložené dávky | 3 356 deklarovaných i skutečně uložených řádků. Poslední dávka tedy nebyla podle tohoto počtu částečná.
+
+Svoz Kaiser | 362 vybraných položek; 5 s oběma souřadnicemi, 357 bez nich.
+
+Stanoviště v UI | 186 celkem, 10 označených chybou, 176 OK. Tyto stavy pocházejí ze starého snímku.
+
+Zkouška dnešního návrhu | 2. 12. 2026, vůz A: 84 zařaditelných a 278 vyřazených položek. UI hlásí ověření a nabízí uložení. Uložení nebylo provedeno.
+
+Uložené provozní trasy | 32 návrhů z 16.-30. 7. 2026 a 1 trasa ve stavu active z 23. 7. 2026.
+
+Automatická příprava | 2. 12. v 19:00 a 18:45 přeskočena: snapshot_stale. V 18:30 odlišná obecná chyba.
+
+Kapacitní ochrana | Cloudový runner má D1_CAPACITY_BLOCK_BULK_WRITES=true. Obnova se vrací před vytvořením auditního záznamu.
+
+Hlášení | Zobrazená produkční fronta byla prázdná. E-mail a SMS jsou v ní výslovně vypnuté do ověření poskytovatelů.
+
+Kontext úložišť
+
+Přehled Cloudflare uváděl přibližně 0,300 GB pro provozní databázi, 3,093 GB pro audit, 6,504 GB pro archiv a 9,999999 GB pro původní databázi. Jde o desetinné GB z údajů API; velikosti se během dne mění. Samotná velikost neurčuje bezpečnost obnovení zápisů ani disponibilní kvótu účtu.
+
+Je nutné ověřit, kam obnova skutečně zapisuje, kolik přidá jedna dávka a jak dlouho se uchovává. Omezený import a retenční plán lze připravit bez vypnutí ochrany. Mazání či přesun dat vyžaduje samostatný konkrétní návrh se zálohou a ověřením obnovy.
+
+Zdroje důkazů: přihlášené obrazovky smart-odpady.ai/trasy-svozu; čtecí dotazy Cloudflare D1; nastavení kaiser-module-automation-runner; místní archiv zdrojů. Všechny databázové dotazy auditu byly pouze SELECT.
+
+02 / NEJVYŠŠÍ PRIORITA
+
+Blokace správných tras
+
+CR-01 | P1 | Obnova Vistosu nefunguje
+
+Červencový snímek je stále posledním použitelným zdrojem. Zapnutá kapacitní pojistka zastavuje obnovu ještě před záznamem běhu. Denní automatizace pak data správně odmítá.
+
+Stav a další krok: OTEVŘENO. Připravit kapacitní a retenční plán, ověřit vazby databází a obnovit omezenou úplnou dávku. Ochrana se v auditu nevypínala.
+
+CR-02 | P1 | Nový návrh nad neaktuálními daty
+
+V produkčním náhledu dnešní trasy je dostupné Uložit neměnný návrh a text Návrh je ověřený nad snímkem z 29. 7. Samotný produkční zápis nebyl zkoušen.
+
+Stav a další krok: PŘIPRAVENO V KÓDU. Nový produkční návrh odmítá server při stáří nad hodinu, neznámém čase nebo výrazně budoucím čase; stejný stav ukazuje UI. Nasazení a produkční odmítnutí je ještě nutné ověřit.
+
+CR-03 | P1 | Změna řidiče během souběžného spuštění
+
+Lokálně reprodukováno se serializovanými atomickými databázovými dávkami: výsledek status=active, assignedDriver=driver-2, startedBy=driver-1. Kontrola stavu probíhá před zápisem, samotné UPDATE používá jen ID bez ochrany souběhu.
+
+Stav a další krok: OTEVŘENO. Zavést atomickou kontrolu původního stavu a přiřazení při zápisu, konzistentní audit napříč databázemi a řízenou odpověď na konflikt. Otestovat oba směry souběhu, opakování a výpadek auditu.
+
+CR-04 | P1 | Import je označený za hotový před uložením dat
+
+Sdílená ukládací funkce nastavovala api_status=ready a finished_at ještě před ukládáním řádků a odvozených záznamů. Čtenář mohl vybrat novou neúplnou dávku; při pádu se nevracela zpět. U poslední produkční dávky je počet řádků úplný.
+
+Stav a další krok: OPRAVENO V PRACOVNÍ KOPII. Dávka zůstává pending bez finished_at; ready získá až po všech zápisech. Test ověřuje stav v průběhu zápisu i při vyvolaném selhání. Historické neúplné dávky oprava automaticky nemaže.
+
+03 / DATA A OBSLUHA
+
+Další důležité nálezy
+
+CR-05 | P2 | Ruční import hlásil úspěch bez uložených řádků
+
+Výchozí limit null se převáděl přes Number(null) na nulu. Test vstupu s jedním řádkem před opravou skončil výsledkem 0 uložených řádků při deklarovaném počtu 1.
+
+Stav a další krok: OPRAVENO V PRACOVNÍ KOPII. Chybějící limit znamená všechny řádky; výslovná nula zůstává limitem nula. Opravené výchozí omezení platí i pro odvozené záznamy.
+
+CR-06 | P1 pro navigovaný svoz | Většina zdroje nemá souřadnice
+
+Čtecí dotaz nad aktuálně používaným snímkem našel obě souřadnice u 5 z 362 vybraných položek. Zbývajících 357 je nemá. Fyzickou správnost žádného bodu tento audit nepotvrdil.
+
+Stav a další krok: OTEVŘENO. Vyřešit adresní a navigační bod, původ a schválení souřadnic. Ověřit příjezd ke skutečným nádobám. Testovací měření se nesmí automaticky vydávat za ověřený produkční bod.
+
+CR-07 | P2 / provozní mezera | Produkční výsypná místa nejsou připojená
+
+Funkce driverOperationsForRun pro produkční trasy přímo vrací dumpSites=[], status=waiting a source=production-config-not-connected. Testovací režim má vlastní konfiguraci.
+
+Stav a další krok: OTEVŘENO. Před spuštěním postupu s navigací na výsyp připojit schválenou produkční konfiguraci míst, komodit a otevíracích hodin. Úspěch TEST režimu to nenahrazuje.
+
+CR-08 | P2 | Odpočet obnovy vytváří falešný dojem aktuálních dat
+
+Stanoviště uvádějí SNAPSHOT NAČTEN a Další automatické načtení, přestože zdroj zůstává červencový. Čas načtení uloženého snímku se nesmí zaměnit za čas aktualizace Vistosu.
+
+Stav a další krok: PŘIPRAVENO V KÓDU. Viditelné stáří podkladů, oddělená kontrola uloženého snímku a čas skutečného zdroje. Chybějící zdrojový čas se nenahrazuje aktuálním časem.
+
+CR-09 | P2 | Kapacitní blokace není trvale viditelná v auditu
+
+Runner při blokaci vrací výsledek před zápisem běhu a aktualizací pravidla. Historie proto nemusí zachytit, že pokus proběhl a proč byl zablokován.
+
+Stav a další krok: OTEVŘENO. Přidat omezený a deduplikovaný signál blokace nezávislý na objemném importu; panel musí rozlišit blokaci, starý zdroj a skutečnou chybu.
+
+04 / DIAGNOSTIKA A ROZHRANÍ
+
+Srozumitelnost a kvalita
+
+CR-10 | P2 | Obecná chyba automatické přípravy
+
+Dne 2. 12. v 18:30 je v auditu collection_daily_route_preparation_failed. Okolní běhy jsou snapshot_stale. Obecný kód nedokládá vlastní příčinu; není správné tvrdit, že ji automaticky vyřeší nový import.
+
+Stav a další krok: OTEVŘENO. Dohledat původní interní chybu a doplnit bezpečný konkrétní kód. Po opravě obnovy ověřit i tento odlišný typ selhání.
+
+CR-11 | P2 | Zdroj obsahuje problematická stanoviště
+
+UI eviduje 10 problémových stanovišť ze 186. Dřívější audit téhož starého snímku navíc uvádí 15 položek ke kontrole: zejména adresy, svozové dny a platnost. Úplná nová revize smluv neproběhla.
+
+Stav a další krok: OTEVŘENO. Nejdříve čerstvý úplný import, potom nový seznam chyb a opravy ve Vistosu. Staré varování o budoucí platnosti nelze pokládat za dnešní chybu smlouvy.
+
+CR-12 | P2 | Historické návrhy vypadají jako aktuální práce
+
+Úvodní obrazovka vybírá návrh z 30. 7. Databáze obsahuje i jednu červencovou aktivní trasu. Chybí jasné provozní oddělení historických tras a aktuálního dne.
+
+Stav a další krok: ČÁSTEČNĚ OPRAVENO V KOPII: varování u historické trasy. Otevřený zůstává filtr a archiv, posouzení starých stavů i pravidla pro zpětné potvrzení. Staré trasy se automaticky nerušily.
+
+CR-13 | P2 | Čtyři interní odkazy míří mimo modul
+
+Kliknutí na Zdroj 13 Excelů vedlo na /#collection-routes-source-data a otevřelo přehled modulů. Příčinou je kořenový base URL a odkazy obsahující jen fragment. Stejný vzor mají další tři odkazy.
+
+Stav a další krok: OPRAVENO V KOPII. Odkazy obsahují cestu modulu; běžné kliknutí odhalí i sbalené nadřazené sekce a přesune pohled na cíl. Živé opakování po nasazení zbývá.
+
+CR-14 | P2 | Provozní texty si odporují
+
+Pravidla hlásí, že runner ani cron nevzniká, ale současně ukazují jeho běhy. Nastavení tvrdí, že trasy automaticky nevznikají, a interní přehled popírá existenci denních tras.
+
+Stav a další krok: ČÁSTEČNĚ OPRAVENO V KOPII. Upřesněno vytváření návrhů a ruční potvrzení dispečerem. Zbývající staré pilotní texty o GPS, fotografiích a offline režimu je nutné sjednotit podle skutečných režimů.
+
+05 / DOPLŇUJÍCÍ OPRAVY
+
+Časy, čísla a ověření
+
+CR-15 | P3 | Hmotnost zobrazuje chybu desetinného součtu
+
+Původní audit doložil 37.94900000000001 t. Souhrnná karta předává desetinný součet přímo do textu bez formátování.
+
+Stav a další krok: OPRAVENO V KOPII pro kartu souhrnu: české formátování nejvýše na tři desetinná místa. Nejde o změnu výpočtu nebo vstupních vah.
+
+CR-16 | P2 | Dnešní datum záviselo na zóně zařízení
+
+Výběr dne používal místní časovou zónu prohlížeče, zatímco cloudový automat používá Europe/Prague. U zařízení v jiné zóně mohly u půlnoci vzniknout rozdílné dny.
+
+Stav a další krok: OPRAVENO V KOPII. Výchozí den v modulu používá Europe/Prague stejně jako server. Ostatní moduly nebyly touto změnou upravovány.
+
+CR-17 | P2 | Automatizace neodmítala výrazně budoucí čas zdroje
+
+Předběžná kontrola automatu kontrolovala pouze horní mez stáří. Budoucí zdroj prošel touto kontrolou a mohl skončit až pozdější chybou při ukládání návrhu.
+
+Stav a další krok: OPRAVENO V KOPII. Společná normalizace času; zdroj více než pět minut v budoucnu je odmítnut před přípravou. Nový test ověřuje přeskočení bez zapsání tras.
+
+Ověření oprav
+
+Kontrola | Výsledek a význam
+
+Běžná sada modulu | 32 testovacích skriptů úspěšných, včetně nové zkoušky importu. Pokrytí zahrnuje oprávnění, neměnnost trasy, TEST izolaci, incidenty a řadu řidičských funkcí.
+
+Importní test | Před opravou reprodukováno 0 místo 1 uloženého řádku. Po opravě ověřen úspěšný zápis, pending během zápisu i po vyvolaném selhání.
+
+Souběh start / přiřazení | Samostatná nová diagnostická zkouška SELHÁVÁ dle očekávání: dokládá CR-03. Není součástí 32 úspěšných skriptů.
+
+Syntaxe a sestavení | Kontrola JS/MJS souborů a sestavení 54 rout prošly. Nejde o důkaz chodu všech poskytovatelů na produkci.
+
+Terén a poskytovatelé | Skutečný Blackview tablet, přerušení připojení v terénu, fyzická GPS, ostrá navigace a doručení zpráv nebyly prověřeny.
+
+06 / PODMÍNKY SPUŠTĚNÍ
+
+Přejímka a předání
+
+Doporučené pořadí prací
+
+1. Ochrany a souběh. Dořešit CR-03, doplnit souběžné zkoušky start/přiřazení, HOTOVO/hlášení a opakovaných požadavků. Zkontrolovat změny proti aktuální větvi a nasadit ověřený celek včetně serverové ochrany stáří a dokončení importu.
+
+2. Obnova zdroje. Schválit kapacitní plán, ověřit obnovu zálohy a provést omezený import. Přijmout pouze dávku s ověřeným čerstvým časem, shodou deklarovaných a uložených řádků a správným filtrem Svoz Kaiser.
+
+3. Aktuální plán. Prověřit adresy, dny, četnosti, platnost smluv, duplicity, nepřiřazené řidiče, profily vozidel a potřebné výsypy. Ověřit celý cloudový cyklus přípravy pro dnešek a zítřek, ne jen ruční refresh obrazovky.
+
+4. Úplný TEST průchod. Dispečer připraví trasu; přiřazený řidič ji uvidí, cizí řidič ne. Ověřit mapu, navigaci k nádobě, fyzický GPS bod, HOTOVO, problém, fotografii, převzetí hlášení a ukončení. Po výpadku spojení se žádná akce nesmí ztratit ani zdvojit.
+
+5. Přijímací jízda. Vyzkoušet cílový Blackview Active 7 LTE (11 palců, na šířku, přibližně 960 × 600 CSS bodů), dotyk v rukavicích, čitelnost, zvuk a oprávnění. Poté zahájit omezený pilot s jedním vozem a sledováním výsledků.
+
+6. Podmínka rozšíření. Žádná otevřená P1 chyba, čerstvé úplné podklady, ověřené navigační cíle a úspěšný reálný průchod. Zprávy zapínat až po samostatném ověření poskytovatele a doručovacích potvrzení; mohou zůstat vypnuté pro interní pilot.
+
+Obsah předaného balíku
+
+opravy-trasy-svozu.zip obsahuje jednotný patch proti místnímu původnímu archivu, deset změněných nebo nových souborů, návod k aplikaci, výsledky kontrol a samostatný reproduktor otevřeného souběhu. Zahrnuje také dříve připravenou ochranu stáří dat nalezenou v pracovní kopii; tato ochrana není prezentována jako nově nasazená.
+
+Výchozí archiv je spojen se záznamem revize 0ba1e0751d655209c51cb16ef29d4827e2f2b432 repozitáře kaiser-smart/kaiser-control-center. Aktuální vzdálená větev nebyla v tomto auditu upravována. Před aplikací ověřit soulad s aktuální revizí a znovu provést kontroly.
+
+Předání neznamená schválení ostrého provozu. Otevřené body CR-01, CR-03 a navigační připravenost nelze uzavřít pouze úspěšným sestavením aplikace.

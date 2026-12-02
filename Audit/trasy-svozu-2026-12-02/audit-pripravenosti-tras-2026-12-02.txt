@@ -1,0 +1,79 @@
+AUDIT PŘIPRAVENOSTI TRAS POPelÁŘŮ – 2. 12. 2026
+
+VERDIKT: Plný ostrý provoz zatím nedoporučen.
+Rozsah: živá aplikace, produkční denní návrhy z 2. a 3. 12. 2026,
+nasazený backend a související lokální testy. Jízdní zkouška nebyla provedena.
+
+NASAZENÁ VERZE
+Cloudflare Pages: 224b3baa-22e8-473a-a405-a509ef6702da, success.
+Commit: ca584590d743b071b70052409c78c94874525f6b (PR 308).
+Napojení výsypných míst je skutečně nasazené. Živý detail ostré trasy
+vrací SAKO pro SKO, source=approved-operational-definitions, status=configured.
+
+ŠEST POTVRZENÝCH ZÁSADNÍCH NÁLEZŮ
+
+1. Importovaným zastávkám chybí poloha pro navigaci.
+   Z 295 zastávek v šesti návrzích má souřadnicový pár pouze 5.
+   2. 12.: 172 zastávek, 2 páry; 3. 12.: 123 zastávek, 3 páry.
+   Na živé trase A pro 3. 12. je z 44 zastávek mapována pouze jedna.
+   Navigace na první zastávku vrací:
+   collection_daily_route_navigation_coordinates_missing.
+   Toto je stav importu/aplikace; nedokazuje chybu adres ve Vistosu.
+
+2. Návrhy kombinují neslučitelné komodity bez rozplánování oddělených jízd.
+   Všech šest návrhů obsahuje více druhů odpadu. Živá trasa A pro 3. 12.
+   začíná SKO, pokračuje plastem a opět SKO; obsahuje také sklo a papír.
+   Příprava používá rozdělení podle obslužného času a odhadované hmotnosti,
+   neprokazuje vhodný sled samostatných svozů a výsypů mezi komoditami.
+   Návrhy proto nelze převzít jako hotové jízdní plány.
+
+3. Výběr zastávek nerespektuje zjevnou výjimku v provozní poznámce.
+   Ve čtvrteční trase A je položka skla ze smlouvy 2025-0440 SPLI,
+   která má poznámku: „Sklo není v trase a nejezdi se je pouze je tady ve“.
+   Přesto je vedena jako plánovaná zastávka s issueCount=0.
+   Je třeba zavést spolehlivou evidenci výjimek a tuto položku ověřit;
+   libovolný volný text nemá být automaticky vykonáván jako příkaz.
+
+4. Optimalizaci pořadí HERE nelze uložit do ostré trasy.
+   applyCollectionDailyRouteHereOrder odmítá production scope chybou
+   collection_daily_route_here_apply_test_only. HERE sequence načítá test scope.
+   Žádný ze šesti aktuálních návrhů nemá uloženou optimalizaci;
+   živá trasa uvádí current-order, nikoli optimalizované pořadí.
+
+5. Ne všechny komodity zařazené do návrhů mají provozní pravidla výsypu.
+   Návrhy obsahují celkem šest zastávek SKLO a jednu SMESNE OBALY.
+   Produkční seznam pro tyto hodnoty výsyp nenabízí.
+   Příprava také hlásí neověřený výsyp a hmotnostní kapacitu pro SKLO.
+   U FCC zůstává rozpor provozních časů. Definovaná primární místa pro
+   SKO, papír, plast a BIO Blansko jsou připojena; obecně prázdný seznam
+   v ostrém režimu už je opraven.
+
+6. Potvrzení trasy nevynucuje odstranění provozních blokací.
+   Kromě přiřazení řidiče a správného stavu kontrola před potvrzením
+   nevyžaduje vyřešení automation.blockers ani mapování všech zastávek.
+   Izolovaná reprodukce ve zdejší paměťové databázi potvrdila trasu
+   s jednou nezmapovanou zastávkou a nevyřešenou provozní blokací.
+   Výsledek: status=confirmed, mappedStops=0, totalStops=1.
+   Produkční trasy nebyly při auditu měněny ani potvrzovány.
+
+CO FUNGUJE A CO BYLO OVĚŘENO
+Automatická příprava vytvořila 6 návrhů s 295 zastávkami.
+Všechny jsou draft a nemají přiřazeného řidiče; toto je očekávaný krok dispečera,
+nikoli samostatná chyba aplikace.
+Prošly kontroly denních tras, souběžných změn, HERE sequence, mapy,
+řidičských výstupů a kalkulátoru. Tyto testy nepředstavují jízdní zkoušku
+a nepokrývají odstranění výše uvedených provozních mezer.
+
+HLÁŠENÍ IMPORTU – ODDĚLENĚ OD CHYB APLIKACE
+U řádků označených Svoz Kaiser ANO import eviduje 7 error hlášení
+missing-address-place, 55 warning hlášení a 7 info hlášení.
+Bez porovnání původních polí Vistosu nelze tyto nálezy připsat chybnému
+zadání ve Vistosu. Některá hlášení popisují správně neaktivní položky.
+Nelze je počítat jako 69 samostatných programových chyb.
+
+PODMÍNKY SPUŠTĚNÍ
+Opravit mapování adres/polohy; oddělit komodity a naplánovat výsypy;
+vyřešit výjimky stanovišť; dokončit produkční optimalizaci;
+doplnit pravidla chybějících komodit; vynutit kontrolu připravenosti.
+Poté přiřadit řidiče, schválit konkrétní trasu a provést kontrolovanou
+jízdní zkoušku na skutečném tabletu od startu po závěrečný výsyp.

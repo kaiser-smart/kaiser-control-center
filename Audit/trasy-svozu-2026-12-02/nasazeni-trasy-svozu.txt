@@ -1,0 +1,45 @@
+TRASY SVOZU - NASAZENÍ OPRAV
+2. prosince 2026, Europe/Prague
+
+Živá aplikace: https://smart-odpady.ai/trasy-svozu
+Verze: 0.1.902
+Produkční commit: cb582f395fa500d2dbc41026928b57b3cd29399c
+Cloudflare Pages deployment: abdccdfc-1490-4225-be0b-01f81c6389ec (success)
+Změny: https://github.com/kaiser-smart/kaiser-control-center/pull/307
+
+Nasazeno:
+- ochrana proti tvorbě nového návrhu ze starého/neověřeného zdroje;
+- úplný zápis importu před zveřejněním a oprava nulového výchozího limitu;
+- kapacitně omezená obnova a opětovné ověření shodného zdroje bez kopírování řádků;
+- atomická ochrana proti souběžné změně řidiče, stavu a zastávek;
+- samostatná úprava rozhraní pro aktuálnost dat, historii a interní odkazy;
+- opravené mobilní stránkování vnořených tabulek.
+
+Worker: kaiser-module-automation-runner
+Selektivně aktualizovány tři podmínky stávajícího sestaveného workeru:
+scoped opt-in pro obnovu, použití sourceVerifiedAt a odmítnutí budoucího zdrojového času.
+Ostatní úlohy, přístupy a vazby zůstaly zachované.
+Worker deployment_id: 46959b1b2f624c93b08ccdc5a6c6a247
+D1_CAPACITY_BLOCK_BULK_WRITES=true
+COLLECTION_ROUTES_BOUNDED_REFRESH_ENABLED=true
+Aditivní tabulka collection_route_mutation_guards byla připravena v provozní a TEST DB.
+
+Ověřený první automatický cyklus po nasazení:
+- zdrojový snímek 2. 12. 2026 20:17:13, úplný zápis dokončen 20:17:43;
+- 3 396 zdrojových řádků;
+- automatická příprava dokončena 20:18:34;
+- 2. 12. 2026: 3 návrhy, 172 zastávek;
+- 3. 12. 2026: 3 návrhy, 123 zastávek;
+- celkem 6 návrhů a 295 zastávek, žádná trasa automaticky potvrzena ani spuštěna.
+
+Kontroly:
+34 testovacích skriptů modulu prošlo, včetně souběžných zápisů, ochrany importu,
+stáří zdroje a kapacitních limitů. Prošla syntaxe, sestavení 54 rout a produkční guard.
+Živá aplikace načítá verzi 0.1.902 a nový modul rozhraní; v prohlížeči nebyla zachycena chyba JavaScriptu.
+Při kontrole byl na účtu aktivní starší TEST tabletu; nebyl resetován.
+
+Zbývající provozní omezení:
+Ve zdroji je 374 stanovišť se Svoz Kaiser, z toho 36 vyžaduje kontrolu adres,
+svozových dnů, platnosti či dalších smluvních údajů. Tyto údaje nebyly odhadem přepisovány.
+Fyzická správnost GPS a úplný terénní průchod nebyly tímto nasazením potvrzeny.
+Přiřazení řidičů a potvrzení skutečných tras zůstává na dispečerovi.

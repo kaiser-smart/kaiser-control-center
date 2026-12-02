@@ -1,0 +1,170 @@
+ARCHIV VÝSTUPŮ – 2. 12. 2026
+
+Všechny původní soubory mají ověřené Git blob hashe, shodné s lokálními bajty.
+Aktuální kód je zachován v této větvi i v main; začněte souborem POKRACOVANI.txt.
+Starší PDF, patch a ZIP jsou historické podklady před opravami, nikoli aktuální verze k nasazení.
+ZIP je pro spolehlivý přenos uložen v 11 binárních dílech. Spojte part-001.bin až part-011.bin v tomto pořadí bajt po bajtu a ověřte SHA-256 uvedené níže.
+
+ORIGINÁLNÍ SOUBORY A KONTROLNÍ SOUČTY
+[
+  {
+    "name": "POKYNY-K-OPRAVAM.txt",
+    "size": 2880,
+    "sha256": "91c464ebea5c4f82ce226bba2e213f001e0d7bd3acc8c6703143b3fa91bfe91a",
+    "parts": 1
+  },
+  {
+    "name": "audit-pripravenosti-tras-2026-12-02.txt",
+    "size": 4579,
+    "sha256": "3a42f5287590984befefba44329bbbdea50e607c39c1801b2555681edfcb1773",
+    "parts": 1
+  },
+  {
+    "name": "audit-trasy-svozu.pdf",
+    "size": 83727,
+    "sha256": "0563520530a2362a1b321f57b310d9d8c529efca1b10dcf6362376b76fed13bc",
+    "parts": 1
+  },
+  {
+    "name": "audit-trasy-svozu.txt",
+    "size": 15433,
+    "sha256": "9bcb4516933fbe20a26c29303690c8e25596aabc2d606cd62d4c6d70963be377",
+    "parts": 1
+  },
+  {
+    "name": "nasazeni-trasy-svozu.txt",
+    "size": 2485,
+    "sha256": "c130ce35ecaf540f100bd6c383f38dc2160f872a53e52a2d039c81df757e4f36",
+    "parts": 1
+  },
+  {
+    "name": "opravy-trasy-svozu.patch",
+    "size": 37739,
+    "sha256": "9f0e297cea6c841c59025724fba18ff3572b83859f70429efdfb8a977e5bdf2a",
+    "parts": 1
+  },
+  {
+    "name": "opravy-trasy-svozu.zip",
+    "size": 672242,
+    "sha256": "643ffa69d5b5ba2d2f35447e1775fa34e368a5fb041c54277e0ee849f864cbfa",
+    "parts": 11
+  },
+  {
+    "name": "opravy-vyjimky-a-navigace-2026-12-02.txt",
+    "size": 3546,
+    "sha256": "be90af6fa5f9022060a60dde6d73e2ebcae37cc31a454640fa151e3209eff793",
+    "parts": 1
+  }
+]
+
+CLOUDOVÉ OBJEKTY A GIT HASHES
+[
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/POKYNY-K-OPRAVAM.txt",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "9d42bd9adbf583f085e2cd4c1579818e0828569c"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/audit-pripravenosti-tras-2026-12-02.txt",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "8b07c908f17b91182abd3837c0ebba380d167ec4"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/audit-trasy-svozu.pdf",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "1c1587750889b003bfd69e186f495cf7a3304f65"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/audit-trasy-svozu.txt",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "6a47c9a74a2d5659d83b5bdd5ed2d4c70bf38017"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/nasazeni-trasy-svozu.txt",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "8da1b86681881fac49b6c2d94cccbd76d483c2ce"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.patch",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "976a764abe15de3deeab77b61be0c3345d219f6d"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-001.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "e9e32a705ac00dd6086bb300a1b7237148c373d6"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-002.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "323fe581e1ba31d25fde2cdd4ac0673e23323f78"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-003.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "559a6c71b7c988ab5e8779f577f9eac154bbf43b"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-004.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "30c3e74a61fd9739a0b1a999a45d0a2e474f29b9"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-005.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "4ababecaf8044c2c0b09ccad40854e31773f8e94"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-006.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "3927b9f289f5d6191d87b615bed86feb917bd835"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-007.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "d892ae077762e49f86e0d26a6c4d40cb586e45b9"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-008.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "e1ffd121d51a3ba45a9e7183e879bcecc0371ebe"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-009.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "1f1383d0cf46bf32eaaeef87a4540f0f60fd064f"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-010.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "3f0637f5e0a6b91e3ae68061d9fc32b54109399f"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-trasy-svozu.zip.parts/part-011.bin",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "a5f18c269e79a1c74eb8836ea5dcc2ded07623bc"
+  },
+  {
+    "path": "Audit/trasy-svozu-2026-12-02/opravy-vyjimky-a-navigace-2026-12-02.txt",
+    "mode": "100644",
+    "type": "blob",
+    "sha": "6150e9855a77c584dc1449f2075a024eaea57b6a"
+  }
+]

@@ -1,0 +1,520 @@
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "smart-odpady",
+-  "version": "0.1.899",
++  "version": "0.1.901",
+   "private": true,
+   "type": "module",
+   "scripts": {
+@@ -27,7 +27,7 @@
+     "test:orwii-fuel": "node scripts/orwii-fuel-store.test.mjs && node scripts/fleet-vehicle-aliases.test.mjs && node scripts/fleet-fuel-analytics.test.mjs",
+     "test:vehicle-tracking": "node scripts/tcars-vehicle-detail.test.mjs && node scripts/tcars-pairing-audit.test.mjs && node scripts/vehicle-tracking-maps-config.test.mjs && node scripts/vehicle-tracking-history.test.mjs && node scripts/vehicle-tracking-analytics.test.mjs && node scripts/fleet-trip-job-pairing.test.mjs && node scripts/vehicle-tracking-preferences.test.mjs",
+     "test:fleet-vistos": "node scripts/fleet-vistos-here-profile.test.mjs",
+-    "test:receivables": "node scripts/receivables-engines.test.mjs && node scripts/receivables-rating-store.test.mjs && node scripts/receivables-navigation.test.mjs && node scripts/receivables-invoice-sync-runner.test.mjs && node scripts/receivables-invoice-sync-recovery.test.mjs && node scripts/receivables-vistos-payment-audit.test.mjs && node scripts/receivables-incremental-ledger-diff.test.mjs && node scripts/receivables-payment-reconciliation.test.mjs && node scripts/receivables-kb-payment-sync.test.mjs && node scripts/receivables-kb-production-onboarding.test.mjs",
++    "test:receivables": "node --test scripts/receivables-ledger-mapping-store.test.mjs && node scripts/receivables-engines.test.mjs && node scripts/receivables-rating-store.test.mjs && node scripts/receivables-navigation.test.mjs && node scripts/receivables-invoice-sync-runner.test.mjs && node scripts/receivables-invoice-sync-recovery.test.mjs && node scripts/receivables-vistos-payment-audit.test.mjs && node scripts/receivables-incremental-ledger-diff.test.mjs && node scripts/receivables-payment-reconciliation.test.mjs && node scripts/receivables-kb-payment-sync.test.mjs && node scripts/receivables-kb-production-onboarding.test.mjs",
+     "test:vistos-contacts": "node scripts/vistos-contacts-audit.test.mjs && node scripts/vistos-leadhub-profile-sync.test.mjs && node scripts/vistos-leadhub-csv.test.mjs && node scripts/vistos-leadhub-status-readback.test.mjs && node scripts/vistos-leadhub-reliability.test.mjs",
+     "test:data-box-plus": "node scripts/data-box-plus-refresh.test.mjs && node scripts/data-box-connection-feedback.test.mjs && node scripts/data-box-rcs-notifications.test.mjs && node scripts/data-box-plus-chat-context.test.mjs && node scripts/data-box-plus-chat-tools.test.mjs && node scripts/data-box-plus-openai.test.mjs && node scripts/data-box-plus-confirmation.test.mjs && node scripts/data-box-plus-instruction-flow.test.mjs && node scripts/data-box-plus-chat-ui.test.mjs && node scripts/data-box-plus-command-center.test.mjs && node scripts/data-box-plus-triage.test.mjs && node scripts/data-box-plus-triage-ui.test.mjs && node scripts/data-box-plus-compose-save-race.test.mjs && node scripts/data-box-plus-workflows.test.mjs && node scripts/data-box-plus-sync-runner.test.mjs && node scripts/data-box-plus-sync-policy.test.mjs && node scripts/data-box-plus-mailbox-identity.test.mjs && node scripts/data-box-plus-archive.test.mjs && node scripts/data-box-automation-runner.test.mjs && node scripts/data-box-plus-operational-contract.test.mjs",
+     "test:customer-messaging": "node scripts/customer-messaging.test.mjs && node scripts/absence-approval-rcs.test.mjs",
+@@ -36,7 +36,7 @@
+     "test:rcs-consent": "node scripts/rcs-consent.test.mjs",
+     "test:database-architecture": "node scripts/database-architecture.test.mjs && node scripts/database-runtime-cutover.test.mjs && node scripts/system-check-modular-status.test.mjs && node scripts/cross-database-workflows.test.mjs && node scripts/database-archive.test.mjs && node scripts/absence-modular-databases.test.mjs && node scripts/notifications-modular-databases.test.mjs",
+     "test:build-assets": "node scripts/version-module-imports.test.mjs && node scripts/build.mjs",
+-    "test:collection-routes": "node scripts/fleet-vistos-here-profile.test.mjs && node scripts/collection-routes-operational-contract.test.mjs && node scripts/collection-route-source-parser.test.mjs && node scripts/collection-daily-routes.test.mjs && node scripts/collection-daily-routes-scale.test.mjs && node scripts/collection-routes-cloud-preparation.test.mjs && node scripts/collection-routes-test-data.test.mjs && node scripts/collection-routes-test-store.test.mjs && node scripts/collection-routes-readonly-calculator.test.mjs && node scripts/collection-route-here-optimization.test.mjs && node scripts/collection-daily-route-here-sequence.test.mjs && node scripts/collection-routes-here-map-image.test.mjs && node scripts/collection-daily-route-map.test.mjs && node scripts/collection-routes-driver-kiosk.test.mjs && node scripts/collection-routes-driver-outputs.test.mjs && node scripts/driver-tablet-audio.test.mjs && node scripts/driver-tablet-audio-store.test.mjs && node scripts/collection-routes-admin-tablet-test.test.mjs && node scripts/collection-routes-test-gps.test.mjs && node scripts/collection-routes-test-incidents.test.mjs && node scripts/collection-route-incident-queue.test.mjs && node scripts/collection-route-incident-ui.test.mjs && node scripts/collection-routes-sarlota-voice.test.mjs && node scripts/tcars-fuel-state.test.mjs && node scripts/sarlota-weather.test.mjs && node scripts/collection-routes-sarlota-context.test.mjs && node scripts/sarlota-route-confirmation-intro.test.mjs && node scripts/sarlota-speaking-hologram.test.mjs && node scripts/collection-routes-incident-reminder-runner.test.mjs && node scripts/collection-routes-test-ui.test.mjs",
++    "test:collection-routes": "node scripts/collection-routes-import-publication.test.mjs && node scripts/collection-routes-snapshot-health.test.mjs && node scripts/fleet-vistos-here-profile.test.mjs && node scripts/collection-routes-operational-contract.test.mjs && node scripts/collection-route-source-parser.test.mjs && node scripts/collection-daily-routes.test.mjs && node scripts/collection-daily-routes-scale.test.mjs && node scripts/collection-routes-cloud-preparation.test.mjs && node scripts/collection-routes-test-data.test.mjs && node scripts/collection-routes-test-store.test.mjs && node scripts/collection-routes-readonly-calculator.test.mjs && node scripts/collection-route-here-optimization.test.mjs && node scripts/collection-daily-route-here-sequence.test.mjs && node scripts/collection-routes-here-map-image.test.mjs && node scripts/collection-daily-route-map.test.mjs && node scripts/collection-routes-driver-kiosk.test.mjs && node scripts/collection-routes-driver-outputs.test.mjs && node scripts/driver-tablet-audio.test.mjs && node scripts/driver-tablet-audio-store.test.mjs && node scripts/collection-routes-admin-tablet-test.test.mjs && node scripts/collection-routes-test-gps.test.mjs && node scripts/collection-routes-test-incidents.test.mjs && node scripts/collection-route-incident-queue.test.mjs && node scripts/collection-route-incident-ui.test.mjs && node scripts/collection-routes-sarlota-voice.test.mjs && node scripts/tcars-fuel-state.test.mjs && node scripts/sarlota-weather.test.mjs && node scripts/collection-routes-sarlota-context.test.mjs && node scripts/sarlota-route-confirmation-intro.test.mjs && node scripts/sarlota-speaking-hologram.test.mjs && node scripts/collection-routes-incident-reminder-runner.test.mjs && node scripts/collection-routes-test-ui.test.mjs",
+     "test:self-repair": "node scripts/feedback-operational-contract.test.mjs && node scripts/feedback-workflow.test.mjs && node scripts/feedback-workflow-ui.test.mjs && node scripts/feedback-email.test.mjs && node scripts/self-repair.test.mjs && node scripts/self-repair-monitor.test.mjs && node scripts/self-repair-ui.test.mjs && node scripts/ui-action-contract.test.mjs && node scripts/self-repair-ui-interaction-runner.test.mjs",
+     "test:partslink24": "node scripts/partslink24_vin_pilot.test.mjs",
+     "test:partslink24:kso": "node scripts/partslink24_kso_phase1.test.mjs",
+@@ -66,4 +66,3 @@
+     "@cloudflare/playwright": "1.3.0"
+   }
+ }
+-
+--- a/src/app.js
++++ b/src/app.js
+@@ -1,3 +1,4 @@
++import { collectionRoutesSnapshotHealth } from "./data/collectionRoutesSnapshotHealth.js";
+ import { ccsFuelMarkup, mountCcsFuel } from "./components/CcsFuel.js";
+ import { RepairModule } from "./components/RepairModule.js";
+ import { isMobileViewport } from "./mobileViewport.js";
+@@ -1289,6 +1290,7 @@
+   ledgerMapping: null,
+   ledgerMappingLoaded: false,
+   ledgerMappingLoading: false,
++  ledgerMappingTimer: 0,
+   ledgerMappingError: "",
+   vistosPreview: null,
+   vistosPreviewLoading: false,
+@@ -4694,11 +4696,11 @@
+         moduleEventLogStatus("Denní trasy přes API", dailyState, collectionRoutesPilotState.dailyRouteError || "Dispečer vytváří a potvrzuje trasy ručně; řidič zapisuje jen povolené akce do přiřazené trasy."),
+         moduleEventLogStatus("Import 13 Excelů", importState, collectionRoutesPilotState.error || "Import slouží jako read-only zdroj a kontrola dat."),
+         moduleEventLogStatus("Vistos match / preview", vistosState, collectionRoutesPilotState.kommunalPairingError || collectionRoutesPilotState.sourceVistosMatchError || "Vistos se pouze čte; změny denní trasy se do Vistosu neposílají."),
+-        moduleEventLogStatus("Automatické vytváření tras", "vypnuto", "Denní trasa nevzniká sama. Musí ji ověřit, uložit a potvrdit dispečer."),
++        moduleEventLogStatus("Automatická příprava návrhů", "ověřit v Pravidlech", "Cloud může připravovat návrhy podle pravidel a stáří zdrojových dat. Potvrzení trasy zůstává na dispečerovi; stav běhů ověřte v Pravidlech."),
+         moduleEventLogStatus("SMS / e-mail řidičům", "vypnuto", "Modul z tohoto nastavení nic neposílá řidičům mimo systém.")
+       ],
+       inactiveItems: [
+-        "Automatické vytvoření nebo potvrzení denní trasy.",
++        "Automatické potvrzení denní trasy bez dispečera.",
+         "SMS/e-mail řidičům.",
+         "Offline synchronizace, GPS, T-Cars, navigace a fotky."
+       ],
+@@ -20846,7 +20848,7 @@
+         <div>
+           <p class="module-feedback__eyebrow">Dashboard</p>
+           <h2 id="collection-routes-dashboard-title">Dashboard Trasy svozu</h2>
+-          <p>Bezpečný přehled pilotu. Zatím nevznikají žádné denní trasy ani optimalizace.</p>
++          <p>Diagnostický přehled zdrojů. Denní návrhy a jejich průběh najdete v sekci Svozové trasy; potvrzení provádí dispečer.</p>
+         </div>
+         <span class="employee-card-status employee-card-status--waiting">Read-only pilot</span>
+       </div>
+@@ -21742,7 +21744,7 @@
+       <article><span>Řádky ve filtru</span><strong>${collectionRoutesMetricValue(summary.rowCount || rows.length)}</strong></article>
+       <article><span>Nádoby</span><strong>${collectionRoutesMetricValue(summary.containerCount)}</strong></article>
+       <article><span>Odhad času</span><strong>${collectionRoutesMetricValue(summary.estimatedMinutes)} min</strong></article>
+-      <article><span>Odhad hmotnosti</span><strong>${collectionRoutesMetricValue(summary.estimatedTons)} t</strong></article>
++      <article><span>Odhad hmotnosti</span><strong>${collectionRoutesMetricValue(summary.estimatedTons).toLocaleString("cs-CZ", { maximumFractionDigits: 3 })} t</strong></article>
+       <article><span>Namapováno</span><strong>${collectionRoutesMetricValue(mappingCounts["namapováno"] || 0)}</strong></article>
+       <article><span>Vistos match</span><strong>read-only</strong></article>
+       <article><span>Ostré trasy</span><strong>NE</strong></article>
+@@ -23143,7 +23145,8 @@
+     return collectionRoutesPilotState.kommunalPairingRefreshMode === "live" ? "Volám Vistos..." : "Načítám snapshot...";
+   }
+   if (collectionRoutesPilotState.kommunalPairingLoadedAt) {
+-    return "Snapshot načten";
++    return collectionRoutesSnapshotHealth(collectionRoutesPilotState.kommunalPairingLoadedAt).canCreateDraft
++      ? "Aktuální snapshot načten" : "Zastaralé nebo neověřené podklady · obnovte Vistos";
+   }
+   return "Čeká na snapshot";
+ }
+@@ -23166,7 +23169,7 @@
+   return `
+     <span class="employee-card-status employee-card-status--waiting collection-routes-refresh-status">${escapeHtml(collectionRoutesSitesRefreshLabel())}</span>
+     <span class="collection-routes-refresh-countdown" data-collection-routes-sites-countdown>
+-      <span>Další automatické načtení</span>
++      <span>Další kontrola uloženého snímku</span>
+       <strong data-collection-routes-sites-countdown-value>${escapeHtml(countdown)}</strong>
+     </span>
+     ${canRefresh ? `<button class="secondary-link ui-action-contract" type="button" data-collection-routes-sites-refresh-now ${uiActionContractAttributes(collectionRoutesRefreshAction)}>
+@@ -23332,8 +23335,9 @@
+ }
+ 
+ function collectionDailyRouteToday() {
+-  const now = new Date();
+-  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
++  return new Intl.DateTimeFormat("en-CA", {
++    timeZone: "Europe/Prague", year: "numeric", month: "2-digit", day: "2-digit"
++  }).format(new Date());
+ }
+ 
+ function collectionDailyRouteTestDate(value = collectionDailyRouteToday()) {
+@@ -23455,6 +23459,8 @@
+   const preview = collectionRoutesPilotState.dailyRoutePreview;
+   if (!preview) return "";
+   const isTest = preview.scope === "test" || collectionDailyRouteIsTestScope();
++  const sourceHealth = isTest ? null : collectionRoutesSnapshotHealth(preview.sourceBatchCreatedAt);
++  const canCreateDraft = isTest || (preview.canCreateDraft !== false && sourceHealth.canCreateDraft);
+   const excludedRows = Array.isArray(preview.excludedRows) ? preview.excludedRows : [];
+   return `
+     <div class="collection-daily-route-preview" role="status">
+@@ -23475,9 +23481,10 @@
+           ${excludedRows.length > 40 ? `<p>Dalších ${escapeHtml(excludedRows.length - 40)} vyřazených řádků zůstává v auditu návrhu.</p>` : ""}
+         </details>
+       ` : ""}
++      ${!canCreateDraft ? `<p role="alert" class="module-feedback__error">${escapeHtml(sourceHealth.message)}</p>` : ""}
+       <div class="collection-daily-route-actions">
+         ${isTest ? `<button class="primary-action" type="button" data-collection-routes-readonly-calculate ${preview.eligibleCount && !collectionRoutesPilotState.dailyRoutePending ? "" : "disabled"}>Spočítat read-only návrh A/B/C</button>` : ""}
+-        <button class="${isTest ? "secondary-link" : "primary-action"}" type="button" data-collection-daily-route-create ${preview.eligibleCount && !collectionRoutesPilotState.dailyRoutePending ? "" : "disabled"}>
++        <button class="${isTest ? "secondary-link" : "primary-action"}" type="button" data-collection-daily-route-create ${canCreateDraft && preview.eligibleCount && !collectionRoutesPilotState.dailyRoutePending ? "" : "disabled"}>
+           ${collectionRoutesPilotState.dailyRoutePending === "create" ? "Ukládám návrh..." : isTest ? "Uložit ruční TEST trasu" : "Uložit neměnný návrh"}
+         </button>
+         <span>${isTest ? "Výpočet nic neukládá. Ruční TEST trasa se uloží jen po samostatném kliknutí; nejde o optimální AI trasu a žádná zpráva se neodešle." : "Návrh se uloží pouze v systému. Do Vistosu se nic neodesílá."}</span>
+@@ -25827,6 +25834,7 @@
+         </div>
+       </header>
+ 
++      ${!isTest && run.routeDate < collectionDailyRouteToday() ? `<p class="module-feedback__error" role="alert">Historická trasa: plánovaný svoz ${escapeHtml(collectionDailyRouteDateLabel(run.routeDate))} je v minulosti. Před další prací ověřte správný den a stav u dispečera.</p>` : ""}
+       <div class="collection-daily-route-kpis">
+         <article><span>Čeká</span><strong>${escapeHtml(summary.plannedCount || 0)}</strong></article>
+         <article class="is-ready"><span>Hotovo</span><strong>${escapeHtml(summary.doneCount || 0)}</strong></article>
+@@ -28506,7 +28514,7 @@
+     moduleName: "Trasy svozu",
+     user,
+     description: "Read-only pilot pravidel a automatizací modulu Trasy svozu. Nejde o ostré cloud automatizace pro svoz.",
+-    cloudNote: "Fáze 1A pouze čte evidenci pravidel. Nevzniká žádný runner, cron ani queue pro Trasy svozu.",
++    cloudNote: "Cloudový runner může obnovovat Vistos snapshot a připravovat návrhy. Skutečný stav, přeskočení a chyby ukazuje historie běhů; potvrzení trasy zůstává ruční.",
+     readOnly: true
+   });
+ }
+@@ -28584,10 +28592,10 @@
+         <span class="employee-card-status employee-card-status--waiting">read-only / admin</span>
+       </div>
+       <div class="collection-routes-internal__links" aria-label="Rychlá interní navigace">
+-        <a href="#collection-routes-source-data">Zdroj 13 Excelů</a>
+-        <a href="#collection-routes-vistos-komunal">Vistos-only pilot</a>
+-        <a href="#collection-routes-location-issues">Poloha</a>
+-        <a href="#collection-routes-manual-import">Import preview</a>
++        <a href="${routeHref(COLLECTION_ROUTES_ROUTE)}#collection-routes-source-data" data-collection-routes-internal-target="collection-routes-source-data">Zdroj 13 Excelů</a>
++        <a href="${routeHref(COLLECTION_ROUTES_ROUTE)}#collection-routes-vistos-komunal" data-collection-routes-internal-target="collection-routes-vistos-komunal">Vistos-only pilot</a>
++        <a href="${routeHref(COLLECTION_ROUTES_ROUTE)}#collection-routes-location-issues" data-collection-routes-internal-target="collection-routes-location-issues">Poloha</a>
++        <a href="${routeHref(COLLECTION_ROUTES_ROUTE)}#collection-routes-manual-import" data-collection-routes-internal-target="collection-routes-manual-import">Import preview</a>
+       </div>
+       <div class="collection-routes-phase-note">
+         <strong>Interní správa nevytváří ostré trasy.</strong>
+@@ -40126,7 +40134,7 @@
+         ${receivablesPill(receivablesState.ledgerMappingLoading ? "načítám" : "read-only", "ready")}
+       </div>
+       ${receivablesState.ledgerMappingError ? `<p class="module-feedback__error">${escapeHtml(receivablesState.ledgerMappingError)}</p>` : ""}
+-      ${mapping ? receivablesLedgerMappingSummary(mapping) : `<p class="receivables-empty">Ledger mapping se načte automaticky po snapshotu.</p>`}
++      ${mapping ? receivablesLedgerMappingSummary(mapping) : `<p class="receivables-empty" role="status">${escapeHtml(receivablesState.ledgerMapping?.message || "Ledger mapping se načte automaticky po snapshotu.")}</p>`}
+       <div class="receivables-import-diagnostics">
+         <section>
+           <h3>Bezpečnostní pojistky</h3>
+@@ -45465,11 +45473,23 @@
+   }
+ 
+   receivablesState.ledgerMappingLoading = true;
++  window.clearTimeout(receivablesState.ledgerMappingTimer);
++  receivablesState.ledgerMappingTimer = 0;
+   receivablesState.ledgerMappingError = "";
+   try {
+     const result = await apiJson("/api/receivables/vistos/ledger-mapping?limit=80&enrichCustomers=1&customerLimit=25&managerLimit=25&probeCustomerLink=1&linkProbeLimit=5");
+     receivablesState.ledgerMapping = result || null;
+     receivablesState.ledgerMappingLoaded = true;
++    if (result?.apiStatus === "building") {
++      receivablesState.ledgerMappingTimer = window.setTimeout(() => {
++        receivablesState.ledgerMappingTimer = 0;
++        if (location.pathname.includes("/pohledavky/import") || location.pathname.includes("/receivables/import")) {
++          void loadReceivablesLedgerMapping();
++        } else {
++          receivablesState.ledgerMappingLoaded = false;
++        }
++      }, Math.max(2000, Math.min(30000, Number(result.retryAfterMs) || 2000)));
++    }
+   } catch (error) {
+     receivablesState.ledgerMappingError = error.payload?.error || error.message || "Ledger mapping preview se teď nepodařilo načíst.";
+     receivablesState.ledgerMappingLoaded = true;
+@@ -45888,7 +45908,7 @@
+     totalRows: collectionRoutesMetricValue(payload.totalRows || summary.rowCount || batch.rowCount, rows.length),
+     totalPages: 1
+   };
+-  collectionRoutesPilotState.kommunalPairingLoadedAt = batch.createdAt || new Date().toISOString();
++  collectionRoutesPilotState.kommunalPairingLoadedAt = batch.createdAt || "";
+   collectionRoutesPilotState.kommunalPairingSource = sourceLabel;
+   collectionRoutesPilotState.apiStatus = payload.apiStatus || "ready";
+ 
+@@ -48319,7 +48339,9 @@
+       body: JSON.stringify(collectionDailyRouteScopePayload({ routeDate, vehicleCode, sourceRowIds, testMode }))
+     });
+     collectionRoutesPilotState.dailyRoutePreview = result.preview || null;
+-    collectionRoutesPilotState.dailyRouteMessage = result.preview?.eligibleCount
++    collectionRoutesPilotState.dailyRouteMessage = result.preview?.canCreateDraft === false
++      ? result.preview.sourceFreshness?.message || "Podklady nejsou aktuální. Návrh nelze uložit."
++      : result.preview?.eligibleCount
+       ? result.preview?.testMode === COLLECTION_ROUTES_STATIONARY_FIELD_TEST_MODE
+         ? "Jeden bod na Trnkově je ověřený. Svozová středa se nemění a nic se zákazníkům neodešle."
+         : collectionDailyRouteIsTestScope()
+@@ -61796,6 +61818,18 @@
+     return;
+   }
+ 
++  const collectionRoutesInternalTarget = event.target.closest("[data-collection-routes-internal-target]");
++  if (collectionRoutesInternalTarget && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
++    event.preventDefault();
++    const target = document.getElementById(collectionRoutesInternalTarget.dataset.collectionRoutesInternalTarget);
++    for (let parent = target?.parentElement; parent; parent = parent.parentElement) {
++      if (parent.tagName === "DETAILS") parent.open = true;
++    }
++    revealMobileTarget(target);
++    target?.scrollIntoView({ block: "start", behavior: "smooth" });
++    return;
++  }
++
+   const collectionRoutesTab = event.target.closest("[data-collection-routes-tab]");
+   if (collectionRoutesTab) {
+     event.preventDefault();
+--- /dev/null
++++ b/src/data/collectionRoutesSnapshotHealth.js
+@@ -0,0 +1,18 @@
++export const COLLECTION_ROUTES_SNAPSHOT_MAX_AGE_MS = 60 * 60 * 1000;
++
++// Source time, never the time at which the browser fetched the cached snapshot.
++export function collectionRoutesSnapshotHealth(createdAt, now = Date.now()) {
++  const text = String(createdAt || "").trim();
++  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)
++    ? `${text.replace(" ", "T")}Z` : text;
++  const timestamp = Date.parse(normalized);
++  const ageMs = Number(now) - timestamp;
++  const fresh = Number.isFinite(ageMs) && ageMs >= -5 * 60 * 1000 && ageMs <= COLLECTION_ROUTES_SNAPSHOT_MAX_AGE_MS;
++  return {
++    status: fresh ? "fresh" : Number.isFinite(timestamp) ? "stale" : "unknown",
++    canCreateDraft: fresh,
++    ageMs: Number.isFinite(ageMs) ? ageMs : null,
++    message: fresh ? "Podklady jsou aktuální."
++      : "Podklady z Vistosu jsou starší než hodinu nebo nemají ověřený čas. Novou trasu nelze uložit. Nejdříve je nutné obnovit zdrojový snímek; opětovné načtení obrazovky jeho stáří nezmění."
++  };
++}
+--- a/functions/_lib/collection-daily-routes-store.js
++++ b/functions/_lib/collection-daily-routes-store.js
+@@ -1,3 +1,4 @@
++import { collectionRoutesSnapshotHealth } from "../../src/data/collectionRoutesSnapshotHealth.js";
+ import { getModuleDatabase } from "./databases.js";
+ import { runCrossDatabaseBatch } from "./cross-database-workflows.js";
+ import { getUsers } from "./auth.js";
+@@ -768,6 +769,8 @@
+       testMode,
+       sourceBatchId: snapshot.batch.id,
+       sourceBatchCreatedAt: snapshot.batch.createdAt,
++      sourceFreshness: scope === COLLECTION_DAILY_ROUTE_SCOPE_TEST ? null : collectionRoutesSnapshotHealth(snapshot.batch.createdAt),
++      canCreateDraft: scope === COLLECTION_DAILY_ROUTE_SCOPE_TEST || collectionRoutesSnapshotHealth(snapshot.batch.createdAt).canCreateDraft,
+       sourceMode: snapshot.sourceMode,
+       dateInfo,
+       vehicle,
+@@ -1030,6 +1033,12 @@
+     const snapshot = await snapshotForScope(env, user, scope);
+     if (snapshot.batch?.id !== preview.sourceBatchId) {
+       throw new CollectionDailyRoutesError("Zdrojový snapshot se během uložení změnil. Návrh znovu ověřte.", 409, "collection_daily_route_snapshot_changed");
++    }
++    if (scope !== COLLECTION_DAILY_ROUTE_SCOPE_TEST) {
++      const health = collectionRoutesSnapshotHealth(snapshot.batch.createdAt);
++      if (!health.canCreateDraft) {
++        throw new CollectionDailyRoutesError(health.message, 409, "collection_daily_route_snapshot_stale");
++      }
+     }
+     const sourceRows = new Map(snapshot.rows.map((row) => [cleanString(row.id), row]));
+     const runId = randomId("collection-daily-route");
+@@ -1154,13 +1163,13 @@
+       createdStops: 0
+     };
+   }
+-  const snapshotCreatedAt = new Date(snapshot.batch.createdAt || "");
++  const snapshotHealth = collectionRoutesSnapshotHealth(snapshot.batch.createdAt, now.getTime());
+   const maxSnapshotAgeMs = Math.max(15 * 60 * 1000, Number(options.maxSnapshotAgeMs || 60 * 60 * 1000));
+-  if (Number.isNaN(snapshotCreatedAt.getTime()) || now.getTime() - snapshotCreatedAt.getTime() > maxSnapshotAgeMs) {
++  if (snapshotHealth.ageMs === null || snapshotHealth.ageMs < -5 * 60 * 1000 || snapshotHealth.ageMs > maxSnapshotAgeMs) {
+     return {
+       status: "skipped",
+       reason: "snapshot_stale",
+-      message: "Denní návrhy nebyly připravené: poslední Vistos snapshot je starší než povolená hodina.",
++      message: "Denní návrhy nebyly připravené: Vistos snapshot je zastaralý nebo nemá ověřený čas.",
+       sourceBatchId: snapshot.batch.id,
+       routeDates,
+       createdRuns: 0,
+--- a/functions/_lib/collection-routes-store.js
++++ b/functions/_lib/collection-routes-store.js
+@@ -4684,10 +4684,10 @@
+   const createdAt = nowIso();
+   const batchId = randomId("collection-import-batch");
+   const siteIds = new Map();
+-  const maxPersistRows = Number.isFinite(Number(persistRowsLimit)) && Number(persistRowsLimit) >= 0
++  const maxPersistRows = persistRowsLimit != null && Number.isFinite(Number(persistRowsLimit)) && Number(persistRowsLimit) >= 0
+     ? Math.floor(Number(persistRowsLimit))
+     : null;
+-  const maxDerivedRows = Number.isFinite(Number(derivedRowsLimit)) && Number(derivedRowsLimit) >= 0
++  const maxDerivedRows = derivedRowsLimit != null && Number.isFinite(Number(derivedRowsLimit)) && Number(derivedRowsLimit) >= 0
+     ? Math.floor(Number(derivedRowsLimit))
+     : null;
+   const rowsToPersist = maxPersistRows === null ? preview.rows : preview.rows.slice(0, maxPersistRows);
+@@ -4733,7 +4733,7 @@
+           finished_at,
+           metadata_json
+         )
+-        VALUES (?, ?, ?, 'preview', 'ready', ?, ?, ?, ?, ?, ?, ?)
++        VALUES (?, ?, ?, 'preview', 'pending', ?, ?, ?, ?, ?, ?, ?)
+       `)
+       .bind(
+         batchId,
+@@ -4744,7 +4744,7 @@
+         preview.summary.issueCount,
+         cleanString(user?.id),
+         createdAt,
+-        createdAt,
++        null,
+         jsonString(metadataJson)
+       )
+       .run();
+@@ -4958,6 +4958,13 @@
+       }
+     }
+ 
++    // Publish only after every row and derived record has been stored. A failed
++    // import stays pending, so readers retain the previous complete snapshot.
++    await db.prepare(`
++      UPDATE collection_import_batches
++      SET api_status = 'ready', finished_at = ?
++      WHERE id = ? AND api_status = 'pending'
++    `).bind(nowIso(), batchId).run();
+     const { batch } = await getCollectionImportBatch(env, batchId);
+     return {
+       batch,
+--- a/scripts/collection-daily-routes.test.mjs
++++ b/scripts/collection-daily-routes.test.mjs
+@@ -137,7 +137,7 @@
+   sqlite.prepare(`
+     INSERT INTO collection_import_rows (
+       id, batch_id, row_number, source_entity, source_id, status, summary_json, issues_json, created_at
+-    ) VALUES (?, 'batch-current', ?, 'ContractRow', ?, 'preview', ?, ?, '2026-07-12T08:00:00.000Z')
++    ) VALUES (?, 'batch-current', ?, 'ContractRow', ?, 'preview', ?, ?, '${new Date().toISOString()}')
+   `).run(id, rowNumber, `source-${id}`, JSON.stringify(rowSummary), JSON.stringify(issues));
+ }
+ 
+@@ -221,7 +221,7 @@
+     created_by_user_id, created_at, finished_at, metadata_json
+   ) VALUES (
+     'batch-current', 'vistos', 'vistos-komunal-preview', 'preview', 'ready', 'test', 4, 1,
+-    'dispatcher-1', '2026-07-12T08:00:00.000Z', '2026-07-12T08:00:00.000Z', '{}'
++    'dispatcher-1', '${new Date().toISOString()}', '${new Date().toISOString()}', '{}'
+   )
+ `).run();
+ insertImportRow(sqlite, { id: "row-eligible", rowNumber: 1, rowSummary: summary() });
+@@ -263,12 +263,26 @@
+   return new Request(url, { headers: { Cookie: cookie } });
+ }
+ 
++// Reproduce a cached July snapshot offered for a new production route. No writes may occur.
++const freshSourceTime = new Date().toISOString();
++sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-current'").run("2026-01-01T00:00:00.000Z");
++const stalePreview = await previewCollectionDailyRoute(env, {routeDate: "2026-07-13", vehicleCode: "A", sourceRowIds: ["row-eligible"]});
++assert.equal(stalePreview.canCreateDraft, false);
++assert.equal(stalePreview.sourceFreshness.status, "stale");
++const runsBeforeStaleSave = sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count;
++const stopsBeforeStaleSave = sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_stops").get().count;
++await assert.rejects(createCollectionDailyRouteDraft(env, dispatcher, {routeDate: "2026-07-13", vehicleCode: "A", sourceRowIds: ["row-eligible"]}), error => error.status === 409 && error.code === "collection_daily_route_snapshot_stale");
++assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count, runsBeforeStaleSave);
++assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_stops").get().count, stopsBeforeStaleSave);
++sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-current'").run(freshSourceTime);
++
+ const preview = await previewCollectionDailyRoute(env, {
+   routeDate: "2026-07-13",
+   vehicleCode: "A",
+   sourceBatchId: "batch-current",
+   sourceRowIds: ["row-eligible", "row-issue", "row-monthly", "row-tuesday"]
+ });
++assert.equal(preview.canCreateDraft, true);
+ assert.equal(preview.eligibleCount, 1);
+ assert.equal(preview.excludedCount, 3);
+ assert.equal(preview.createsOperationalRoute, false);
+--- a/scripts/collection-daily-routes-scale.test.mjs
++++ b/scripts/collection-daily-routes-scale.test.mjs
+@@ -102,14 +102,14 @@
+       created_by_user_id, created_at, finished_at, metadata_json
+     ) VALUES (
+       'batch-scale', 'vistos', 'vistos-komunal-preview', 'preview', 'ready', 'scale test', ?, 0,
+-      'dispatcher-scale', '2026-07-12T10:00:00.000Z', '2026-07-12T10:00:00.000Z', '{}'
++      'dispatcher-scale', '${new Date().toISOString()}', '${new Date().toISOString()}', '{}'
+     )
+   `).run(rowCount);
+ 
+   const insertRow = sqlite.prepare(`
+     INSERT INTO collection_import_rows (
+       id, batch_id, row_number, source_entity, source_id, status, summary_json, issues_json, created_at
+-    ) VALUES (?, 'batch-scale', ?, 'ContractRow', ?, 'preview', ?, '[]', '2026-07-12T10:00:00.000Z')
++    ) VALUES (?, 'batch-scale', ?, 'ContractRow', ?, 'preview', ?, '[]', '${new Date().toISOString()}')
+   `);
+   const sourceRowIds = [];
+   sqlite.exec("BEGIN");
+--- a/scripts/collection-routes-cloud-preparation.test.mjs
++++ b/scripts/collection-routes-cloud-preparation.test.mjs
+@@ -1,8 +1,12 @@
+ import assert from "node:assert/strict";
++// Match the historical scheduled event; synthetic source timestamps are intentional.
++const originalDateNow = Date.now;
++Date.now = () => Date.parse("2026-07-16T08:05:00.000Z");
+ import { readFileSync } from "node:fs";
+ import { DatabaseSync } from "node:sqlite";
+ 
+ import { runCollectionDailyRoutePreparationAutomation } from "../functions/_lib/collection-routes-automation-runner.js";
++import { prepareCollectionDailyRouteDraftsAutomation } from "../functions/_lib/collection-daily-routes-store.js";
+ 
+ class D1Statement {
+   constructor(database, sql, values = []) { this.database = database; this.sql = sql; this.values = values; }
+@@ -88,6 +92,13 @@
+ 
+ const env = { SMART_ODPADY_DB: db, DB_CORE: db, DB_AUDIT: db, DB_ARCHIVE: db };
+ const scheduledTime = new Date("2026-07-16T08:05:00.000Z").getTime();
++// A future source clock is unverified, even though its age is below the upper limit.
++sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-phase1b'").run('2026-07-16T09:00:00.000Z');
++const future = await prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) });
++assert.equal(future.status, 'skipped');
++assert.equal(future.reason, 'snapshot_stale');
++assert.equal(sqlite.prepare('SELECT count(*) AS n FROM collection_daily_route_runs').get().n, 0);
++sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-phase1b'").run('2026-07-16T08:00:00.000Z');
+ const first = await runCollectionDailyRoutePreparationAutomation(env, {
+   scheduledTime,
+   cron: "*/15 * * * *",
+@@ -116,3 +127,5 @@
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM module_automation_runs WHERE rule_id = 'collection-routes-daily-draft-preparation-phase1b'").get().count, 1);
+ 
+ console.log("collection routes cloud preparation tests passed");
++
++Date.now = originalDateNow;
+--- /dev/null
++++ b/scripts/collection-routes-snapshot-health.test.mjs
+@@ -0,0 +1,13 @@
++import assert from "node:assert/strict";
++import { collectionRoutesSnapshotHealth, COLLECTION_ROUTES_SNAPSHOT_MAX_AGE_MS } from "../src/data/collectionRoutesSnapshotHealth.js";
++
++const now = Date.parse("2026-12-02T18:00:00Z");
++assert.equal(collectionRoutesSnapshotHealth("2026-12-02T17:00:00Z", now).canCreateDraft, true);
++assert.equal(collectionRoutesSnapshotHealth("2026-12-02 17:00:00", now).canCreateDraft, true);
++assert.equal(collectionRoutesSnapshotHealth(new Date(now - COLLECTION_ROUTES_SNAPSHOT_MAX_AGE_MS - 1).toISOString(), now).canCreateDraft, false);
++assert.equal(collectionRoutesSnapshotHealth("2026-07-29T06:59:00Z", now).status, "stale");
++for (const value of ["", null, "invalid", "2027-01-01T00:00:00Z"]) {
++  assert.equal(collectionRoutesSnapshotHealth(value, now).canCreateDraft, false);
++}
++assert.equal(collectionRoutesSnapshotHealth("2026-12-02T18:04:00Z", now).canCreateDraft, true);
++console.log("collection routes snapshot freshness tests: ok");
+--- /dev/null
++++ b/scripts/collection-routes-import-publication.test.mjs
+@@ -0,0 +1,50 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { DatabaseSync } from 'node:sqlite';
++import { createCollectionRoutesManualImportPreview } from '../functions/_lib/collection-routes-store.js';
++
++const sqlite = new DatabaseSync(':memory:');
++sqlite.exec(readFileSync(new URL('../migrations/0017_create_collection_routes_phase1a.sql', import.meta.url), 'utf8'));
++let failRows = false;
++let observePublication = false;
++const db = {
++  prepare(sql) {
++    let values = [];
++    const statement = {
++      bind(...args) { values = args; return statement; },
++      async first() { return sqlite.prepare(sql).get(...values) || null; },
++      async all() { return { results: sqlite.prepare(sql).all(...values) }; },
++      async run() { return { success: true, meta: sqlite.prepare(sql).run(...values) }; }
++    };
++    return statement;
++  },
++  async batch(statements) {
++    if (observePublication) {
++      const batch = sqlite.prepare('SELECT api_status, finished_at FROM collection_import_batches ORDER BY rowid DESC LIMIT 1').get();
++      assert.equal(batch.api_status, 'pending', 'An unfinished import must never advertise ready data');
++      assert.equal(batch.finished_at, null);
++    }
++    if (failRows) throw new Error('forced row storage failure');
++    sqlite.exec('BEGIN');
++    try { const results = []; for (const statement of statements) results.push(await statement.run()); sqlite.exec('COMMIT'); return results; }
++    catch (error) { sqlite.exec('ROLLBACK'); throw error; }
++  }
++};
++const env = { DB_ARCHIVE: db, DB_CORE: db };
++const user = { id: 'audit-dispatcher' };
++const input = { filename: 'audit.json', text: JSON.stringify([{customerName:'Audit customer', addressRaw:'Trnkova 137, Brno', siteName:'Audit site', wasteType:'SKO', frequency:'1x7', containerVolume:1100, containerCount:1}]) };
++const saved = await createCollectionRoutesManualImportPreview(env, user, input);
++assert.equal(saved.batch.rowCount, 1);
++assert.equal(sqlite.prepare('SELECT count(*) AS n FROM collection_import_rows WHERE batch_id=?').get(saved.batch.id).n, 1, 'Default null limit must persist all manual rows');
++assert.equal(saved.batch.apiStatus, 'ready');
++assert.ok(saved.batch.finishedAt);
++
++observePublication = true;
++await createCollectionRoutesManualImportPreview(env, user, input);
++failRows = true;
++await assert.rejects(createCollectionRoutesManualImportPreview(env, user, input));
++const failed = sqlite.prepare('SELECT api_status, finished_at FROM collection_import_batches ORDER BY rowid DESC LIMIT 1').get();
++assert.equal(failed.api_status, 'pending');
++assert.equal(failed.finished_at, null);
++assert.equal(sqlite.prepare("SELECT count(*) AS n FROM collection_import_batches WHERE api_status='ready'").get().n, 2);
++console.log('Collection import defaults, publication barrier and interrupted-write tests passed.');

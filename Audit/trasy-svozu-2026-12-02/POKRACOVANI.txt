@@ -1,0 +1,112 @@
+TRASY POPELÁŘŮ / TRASY SVOZU – PODKLAD PRO POKRAČOVÁNÍ
+Datum: 2. 12. 2026, Europe/Prague.
+Uživatel: Petr Lichtenberg. Projekt: https://smart-odpady.ai/trasy-svozu
+Repozitář: kaiser-smart/kaiser-control-center.
+
+TRVALÝ POKYN UŽIVATELE
+Nikdy neukládat výsledky pouze lokálně. Kód, audity, výstupy a stav pro pokračování musí mít cloudovou kopii. Před dokončením práce ověřit cloudové uložení a sdělit odkaz. Lokální soubory mohou být pracovní kopie.
+
+PRIORITA A OPRÁVNĚNÍ
+Uživatel chce funkční oddíl pro ostrý svoz a výslovně povolil opravy i nasazení.
+Vistos považuje za správný zdroj; nedokládat chybu Vistosu pouhým selháním importu.
+Navigační adresa musí vycházet z pole Adresní místo svozu.
+Výsypná místa již byla definována v aplikaci, nejsou ve Vistosu; nechtít jejich zadání znovu.
+Potvrzené provozní výjimky vypustit z tras.
+Nikdy neposílat zprávy zákazníkům ani jiným lidem bez výslovného pokynu.
+
+AKTUÁLNÍ OSTRÁ VERZE
+Main commit: 647f83dc1a7c1800b96cef31efcf74e3a9b930f1.
+Cloudflare Pages: kaiser-control-center-legacy.
+Poslední ověřený deployment: b4f3d09e-00f5-4cde-b6d9-dbcb2ea2a706, success.
+Frontend verze zůstává 0.1.902; pozdější změny jsou backend a konfigurace.
+Cloudflare account: 3b25838c1e15dbfe5f3ac0c273826576.
+CORE: 7babb37a-dc19-4bbc-b4f8-3346f4e1aa23.
+AUDIT: 5abc8fa4-c155-4bf0-9c46-2db73d6d98e0.
+ARCHIVE: b10566be-ebb1-414c-beab-eac03f1a909b.
+TEST: 66abaa86-4d34-4f04-9d12-515c365d43fb.
+
+CO JE HOTOVÉ A V CLOUDU
+PR 307: ochrana souběžných změn denních tras, obnova snapshotu, nasazené UI opravy.
+Commit cb582f395fa500d2dbc41026928b57b3cd29399c: skrytí historických karet opravuje grid styly.
+Worker kaiser-module-automation-runner byl selektivně opraven; zachovat ostatní joby a tajné údaje.
+D1_CAPACITY_BLOCK_BULK_WRITES=true a COLLECTION_ROUTES_BOUNDED_REFRESH_ENABLED=true zůstávají platné.
+Automatická příprava vytvořila 6 návrhů pro 2. a 3. 12. 2026, původně 295 zastávek.
+Zdrojový snapshot: collection-import-batch-7cb4fff6-e5f3-4494-bc47-3fd8dff82c7c, 3396 řádků.
+PR 308: ostrý režim již nabízí definované výsypy podle komodity, ne prázdný seznam.
+PR 309: vlastník potvrdil vyřazení Contract 7514 / ContractRow 33683, smlouva 2025-0440 SPLI, SKLO.
+Tato jediná položka je odstraněná z čtvrtečního draftu A; 43 místo 44 zastávek.
+Ostatní položky smlouvy zachovat. Vistos není změněn. Stabilní ID brání opětovnému zařazení.
+Původní řádek je uložen v metadata.operationalExclusions a v AUDIT události
+event-owner-exclude-7514-33683-20261202. Vyřazení lze dohledat a obnovit z uloženého řádku.
+PR 310: navigace nově používá ContractRow.PickupAddressRuian, v importu addressPlaceRaw.
+PR 311: feature flag COLLECTION_ROUTES_ADDRESS_PLACE_GEOCODING_ENABLED=true v produkčním wrangler.toml.
+Dashboard-only proměnná se při nasazení přepsala; změna proto musí zůstat v repozitáři.
+PR 312: přesné RÚIAN body jako ověření, když HERE nenabídne přesnou shodu domu.
+CORE tabulka collection_route_address_place_locations již vytvořena; migrace 0010 přidána.
+Server ukládá shody do cache, nejvýše 8 adres na detail trasy, 4 souběžně.
+Shody 30 dní, nevyřešené se znovu zkoušejí po 15 minutách.
+Zdrojové snapshoty se nepřepisují; veřejný detail doplňuje polohy z adresního místa.
+Nepoužívat jako náhradu název stanoviště ani Nakladkovaadresa_FK.
+
+ŽIVĚ OVĚŘENÁ NAVIGACE
+První zastávka čtvrtečního A: Podveská 1344/28, Komín, 62400 Brno.
+Zdroj ContractRow.PickupAddressRuian, RÚIAN 82732701, 49.214116497993395 / 16.56347214365757.
+HERE Routing v8 vrací apiStatus=ready, 412 bodů silnice a 29 pokynů.
+Jde o adresní bod, nikoli fyzické zaměření nádoby nebo potvrzený vjezd.
+Po vyřazení výjimky: 294 zastávek, 279 s polohou, 15 zatím nerozlišených.
+2. 12.: A 57/60, B 56/58, C 51/54; 3. 12.: A 41/43, B 40/44, C 34/35.
+Podrobný seznam 15 řádků / 10 adres je v opravy-vyjimky-a-navigace-2026-12-02.txt.
+U zbývajících adres porovnat aktuální původní pole Vistosu, ne automaticky žádat opravu zadání.
+Poslední použitý snapshot je z 19:17 UTC; při další práci zkontrolovat novější snapshot a aktuální datum.
+
+VÝSYPNÁ MÍSTA A PRAVIDLA
+Zdroj definic: src/data/collectionRoutesMantra.js, oddíl VÝSYPNÁ MÍSTA.
+SKO: SAKO Brno; Bratčice jen záloha po potvrzení dispečerky, automaticky nenabízet.
+Papír: Hamburger Recycling Brno-Tuřany.
+Plast: FCC Brno, nákladní vjezd z Křtinské; smluvní provozní čas dosud neověřen.
+BIO Blansko: pouze kompostárna Fertia. Neodvozovat toto místo pro jiné BIO oblasti.
+Lifocolor: samostatný výsyp SAKO, kód 120105, potom pokračuje papírová trasa.
+Produkční data: functions/_lib/collection-route-production-dump-sites.js.
+Vjezdy a některé provozní časy stále vyžadují provozní ověření.
+
+ZBÝVAJÍCÍ PŘEKÁŽKY OSTRÉHO PROVOZU
+Plný ostrý provoz zatím nebyl schválen. Předchozí audit odhalil:
+1. Dořešit zbývajících 15 poloh podle původního Adresního místa svozu.
+2. Návrhy míchají SKO, papír, plast a sklo bez plánovaných oddělených svozů a výsypů.
+   Jsou to pracovní návrhy rozdělení, nikoli hotové optimalizované jízdní plány.
+3. applyCollectionDailyRouteHereOrder a HERE sequence ukládají optimalizované pořadí pouze v TEST scope.
+   Produkční optimalizaci je nutné dokončit včetně oprávnění, auditu, souběhů a zachování historie.
+4. SKLO a SMESNE OBALY jsou v návrzích, ale nemají schválený produkční výsyp.
+   Sklo má také hlášenou chybějící potvrzenou kapacitu. FCC má rozpor provozních časů.
+5. Potvrzení trasy nevynucuje odstranění automation.blockers ani kompletní mapování.
+   Izolovaný test potvrdil trasu s blokací a 0/1 mapovanou zastávkou.
+6. Po opravách provést úplnou jízdní zkoušku na skutečném tabletu od startu po závěrečný výsyp.
+   Samotné automatické testy toto nenahrazují.
+Dřívější nález konkrétní provozní výjimky je vyřešen PR 309; nepovažovat jej znovu za otevřený.
+Hlášení importu 7 error + 55 warning + 7 info nejsou 69 programových chyb ani důkaz špatných dat Vistosu.
+Neaktivní a budoucí položky mohou být správné obchodní údaje.
+
+TESTY A PODKLADY
+Prošly testy denních tras, souběžných změn, cloudové přípravy, map, HERE sequence,
+řidičských výstupů, kalkulátoru, databázového směrování a oddělených auditů.
+Nové testy: autoritativní pole, přesný dům a obec, odmítnutí nejednoznačnosti,
+RÚIAN, cache, výpadek poskytovatele, limity dotazů, integrace mapy.
+Syntaxe a sestavení 54 rout prošly.
+Původní PDF, patch a ZIP jsou historické návrhy před nasazením, nikoli balík k opětovnému nasazení.
+Aktuální autoritou kódu je uvedený main commit a pozdější řádně ověřené změny.
+
+BROWSER / PRACOVNÍ STAV
+Na uživatelském produkčním tabu 1 zůstává dříve aktivovaný stacionární TEST správce
+lichtenberg@kaiserservis.cz / simulace Vašek Miroslav, datum 17. 7. 2026.
+Bez pokynu nepoužívat UKONČIT A RESETOVAT TEST: maže TEST stav/GPS.
+Audit ostrých tras probíhal přes přihlášené GET API v dočasných tabech.
+Dočasné taby jsou uzavřené. Žádná skutečná trasa nebyla spuštěna ani řidičům odeslána.
+Místní checkout work/current-source má jako HEAD starší b48aeac; úpravy jsou publikované
+přes GitHub konektor. Nepovažovat lokální git status automaticky za nepublikované změny.
+Před další editací načíst aktuální main a porovnat relevantní soubory.
+
+JAK NAVÁZAT
+Přečíst tento soubor a nejnovější zprávu o opravách.
+Ověřit aktuální main/deployment a novější data Vistosu.
+Pokračovat otevřenými body podle priority uživatele; nepřepisovat rozpracované trasy automaticky.
+Každý výsledek uložit do cloudu a ověřit jeho dostupnost.

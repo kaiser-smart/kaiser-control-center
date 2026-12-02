@@ -1,0 +1,45 @@
+TRASY SVOZU - BALÍK OPRAV A DŮKAZŮ
+2. prosince 2026
+
+Stav: připraveno v izolované pracovní kopii, nenasazeno.
+Tento balík neuzavírá všechny nálezy a neopravňuje k ostrému spuštění.
+
+VÝCHOZÍ PODKLAD
+Místní archiv repozitáře kaiser-smart/kaiser-control-center.
+Záznam revize: 0ba1e0751d655209c51cb16ef29d4827e2f2b432.
+Balík zahrnuje i nalezenou dříve připravenou ochranu stáří snímku.
+Před aplikací porovnat s aktuální větví. Nejde o patch naslepo na libovolnou revizi.
+
+OBSAH
+- opravy-trasy-svozu.patch: jednotný patch proti původnímu místnímu archivu.
+- soubory/: všech deset změněných nebo nových souborů v adresářové struktuře projektu.
+- dukazy/verification-final.log: 32 úspěšných testovacích skriptů.
+- dukazy/syntax-final.log: 896 JS/MJS souborů prošlo syntaktickou kontrolou.
+- dukazy/build.log: sestavení 54 rout.
+- dukazy/import-reproduction.log: selhání původního ručního importu (0 místo 1 uloženého řádku).
+- dukazy/concurrency-reproduction.log: otevřená chyba souběhu spuštění a přiřazení řidiče.
+- dukazy/collection-routes-concurrency-reproduction.mjs: samostatný reproduktor této chyby.
+
+POUŽITÍ
+1. Pracovat v aktuální větvi projektu a uchovat výchozí stav.
+2. Prověřit shodu revize a příslušných souborů.
+3. Ověřit aplikovatelnost: git apply --check opravy-trasy-svozu.patch
+4. Aplikovat připravené změny a vyřešit případné rozdíly proti nové větvi.
+5. Spustit npm run test:collection-routes, npm run lint a npm run build.
+   V tomto auditu byly stejné skripty spuštěny přímo přes Node.js, protože npm nebylo dostupné v cestě prostředí.
+6. Reproduktor otevřené chyby zkopírovat do scripts/ a spustit přímo přes Node.js.
+   Jeho selhání je očekávaným důkazem CR-03 a není součástí 32 úspěšných skriptů.
+7. Opravit CR-03 a doplnit zkoušky souběhu před vydáním.
+8. Před nasazením a spuštěním splnit podmínky uvedené v auditu.
+
+CO BALÍK ŘEŠÍ
+Odmítnutí nového produkčního návrhu ze starého/neověřeného zdroje, pravdivé označení stáří,
+ruční import bez nechtěného nulového limitu, zveřejnění dávky až po úspěšném zápisu,
+čtyři interní odkazy, varování historické trasy, české formátování souhrnné hmotnosti,
+jednotný pražský den a časovou kontrolu automatizace. Obsahuje příslušné regresní zkoušky.
+
+CO ZŮSTÁVÁ OTEVŘENÉ
+Souběh změny řidiče a spuštění trasy, kapacitní plán a obnova Vistosu, navigační body,
+produkční výsypná místa, diagnostika blokací a odlišného obecného selhání,
+revize smluv po obnově, archiv historických tras, zbývající staré pilotní texty a skutečný terénní průchod.
+Žádná produkční konfigurace, databázové záznamy, stavy tras ani poskytovatelé zpráv nebyli tímto balíkem změněni.
