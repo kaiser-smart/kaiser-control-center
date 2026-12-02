@@ -1,5 +1,9 @@
 const text = (value) => String(value ?? "").trim();
 
+export function isDataBoxPlusDatabaseOverloaded(error) {
+  return [error?.message, error?.cause?.message].some((value) => /D1 DB is overloaded\./i.test(text(value)));
+}
+
 // Reuse only complete, unchanged envelopes. Incomplete attachments and a newly
 // accepted delivery must pass through the normal import again.
 export function canReuseSyncedMessage(existing, message) {
@@ -29,7 +33,10 @@ export async function loadSyncMessageRows(db, mailboxId, messages) {
   for (let offset = 0; offset < ids.length; offset += 80) {
     const batch = ids.slice(offset, offset + 80);
     const result = await db.prepare(`
-      SELECT * FROM data_box_plus_messages
+      SELECT id, isds_message_id, direction, sender_name, sender_box_id,
+             recipient_name, recipient_box_id, subject, delivered_at,
+             received_at, attachment_status
+      FROM data_box_plus_messages
       WHERE mailbox_id = ? AND isds_message_id IN (${batch.map(() => "?").join(",")})
     `).bind(mailboxId, ...batch).all();
     for (const row of result.results || []) rows.set(syncMessageKey(row.isds_message_id, row.direction), row);
