@@ -1377,6 +1377,10 @@ export async function getReceivablesVistosLedgerMapping(env, options = {}) {
       }
     };
   } catch (error) {
+    if ([error?.message, error?.cause?.message].some(message => /D1 DB is overloaded\./i.test(message || ""))) {
+      return { apiStatus: "building", readOnly: true, mapping: null, retryAfterMs: 15000,
+        message: "Databáze je dočasně vytížená. Příprava bude pokračovat automaticky." };
+    }
     throw ledgerMappingError(error);
   }
 }

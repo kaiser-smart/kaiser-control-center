@@ -45481,7 +45481,7 @@ async function loadReceivablesLedgerMapping(options = {}) {
         } else {
           receivablesState.ledgerMappingLoaded = false;
         }
-      }, 2000);
+      }, Math.max(2000, Math.min(30000, Number(result.retryAfterMs) || 2000)));
     }
   } catch (error) {
     receivablesState.ledgerMappingError = error.payload?.error || error.message || "Ledger mapping preview se teď nepodařilo načíst.";

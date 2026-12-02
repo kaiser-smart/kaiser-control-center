@@ -178,3 +178,21 @@ test("cold requests are bounded and concurrent callers cannot double-count a pag
   assert.equal(complete.mapping.summary.invoiceCount, 2001);
   assert.equal(complete.mapping.summary.totalOpenAmount, 200100);
 });
+
+test("transient D1 overload resumes the stored cursor with backoff and unchanged totals", async () => {
+  const f = fixture(); f.batch("full", "snapshot", 2001); f.invoices("full", 2001);
+  let now = Date.now(); const opts = { ...options, clock: () => now };
+  assert.equal((await mapping(f.env, opts)).progress.processed, 1000);
+  now += 2000;
+  f.db.afterRead = () => { f.db.afterRead = null; throw Error("D1 DB is overloaded. Too many resources consumed within a 10 second window."); };
+  const retry = await mapping(f.env, opts);
+  assert.equal(retry.apiStatus, "building");
+  assert.equal(retry.mapping, null);
+  assert.equal(retry.retryAfterMs, 15000);
+  now += 15000;
+  assert.equal((await mapping(f.env, opts)).progress.processed, 2000);
+  now += 2000;
+  const complete = await mapping(f.env, opts);
+  assert.equal(complete.mapping.summary.invoiceCount, 2001);
+  assert.equal(complete.mapping.summary.totalOpenAmount, 200100);
+});
