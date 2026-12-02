@@ -207,7 +207,7 @@ async function sendToProvider(settings, email, audit, fetchImpl) {
   };
   try {
     const response = await fetchImpl("https://api.sendgrid.com/v3/mail/send", {
-      method: "POST", redirect: "error", headers: { Authorization: `Bearer ${settings.apiKey}`, "Content-Type": "application/json" },
+      method: "POST", redirect: "manual", headers: { Authorization: `Bearer ${settings.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(payload), signal: AbortSignal.timeout(25_000)
     });
     // Never log a provider response body: it may echo recipients or signed URLs.

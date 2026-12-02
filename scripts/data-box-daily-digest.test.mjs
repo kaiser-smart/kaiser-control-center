@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, after } from "node:test";
 import { dataBoxDigestWindow, nextDataBoxDigestRun } from "../functions/_lib/data-box-digest-window.js";
 import { runDataBoxDailyDigest, dataBoxDailyDigestStatus } from "../functions/_lib/data-box-daily-digest.js";
+import { communicationEmailIdentity } from "../functions/_lib/communication-store.js";
 import { onRequest as internalEndpoint } from "../functions/api/data-box-plus/internal-daily-digest.js";
 import { runScheduledDataBoxDigest } from "../workers/data-box-daily-digest-runner.js";
 
@@ -125,8 +126,9 @@ test("one shared email includes every page and every configured mailbox; calenda
   assert.equal(result.deliveryConfirmed, false); assert.equal(f.sent.length, 1);
   const payload = f.sent[0].body;
   assert.deepEqual(payload.personalizations, [{ to: TEST_RECIPIENTS.map((email) => ({ email })) }]);
-  assert.deepEqual(payload.from, { name: "Šarlota Kaiser", email: "sarlota@kaiserservis.cz" });
-  assert.equal(payload.reply_to.email, "sarlota@kaiserservis.cz");
+  const identity = communicationEmailIdentity(f.env);
+  assert.deepEqual(payload.from, { name: "Šarlota Kaiser", email: identity.fromEmail });
+  assert.equal(payload.reply_to.email, identity.replyTo);
   assert.deepEqual(payload.tracking_settings.click_tracking, { enable: false, enable_text: false });
   assert.equal(payload.tracking_settings.open_tracking.enable, false);
   const html = payload.content.find((part) => part.type === "text/html").value;
@@ -229,6 +231,29 @@ test("provider network/timeout/5xx outcome remains unknown and never automatical
     assert.equal(f.messages.prepare("SELECT COUNT(*) AS count FROM data_box_digest_links WHERE revoked_at IS NULL").get().count, 1);
     assert.ok(!JSON.stringify(first).includes("PRIVATE LINK"));
   }
+});
+
+test("provider redirect is not followed and remains unknown without automatic resend", async (t) => {
+  const f = fixture(t); f.mailbox(); f.message();
+  const calls = [];
+  const redirectTarget = "https://redirect-target.invalid/private";
+  const fetchImpl = async (url, request) => {
+    calls.push({ url, request });
+    return new Response(null, { status: 302, headers: { Location: redirectTarget } });
+  };
+  const result = await runDataBoxDailyDigest(f.env, { now: NOW, fetchImpl });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api.sendgrid.com/v3/mail/send");
+  assert.equal(calls[0].request.redirect, "manual");
+  assert.equal(result.status, "unknown");
+  assert.equal(result.providerAccepted, false);
+  assert.equal(result.requiresReview, true);
+  assert.equal(result.errorCode, "digest_provider_uncertain");
+  assert.equal(f.messages.prepare("SELECT status,provider_http_status FROM data_box_daily_digest_runs").get().provider_http_status, 302);
+  const repeated = await runDataBoxDailyDigest(f.env, { now: "2026-12-02T08:05:00Z", fetchImpl });
+  assert.equal(repeated.duplicatePrevented, true);
+  assert.equal(calls.length, 1);
+  assert.ok(!JSON.stringify(result).includes(redirectTarget));
 });
 
 test("definite provider rejection is terminal, marks failure, revokes unmailed links and cannot resend", async (t) => {
@@ -340,4 +365,27 @@ test("cloud cron guards Prague DST/weekends and logs only safe operational metad
   assert.ok(calls.every(({ request }) => request.body === "{}" && request.headers.Authorization === `Bearer ${env.DATA_BOX_DAILY_DIGEST_TOKEN}`));
   assert.ok(!JSON.stringify(logs).includes("SECRET-URL")); assert.ok(!JSON.stringify(logs).includes(env.DATA_BOX_DAILY_DIGEST_TOKEN));
   assert.ok(logs.every((entry) => entry[1].deliveryConfirmed === false));
+});
+
+test("cloud runner does not follow a Pages redirect or report it as successful", async () => {
+  const calls = []; const logs = [];
+  const env = { DATA_BOX_DAILY_DIGEST_ENABLED: "true", DATA_BOX_DAILY_DIGEST_TOKEN: "test-token-".repeat(4), APP_BASE_URL: "https://smart-odpady.test" };
+  const redirectTarget = "https://redirect-target.invalid/private";
+  await runScheduledDataBoxDigest({ scheduledTime: Date.parse(NOW) }, env, {
+    fetchImpl: async (url, request) => {
+      calls.push({ url, request });
+      return new Response(null, { status: 307, headers: { Location: redirectTarget } });
+    },
+    logger: { log: (...args) => logs.push(["log", ...args]), error: (...args) => logs.push(["error", ...args]) }
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://smart-odpady.test/api/data-box-plus/internal-daily-digest");
+  assert.equal(calls[0].request.redirect, "manual");
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0][0], "error");
+  assert.equal(logs[0][1], "data_box_daily_digest.review");
+  assert.equal(logs[0][2].httpStatus, 307);
+  assert.equal(logs[0][2].providerAccepted, false);
+  assert.ok(!JSON.stringify(logs).includes(redirectTarget));
+  assert.ok(!JSON.stringify(logs).includes(env.DATA_BOX_DAILY_DIGEST_TOKEN));
 });
