@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+// Match the historical scheduled event; synthetic source timestamps are intentional.
+const originalDateNow = Date.now;
+Date.now = () => Date.parse("2026-07-16T08:05:00.000Z");
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
@@ -116,3 +119,5 @@ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_rout
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM module_automation_runs WHERE rule_id = 'collection-routes-daily-draft-preparation-phase1b'").get().count, 1);
 
 console.log("collection routes cloud preparation tests passed");
+
+Date.now = originalDateNow;

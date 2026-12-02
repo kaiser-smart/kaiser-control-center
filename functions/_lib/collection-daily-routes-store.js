@@ -1,3 +1,4 @@
+import { collectionRoutesSnapshotHealth } from "../../src/data/collectionRoutesSnapshotHealth.js";
 import { getModuleDatabase } from "./databases.js";
 import { runCrossDatabaseBatch } from "./cross-database-workflows.js";
 import { getUsers } from "./auth.js";
@@ -768,6 +769,8 @@ export async function previewCollectionDailyRoute(env, userOrInput = {}, maybeIn
       testMode,
       sourceBatchId: snapshot.batch.id,
       sourceBatchCreatedAt: snapshot.batch.createdAt,
+      sourceFreshness: scope === COLLECTION_DAILY_ROUTE_SCOPE_TEST ? null : collectionRoutesSnapshotHealth(snapshot.batch.createdAt),
+      canCreateDraft: scope === COLLECTION_DAILY_ROUTE_SCOPE_TEST || collectionRoutesSnapshotHealth(snapshot.batch.createdAt).canCreateDraft,
       sourceMode: snapshot.sourceMode,
       dateInfo,
       vehicle,
@@ -1030,6 +1033,12 @@ export async function createCollectionDailyRouteDraft(env, user, input = {}) {
     const snapshot = await snapshotForScope(env, user, scope);
     if (snapshot.batch?.id !== preview.sourceBatchId) {
       throw new CollectionDailyRoutesError("Zdrojový snapshot se během uložení změnil. Návrh znovu ověřte.", 409, "collection_daily_route_snapshot_changed");
+    }
+    if (scope !== COLLECTION_DAILY_ROUTE_SCOPE_TEST) {
+      const health = collectionRoutesSnapshotHealth(snapshot.batch.createdAt);
+      if (!health.canCreateDraft) {
+        throw new CollectionDailyRoutesError(health.message, 409, "collection_daily_route_snapshot_stale");
+      }
     }
     const sourceRows = new Map(snapshot.rows.map((row) => [cleanString(row.id), row]));
     const runId = randomId("collection-daily-route");
