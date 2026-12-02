@@ -28,6 +28,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Install architecture test dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
       - name: Digest and scoped links
         run: npm run test:data-box-daily-digest
       - name: Existing data box behavior
