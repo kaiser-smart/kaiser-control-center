@@ -89,11 +89,15 @@ export default {
       return;
     }
     const scheduledAt = new Date(controller.scheduledTime).toISOString();
+    let sync = Promise.resolve();
     if (isDataBoxDue(controller.scheduledTime)) {
-      ctx.waitUntil(syncDataBoxPlus(env, token, scheduledAt));
+      sync = syncDataBoxPlus(env, token, scheduledAt);
+      ctx.waitUntil(sync);
     }
     if (isArchiveDue(controller.scheduledTime)) {
-      ctx.waitUntil(archiveDataBoxPlus(env, token, scheduledAt));
+      // Share the database budget: at :00/:30 live inbox refresh finishes
+      // before archive work begins. A failed refresh still permits the archive.
+      ctx.waitUntil(sync.catch(() => {}).then(() => archiveDataBoxPlus(env, token, scheduledAt)));
     }
   },
 

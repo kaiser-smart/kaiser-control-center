@@ -1,4 +1,4 @@
-import { canReuseSyncedMessage, loadSyncMessageRows, syncMessageKey } from "./data-box-plus-sync-policy.js";
+import { canReuseSyncedMessage, isDataBoxPlusDatabaseOverloaded, loadSyncMessageRows, syncMessageKey } from "./data-box-plus-sync-policy.js";
 import { getModuleDatabase } from "./databases.js";
 import {
   DataBoxIsdsError,
@@ -302,6 +302,13 @@ export function dataBoxPlusApiStatus(env = {}) {
 
 function dbError(error) {
   const message = cleanString(error?.message);
+  if (isDataBoxPlusDatabaseOverloaded(error)) {
+    return new DataBoxPlusStoreError(
+      "Databáze je dočasně přetížená. Načítání se zopakuje při dalším plánovaném běhu.",
+      503,
+      "data_box_plus_database_overloaded"
+    );
+  }
   if (
     message.includes("no such table: data_box_plus_")
     || message.includes("D1_ERROR")
@@ -317,8 +324,20 @@ function dbError(error) {
 }
 
 function plusMailboxId(account = {}) {
+  const id = cleanString(account.id);
+  // Display order may change; messages and credentials keep their mailbox ID.
+  if (id.startsWith("dbp-")) return id;
   const slot = Math.max(1, numberValue(account.slot, 1));
   return MAILBOX_IDS[slot - 1] || `dbp-mailbox-${slot}`;
+}
+
+function legacyMailboxSlot(row = {}) {
+  return MAILBOX_IDS.indexOf(cleanString(row.id)) + 1;
+}
+
+function fallbackAccountForMailbox(fallbackMap, row = {}) {
+  const slot = legacyMailboxSlot(row);
+  return slot ? fallbackMap.get(slot) : undefined;
 }
 
 function plusMailboxName(account = {}) {
@@ -576,9 +595,10 @@ function rowToMailbox(row, fallbackAccount = null) {
   if (!row) return null;
   const credentialId = cleanString(row.credential_id);
   const slot = numberValue(row.slot);
-  const sourceLabel = sourceLabelForRow(row, MAILBOX_NAMES[slot - 1], slot);
+  const legacySlot = legacyMailboxSlot(row);
+  const sourceLabel = sourceLabelForRow(row, MAILBOX_NAMES[legacySlot - 1], legacySlot || slot);
   const name = isGenericMailboxLabel(row.name, slot)
-    ? (sourceLabel || MAILBOX_NAMES[slot - 1] || cleanString(row.name))
+    ? (sourceLabel || cleanString(row.name))
     : cleanString(row.name);
   const company = isGenericMailboxLabel(row.company, slot)
     ? (sourceLabel || name)
@@ -656,9 +676,13 @@ async function mailboxRowsWithCredentials(db) {
           c.source AS credential_source
         FROM data_box_plus_mailboxes m
         LEFT JOIN data_box_plus_credentials c ON c.mailbox_id = m.id
-        LEFT JOIN data_boxes source_box ON source_box.id = CASE
-          WHEN m.slot = 1 THEN 'kaiser-primary'
-          WHEN m.slot BETWEEN 2 AND 6 THEN 'kaiser-data-box-' || m.slot
+        LEFT JOIN data_boxes source_box ON source_box.id = CASE m.id
+          WHEN 'dbp-kaiser-servis' THEN 'kaiser-primary'
+          WHEN 'dbp-kaiser-technology' THEN 'kaiser-data-box-2'
+          WHEN 'dbp-nanolab-plus' THEN 'kaiser-data-box-3'
+          WHEN 'dbp-nanolab-shop' THEN 'kaiser-data-box-4'
+          WHEN 'dbp-lefleur' THEN 'kaiser-data-box-5'
+          WHEN 'dbp-kaiserman-fond' THEN 'kaiser-data-box-6'
           ELSE ''
         END
         ORDER BY m.slot ASC, m.name ASC
@@ -715,7 +739,6 @@ async function credentialRows(db) {
           m.slot AS mailbox_slot
         FROM data_box_plus_credentials c
         JOIN data_box_plus_mailboxes m ON m.id = c.mailbox_id
-        WHERE c.active = 1
         ORDER BY c.slot ASC
       `)
       .all();
@@ -772,12 +795,14 @@ async function dataBoxPlusAccountConfigs(env) {
   const db = dataBoxPlusDatabase(env, true);
   const fallbackAccounts = dataBoxIsdsAccountConfigs(env);
   const rows = await credentialRows(db);
+  const mailboxRows = await db.prepare("SELECT id, name, isds_id, slot FROM data_box_plus_mailboxes").all();
+  const mailboxMap = new Map((mailboxRows.results || []).map((row) => [cleanString(row.id), row]));
   const accounts = [];
-  const usedSlots = new Set();
+  const vaultMailboxIds = new Set(rows.map((row) => cleanString(row.mailbox_id)));
 
   for (const row of rows) {
-    const slot = numberValue(row.slot || row.mailbox_slot);
-    if (!slot || slot > MAX_MAILBOX_SLOT) continue;
+    const slot = numberValue(row.mailbox_slot || row.slot);
+    if (!slot || slot > MAX_MAILBOX_SLOT || numberValue(row.active) !== 1) continue;
     const username = await decryptCredential(env, row.username_ciphertext);
     const password = await decryptCredential(env, row.password_ciphertext);
     const account = dataBoxIsdsAccountFromCredentials(env, {
@@ -791,15 +816,20 @@ async function dataBoxPlusAccountConfigs(env) {
     });
     if (account.configured) {
       accounts.push(account);
-      usedSlots.add(slot);
     }
   }
 
   for (const account of fallbackAccounts) {
-    const slot = numberValue(account.slot);
-    if (!usedSlots.has(slot)) {
-      accounts.push(account);
-    }
+    const id = plusMailboxId(account);
+    if (vaultMailboxIds.has(id)) continue;
+    const mailbox = mailboxMap.get(id);
+    accounts.push({
+      ...account,
+      id,
+      slot: mailbox ? numberValue(mailbox.slot) : numberValue(account.slot),
+      label: cleanString(mailbox?.name) || account.label,
+      isdsId: cleanString(mailbox?.isds_id) || account.isdsId
+    });
   }
 
   return accounts
@@ -811,9 +841,9 @@ async function dataBoxPlusSendingAccount(env, mailbox = {}) {
   const mailboxId = cleanString(mailbox.id || mailbox.mailboxId || mailbox.mailbox_id);
   const slot = numberValue(mailbox.slot);
   const accounts = await dataBoxPlusAccountConfigs(env);
-  return accounts.find((account) => cleanString(account.id) === mailboxId)
-    || accounts.find((account) => slot && numberValue(account.slot) === slot)
-    || null;
+  return (mailboxId
+    ? accounts.find((account) => plusMailboxId(account) === mailboxId)
+    : accounts.find((account) => slot && numberValue(account.slot) === slot)) || null;
 }
 
 function ensureReceivedDataBoxPlusMessage(message = {}) {
@@ -828,7 +858,7 @@ function ensureReceivedDataBoxPlusMessage(message = {}) {
 
 function mailboxPayload(body = {}, fallback = {}) {
   const slot = numberValue(body.slot ?? fallback.slot);
-  if (!slot || slot < 1 || slot > MAX_MAILBOX_SLOT) {
+  if (!Number.isInteger(slot) || slot < 1 || slot > MAX_MAILBOX_SLOT) {
     throw new DataBoxPlusStoreError("Slot schránky musí být kladné celé číslo.", 400, "data_box_plus_mailbox_slot_invalid");
   }
 
@@ -839,7 +869,7 @@ function mailboxPayload(body = {}, fallback = {}) {
   }
 
   return {
-    id: cleanString(body.id || fallback.id || MAILBOX_IDS[slot - 1] || `dbp-mailbox-${slot}`),
+    id: cleanString(body.id || fallback.id) || idValue("dbp-mailbox"),
     slot,
     name,
     company: company || name,
@@ -851,8 +881,7 @@ function mailboxPayload(body = {}, fallback = {}) {
 async function mailboxRowByIdOrSlot(db, id, slot = 0) {
   const mailboxId = cleanString(id);
   if (mailboxId) {
-    const row = await db.prepare("SELECT * FROM data_box_plus_mailboxes WHERE id = ? LIMIT 1").bind(mailboxId).first();
-    if (row) return row;
+    return await db.prepare("SELECT * FROM data_box_plus_mailboxes WHERE id = ? LIMIT 1").bind(mailboxId).first();
   }
   const slotNumber = numberValue(slot);
   if (slotNumber) {
@@ -1093,13 +1122,7 @@ async function ensureMailbox(db, account) {
         id, name, company, isds_id, slot, connection_status, last_sync_status, last_sync_message
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        company = excluded.company,
-        isds_id = CASE WHEN excluded.isds_id <> '' THEN excluded.isds_id ELSE data_box_plus_mailboxes.isds_id END,
-        slot = excluded.slot,
-        connection_status = excluded.connection_status,
-        updated_at = CURRENT_TIMESTAMP
+      ON CONFLICT(id) DO NOTHING
     `)
     .bind(
       id,
@@ -1977,7 +2000,7 @@ export async function ensureDataBoxPlusMailboxes(env) {
 
   const rows = await mailboxRowsWithCredentials(db);
   for (const row of rows) {
-    const fallback = fallbackMap.get(numberValue(row.slot));
+    const fallback = fallbackAccountForMailbox(fallbackMap, row);
     const hasVault = Boolean(row.credential_id);
     const ready = hasVault
       ? numberValue(row.credential_active) === 1 && Boolean(row.username_ciphertext && row.password_ciphertext)
@@ -2037,7 +2060,7 @@ export async function getDataBoxPlusStatus(env) {
       apiStatus: "ready",
       expectedMailboxes: mailboxRows.length,
       mailboxScope: "all-current-and-future",
-      mailboxes: mailboxRows.map((row) => rowToMailbox(row, fallbackMap.get(numberValue(row.slot)))),
+      mailboxes: mailboxRows.map((row) => rowToMailbox(row, fallbackAccountForMailbox(fallbackMap, row))),
       isds: dataBoxIsdsStatus(env),
       latestSyncRun: rowToSyncRun(syncRow),
       waitingRecommendations: numberValue(waitingRow?.count),
@@ -2055,7 +2078,7 @@ export async function getDataBoxPlusStatus(env) {
       sendReadiness: (() => {
         const readiness = sendReadiness(env);
         const directMailboxReady = mailboxRows.some((row) => {
-          const fallback = fallbackMap.get(numberValue(row.slot));
+          const fallback = fallbackAccountForMailbox(fallbackMap, row);
           return Boolean(rowToMailbox(row, fallback)?.hasCredentials);
         });
         return directMailboxReady
@@ -2140,21 +2163,56 @@ export async function runDataBoxPlusSync(env, currentUser = null, options = {}) 
   let messagesFound = 0;
   let messagesDownloaded = 0;
   let attachmentsDownloaded = 0;
+  const requestedMailboxId = cleanString(options.mailboxId);
+  let activeMailboxId = requestedMailboxId;
+  const recordFailure = async (error) => {
+    const failure = {
+      ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
+      message: cleanString(error?.message || "Datovou schránku se nepodařilo načíst."),
+      code: isDataBoxPlusDatabaseOverloaded(error)
+        ? "data_box_plus_database_overloaded"
+        : cleanString(error?.code || "data_box_plus_sync_failed")
+    };
+    if (!activeMailboxId) return failure;
+    try {
+      await db.prepare(`
+        UPDATE data_box_plus_mailboxes
+        SET connection_status = 'error',
+            last_sync_at = ?,
+            last_sync_status = 'failed',
+            last_sync_message = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).bind(new Date().toISOString(), failure.message, activeMailboxId).run();
+    } catch (statusError) {
+      // CORE can be busy while AUDIT remains available. Keep the original
+      // mailbox failure for the audit and continue the other mailboxes.
+      failure.statusWriteFailed = true;
+      failure.statusWriteErrorCode = isDataBoxPlusDatabaseOverloaded(statusError)
+        ? "data_box_plus_database_overloaded"
+        : "data_box_plus_sync_status_write_failed";
+    }
+    return failure;
+  };
 
   try {
     const configuredAccounts = await dataBoxPlusAccountConfigs(env);
-    const accounts = options.mailboxId
-      ? configuredAccounts.filter((account) => plusMailboxId(account) === cleanString(options.mailboxId))
+    const accounts = requestedMailboxId
+      ? configuredAccounts.filter((account) => plusMailboxId(account) === requestedMailboxId)
       : configuredAccounts;
     if (!accounts.length) {
       errors.push({ message: "Chybí přístup k datovým schránkám.", code: "data_box_plus_isds_missing" });
     }
-    await ensureDataBoxPlusMailboxes(env);
+    // A scoped cloud batch already has a configured account. Only ensure its
+    // own mailbox; rebuilding every mailbox also scans unrelated history and
+    // archive statistics once per child request.
+    if (!requestedMailboxId) await ensureDataBoxPlusMailboxes(env);
 
     for (const account of accounts) {
-      const mailbox = await ensureMailbox(db, account);
+      activeMailboxId = plusMailboxId(account);
       mailboxCount += 1;
       try {
+        const mailbox = await ensureMailbox(db, account);
         const metadata = await fetchDataBoxMessageMetadata(env, account);
         messagesFound += numberValue(metadata.messages?.length);
         const storedMessages = await loadSyncMessageRows(db, mailbox.id, metadata.messages || []);
@@ -2180,26 +2238,11 @@ export async function runDataBoxPlusSync(env, currentUser = null, options = {}) 
           .run();
         await updateMailboxCounters(db, mailbox.id);
       } catch (error) {
-        errors.push({
-          mailboxId: mailbox.id,
-          message: cleanString(error?.message || "Datovou schránku se nepodařilo načíst."),
-          code: cleanString(error?.code || "data_box_plus_sync_failed")
-        });
-        await db
-          .prepare(`
-            UPDATE data_box_plus_mailboxes
-            SET connection_status = 'error',
-                last_sync_at = ?,
-                last_sync_status = 'failed',
-                last_sync_message = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `)
-          .bind(new Date().toISOString(), cleanString(error?.message || "Načtení selhalo."), mailbox.id)
-          .run();
+        errors.push(await recordFailure(error));
       }
     }
 
+    activeMailboxId = "";
     const status = errors.length && errors.length >= mailboxCount ? "failed" : (errors.length ? "partial" : "success");
     await finishSyncRun(db, syncRunId, {
       finishedAt: new Date().toISOString(),
@@ -2223,15 +2266,24 @@ export async function runDataBoxPlusSync(env, currentUser = null, options = {}) 
       message: `Datové schránky Plus načetly ${messagesDownloaded} zpráv z ${mailboxCount} schránek.`
     };
   } catch (error) {
-    await finishSyncRun(db, syncRunId, {
-      finishedAt: new Date().toISOString(),
-      status: "failed",
-      mailboxCount,
-      messagesFound,
-      messagesDownloaded,
-      attachmentsDownloaded,
-      errors: [{ message: cleanString(error?.message || "Synchronizace selhala."), code: cleanString(error?.code || "data_box_plus_sync_failed") }]
-    });
+    // A scoped configuration read can fail before the loop. Mark its known
+    // mailbox failed too, so a recent earlier success is not mistaken for a
+    // fresh snapshot by the digest. This performs one best-effort status write.
+    const failure = await recordFailure(error);
+    try {
+      await finishSyncRun(db, syncRunId, {
+        finishedAt: new Date().toISOString(),
+        status: "failed",
+        mailboxCount,
+        messagesFound,
+        messagesDownloaded,
+        attachmentsDownloaded,
+        errors: [...errors, failure]
+      });
+    } catch {
+      // Failure to record the audit must not replace the original cause. The
+      // unfinished run remains visible and the stale-run guard can close it.
+    }
     if (error instanceof DataBoxPlusStoreError) throw error;
     throw dbError(error);
   }
@@ -2243,7 +2295,7 @@ export async function listDataBoxPlusMailboxes(env) {
     await ensureDataBoxPlusMailboxes(env);
     const fallbackMap = fallbackAccountMap(env);
     const rows = await mailboxRowsWithCredentials(db);
-    return rows.map((row) => rowToMailbox(row, fallbackMap.get(numberValue(row.slot))));
+    return rows.map((row) => rowToMailbox(row, fallbackAccountForMailbox(fallbackMap, row)));
   } catch (error) {
     if (error instanceof DataBoxPlusStoreError) throw error;
     throw dbError(error);
@@ -2253,63 +2305,72 @@ export async function listDataBoxPlusMailboxes(env) {
 export async function saveDataBoxPlusMailbox(env, currentUser = null, body = {}) {
   const db = dataBoxPlusDatabase(env, true);
   try {
-    await ensureDataBoxPlusMailboxes(env);
-    const existing = await mailboxRowByIdOrSlot(db, body.id, body.slot);
-    const payload = mailboxPayload(body, existing || {});
+    const requestedId = cleanString(body.id);
+    const existing = requestedId ? await mailboxRowByIdOrSlot(db, requestedId) : null;
+    if (requestedId && !existing) {
+      throw new DataBoxPlusStoreError("Schránka nebyla nalezena.", 404, "data_box_plus_mailbox_not_found");
+    }
+    const existingCredential = existing?.id ? await credentialRowByMailbox(db, existing.id) : null;
+    const payload = mailboxPayload(body, { ...existing, active: existingCredential?.active });
+    const occupied = await db.prepare(
+      "SELECT id FROM data_box_plus_mailboxes WHERE slot = ? AND id <> ? LIMIT 1"
+    ).bind(payload.slot, payload.id).first();
+    if (occupied) {
+      throw new DataBoxPlusStoreError("Tato pozice je obsazená. Nejprve přesuň stávající schránku na volnou pozici.", 409, "data_box_plus_mailbox_slot_occupied");
+    }
+
     const providedUsername = cleanString(body.username);
     const providedPassword = cleanString(body.password);
-    const existingCredential = existing?.id ? await credentialRowByMailbox(db, existing.id) : null;
-
-    if (!existingCredential && (!providedUsername || !providedPassword)) {
-      throw new DataBoxPlusStoreError("Pro novou schránku doplň login i heslo.", 400, "data_box_plus_mailbox_credentials_missing");
+    const saveCredential = Boolean(existingCredential || providedUsername || providedPassword || !existing);
+    if (saveCredential && !existingCredential && (!providedUsername || !providedPassword)) {
+      throw new DataBoxPlusStoreError("Pro první uložení přístupu doplň login i heslo.", 400, "data_box_plus_mailbox_credentials_missing");
     }
 
-    await db
-      .prepare(`
-        INSERT INTO data_box_plus_mailboxes (
-          id, name, company, isds_id, slot, connection_status, last_sync_status, last_sync_message
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          name = excluded.name,
-          company = excluded.company,
-          isds_id = excluded.isds_id,
-          slot = excluded.slot,
-          connection_status = excluded.connection_status,
-          updated_at = CURRENT_TIMESTAMP
-      `)
-      .bind(
-        payload.id,
-        payload.name,
-        payload.company,
-        payload.isdsId,
-        payload.slot,
-        payload.active ? "ready" : "waiting",
-        payload.active ? "waiting" : "configuration_missing",
-        payload.active ? "Přístup je uložený v DSP vaultu." : "Schránka je vypnutá."
-      )
-      .run();
-
-    const targetMailbox = await mailboxRowByIdOrSlot(db, payload.id, payload.slot);
-    if (!targetMailbox?.id) {
-      throw new DataBoxPlusStoreError("Schránku se nepodařilo uložit.", 500, "data_box_plus_mailbox_save_failed");
-    }
-
-    const credential = await credentialRowByMailbox(db, targetMailbox.id);
+    // Encryption can fail without changing metadata. Mailbox order and its
+    // credential order then commit together in the same DB_CORE transaction.
     const usernameCiphertext = providedUsername
       ? await encryptCredential(env, providedUsername)
-      : cleanString(credential?.username_ciphertext);
+      : cleanString(existingCredential?.username_ciphertext);
     const passwordCiphertext = providedPassword
       ? await encryptCredential(env, providedPassword)
-      : cleanString(credential?.password_ciphertext);
+      : cleanString(existingCredential?.password_ciphertext);
+    const statements = [db.prepare(`
+      INSERT INTO data_box_plus_mailboxes (
+        id, name, company, isds_id, slot, connection_status, last_sync_status, last_sync_message
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM data_box_plus_mailboxes WHERE slot = ? AND id <> ?
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        company = excluded.company,
+        isds_id = excluded.isds_id,
+        slot = excluded.slot,
+        connection_status = excluded.connection_status,
+        updated_at = CURRENT_TIMESTAMP
+    `).bind(
+      payload.id,
+      payload.name,
+      payload.company,
+      payload.isdsId,
+      payload.slot,
+      payload.active ? "ready" : "waiting",
+      payload.active ? "waiting" : "configuration_missing",
+      payload.active ? "Přístup je uložený v DSP vaultu." : "Schránka je vypnutá.",
+      payload.slot,
+      payload.id
+    )];
 
-    await db
-      .prepare(`
+    if (saveCredential) {
+      statements.push(db.prepare(`
         INSERT INTO data_box_plus_credentials (
           id, mailbox_id, slot, username_ciphertext, username_hint, password_ciphertext,
           active, source, created_by_user_id, updated_by_user_id, last_rotated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM data_box_plus_mailboxes WHERE id = ? AND slot = ?)
+          AND NOT EXISTS (SELECT 1 FROM data_box_plus_mailboxes WHERE slot = ? AND id <> ?)
         ON CONFLICT(mailbox_id) DO UPDATE SET
           slot = excluded.slot,
           username_ciphertext = excluded.username_ciphertext,
@@ -2323,21 +2384,28 @@ export async function saveDataBoxPlusMailbox(env, currentUser = null, body = {})
             WHEN excluded.last_rotated_at <> '' THEN excluded.last_rotated_at
             ELSE data_box_plus_credentials.last_rotated_at
           END
-      `)
-      .bind(
-        credential?.id || idValue("dbp-cred"),
-        targetMailbox.id,
+      `).bind(
+        existingCredential?.id || idValue("dbp-cred"),
+        payload.id,
         payload.slot,
         usernameCiphertext,
-        providedUsername ? maskSecret(providedUsername) : cleanString(credential?.username_hint),
+        providedUsername ? maskSecret(providedUsername) : cleanString(existingCredential?.username_hint),
         passwordCiphertext,
         payload.active ? 1 : 0,
         "vault",
         userId(currentUser),
         userId(currentUser),
-        providedPassword ? new Date().toISOString() : cleanString(credential?.last_rotated_at)
-      )
-      .run();
+        providedPassword ? new Date().toISOString() : cleanString(existingCredential?.last_rotated_at),
+        payload.id,
+        payload.slot,
+        payload.slot,
+        payload.id
+      ));
+    }
+    const saved = await db.batch(statements);
+    if (numberValue(saved[0]?.meta?.changes) !== 1) {
+      throw new DataBoxPlusStoreError("Tato pozice byla mezitím obsazená. Obnov seznam schránek.", 409, "data_box_plus_mailbox_slot_occupied");
+    }
 
     await db.prepare(`
       UPDATE data_box_plus_archive_backfills
@@ -2347,10 +2415,10 @@ export async function saveDataBoxPlusMailbox(env, currentUser = null, body = {})
           last_error_message = NULL,
           updated_at = CURRENT_TIMESTAMP
       WHERE mailbox_id = ?
-    `).bind(targetMailbox.id).run();
+    `).bind(payload.id).run();
 
-    await writeMailboxAudit(db, currentUser, credential ? "Upravit schránku DSP" : "Přidat schránku DSP", {
-      mailboxId: targetMailbox.id,
+    await writeMailboxAudit(db, currentUser, existing ? "Upravit schránku DSP" : "Přidat schránku DSP", {
+      mailboxId: payload.id,
       slot: payload.slot,
       name: payload.name,
       company: payload.company,
@@ -2362,10 +2430,13 @@ export async function saveDataBoxPlusMailbox(env, currentUser = null, body = {})
 
     const fallbackMap = fallbackAccountMap(env);
     const rows = await mailboxRowsWithCredentials(db);
-    const row = rows.find((item) => cleanString(item.id) === targetMailbox.id);
-    return { apiStatus: "ready", mailbox: rowToMailbox(row, fallbackMap.get(numberValue(row?.slot))) };
+    const row = rows.find((item) => cleanString(item.id) === payload.id);
+    return { apiStatus: "ready", mailbox: rowToMailbox(row, fallbackAccountForMailbox(fallbackMap, row)) };
   } catch (error) {
     if (error instanceof DataBoxPlusStoreError) throw error;
+    if (cleanString(error?.message).includes("UNIQUE constraint failed: data_box_plus_credentials.slot")) {
+      throw new DataBoxPlusStoreError("Tato pozice je obsazená jinou schránkou.", 409, "data_box_plus_mailbox_slot_occupied");
+    }
     throw dbError(error);
   }
 }
@@ -2391,25 +2462,28 @@ export async function importDataBoxPlusCredentialsFromDataBox(env, currentUser =
         continue;
       }
 
-      const name = sourceLabelForRow(
+      const sourceName = sourceLabelForRow(
         { source_data_box_label: sourceBox?.label },
         MAILBOX_NAMES[slot - 1] || account.label,
         slot
       );
       const mailboxId = plusMailboxId({ slot });
-      const isdsId = cleanString(sourceBox?.isds_id || account.isdsId);
+      const existing = await mailboxRowByIdOrSlot(db, mailboxId);
+      const targetSlot = numberValue(existing?.slot, slot);
+      const name = cleanString(existing?.name) || sourceName;
+      const isdsId = cleanString(existing?.isds_id || sourceBox?.isds_id || account.isdsId);
       await saveDataBoxPlusMailbox(env, currentUser, {
         id: mailboxId,
-        slot,
+        slot: targetSlot,
         name,
-        company: name,
+        company: cleanString(existing?.company) || name,
         isdsId,
         username: account.username,
         password: account.password,
         active: true
       });
       imported.push({
-        slot,
+        slot: targetSlot,
         mailboxId,
         name,
         isdsId,
@@ -2523,7 +2597,7 @@ export async function updateDataBoxPlusMailboxPassword(env, mailboxId, currentUs
     const fallbackMap = fallbackAccountMap(env);
     const rows = await mailboxRowsWithCredentials(db);
     const row = rows.find((item) => cleanString(item.id) === mailbox.id);
-    return { apiStatus: "ready", mailbox: rowToMailbox(row, fallbackMap.get(numberValue(row?.slot))) };
+    return { apiStatus: "ready", mailbox: rowToMailbox(row, fallbackAccountForMailbox(fallbackMap, row)) };
   } catch (error) {
     if (error instanceof DataBoxPlusStoreError) throw error;
     throw dbError(error);

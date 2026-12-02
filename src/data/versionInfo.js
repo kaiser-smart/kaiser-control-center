@@ -9,7 +9,7 @@ function valueOrUnknown(value, fallback = UNKNOWN) {
 
 export const versionInfo = {
   appName: "Smart odpady",
-  version: valueOrUnknown(buildMeta.version, "v0.1.896"),
+  version: valueOrUnknown(buildMeta.version, "v0.1.897"),
   status: "development",
   backupName: "Pneumatiky v KCC – chráněná evidence",
   backupNote: "Evidence Pneumatik je součástí KCC; data, změny i audit jsou vedené přes chráněné API a D1.",
@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Datové schránky: bezpečné přidání a načítání", text: "Změna pořadí zachovává historii a přístupy původní schránky. Nová schránka má vlastní záznam a obsazená pozice se nepřepisuje. Načítání omezuje opakovanou práci při doplňování archivu." },
   { title: "Denní přehled datových schránek", text: "Připravená cloudová rozesílka v pracovní dny v 09:00: za předchozí den, v pondělí za pátek až neděli. Zprávy a jejich přílohy lze zpřístupnit samostatnými časově omezenými odkazy. Zapnutí vyžaduje ověřenou produkční konfiguraci; samotná nová verze rozesílání neaktivuje." },
   { title: "Provoz vozidel podle dne", text: "Denní přehled ukazuje pozorovanou vzdálenost a čas pohybu z uložených GPS bodů T-Cars. Zakázky mohou přicházet později; chybějící podklady se nepřevádějí na body ani na pořadí řidičů." },
   { title: "Hodnocení řidičů s doloženými podklady", text: "Panel Řidič dne rozlišuje nehodnocené směny, kontrolní režim a ověřené výsledky. Zveřejnění skóre vyžaduje úplné podklady a historické porovnání; GPS stání se nepovažuje za nečinnost." },

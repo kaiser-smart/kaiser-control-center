@@ -69,6 +69,51 @@ try {
   assert.equal(payload.dataBoxPlusIntervalMinutes, 30);
   assert.equal(payload.archiveBatchIntervalMinutes, 5);
   assert.equal(payload.mailboxScope, "all-current-and-future");
+
+  // Hold a real live-phase request open: merely checking request order would
+  // not detect two concurrently launched waitUntil tasks.
+  calls.length = 0;
+  let releaseLive;
+  let liveStarted;
+  const started = new Promise(resolve => { liveStarted = resolve; });
+  const held = new Promise(resolve => { releaseLive = resolve; });
+  globalThis.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({url, body});
+    if (body.mode === "plan") return Response.json({mailboxIds:["held"]});
+    if (body.mailboxId) {
+      liveStarted();
+      await held;
+      return Response.json({syncRunId:"held-run"});
+    }
+    return Response.json({status:"success"});
+  };
+  const pending = [];
+  await worker.scheduled({scheduledTime:Date.parse("2026-09-25T10:00:00Z")}, env, {
+    waitUntil(promise) { pending.push(promise); }
+  });
+  await started;
+  assert.equal(calls.some(call => call.url.endsWith("/internal-archive")), false,
+    "Archive must not consume the same D1 budget while live refresh is pending");
+  releaseLive();
+  await Promise.all(pending);
+  assert.equal(calls.at(-1).url.endsWith("/internal-archive"), true);
+  assert.equal(calls.at(-2).body.mode, "complete");
+
+  calls.length = 0;
+  globalThis.fetch = async (url, options) => {
+    calls.push({url, body:JSON.parse(options.body)});
+    if (url.endsWith("/internal-sync")) throw new Error("Live phase unavailable");
+    return Response.json({status:"success"});
+  };
+  const failedPhase = [];
+  await worker.scheduled({scheduledTime:Date.parse("2026-09-25T10:30:00Z")}, env, {
+    waitUntil(promise) { failedPhase.push(promise); }
+  });
+  const outcomes = await Promise.allSettled(failedPhase);
+  assert.deepEqual(outcomes.map(outcome => outcome.status), ["rejected", "fulfilled"]);
+  assert.equal(calls.filter(call => call.url.endsWith("/internal-archive")).length, 1,
+    "An unavailable live phase must still allow the subsequent archive batch");
 } finally {
   globalThis.fetch = originalFetch;
 }
