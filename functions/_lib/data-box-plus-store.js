@@ -1,4 +1,4 @@
-import { canReuseSyncedMessage, isDataBoxPlusDatabaseOverloaded, loadSyncMessageRows, syncMessageKey } from "./data-box-plus-sync-policy.js";
+import { canReuseSyncedMessage, isDataBoxPlusDatabaseOverloaded, loadSyncMessageRows, retryDataBoxPlusArchiveWrite, syncMessageKey } from "./data-box-plus-sync-policy.js";
 import { getModuleDatabase } from "./databases.js";
 import {
   DataBoxIsdsError,
@@ -1578,7 +1578,7 @@ async function sha256Hex(bytes) {
 
 async function queueDataBoxPlusArchiveObject(db, mailboxId, messageId, isdsMessageId, direction) {
   const archiveId = `${cleanString(mailboxId)}-${normalizeDirection(direction)}-${cleanString(isdsMessageId)}`;
-  await db
+  await retryDataBoxPlusArchiveWrite(() => db
     .prepare(`
       INSERT INTO data_box_plus_archive_objects (
         id, mailbox_id, message_id, isds_message_id, direction, status
@@ -1593,7 +1593,7 @@ async function queueDataBoxPlusArchiveObject(db, mailboxId, messageId, isdsMessa
         updated_at = CURRENT_TIMESTAMP
     `)
     .bind(archiveId, mailboxId, messageId, isdsMessageId, normalizeDirection(direction))
-    .run();
+    .run());
 }
 
 async function putImmutableArchiveObject(bucket, key, bytes, sha256, contentType) {

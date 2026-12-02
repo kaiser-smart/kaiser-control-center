@@ -43,3 +43,15 @@ export async function loadSyncMessageRows(db, mailboxId, messages) {
   }
   return rows;
 }
+
+// D1 overload is rejected before SQL executes. Wait beyond its ten-second
+// resource window, then retry the same idempotent archive upsert once.
+export async function retryDataBoxPlusArchiveWrite(operation, wait = (ms) => new Promise(resolve => setTimeout(resolve, ms))) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!isDataBoxPlusDatabaseOverloaded(error)) throw error;
+    await wait(11500);
+    return operation();
+  }
+}
