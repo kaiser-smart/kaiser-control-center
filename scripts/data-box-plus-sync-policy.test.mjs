@@ -336,3 +336,5 @@ assert.equal((await aggregate(auditDb, {}, [{mailboxId:"one",syncRunId:"good"}])
 assert.equal((await aggregate(auditDb, {}, [{mailboxId:"one",syncRunId:"bad"}])).status,"failed");
 assert.equal((await aggregate(auditDb, {}, [])).status,"failed");
 console.log("Mailbox aggregate audit: server totals, deduplication, missing/failed batches and final status verified");
+
+await import("./data-box-plus-archive-retry.test.mjs");
