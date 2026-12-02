@@ -143,7 +143,7 @@ test("one shared email includes every page and every configured mailbox; calenda
   assert.ok(!f.calls.some(({ sql }) => /^\s*(UPDATE|INSERT|DELETE)\b[\s\S]*\bdata_box_plus_(messages|mailboxes|attachments)\b/i.test(sql)));
 });
 
-test("email escapes data, uses Quicksand and white button text, opens PDF preview and labels missing files", async (t) => {
+test("selected email design escapes data, keeps white action text and PDF preview text links", async (t) => {
   const f = fixture(t); f.mailbox();
   f.message("message-a", { subject: '<script>SECRET</script> & "subject"', sender_name: "<b>Úřad</b>" });
   f.attachment("attachment-a", { file_name: '<img src=x onerror=alert(1)>.pdf' });
@@ -155,10 +155,13 @@ test("email escapes data, uses Quicksand and white button text, opens PDF previe
   assert.ok(html.includes("&lt;img src=x")); assert.ok(!html.includes("<img"));
   assert.ok(html.includes("příloha zatím není dostupná")); assert.ok(html.includes("?preview=1"));
   assert.ok(html.includes("font-family:'Quicksand',Arial")); assert.ok(html.includes("fonts.googleapis.com/css2?family=Quicksand"));
-  const anchors = [...html.matchAll(/<a\b[^>]+style="([^"]+)"/g)];
-  assert.equal(anchors.length, 3); assert.ok(anchors.every((match) => match[1].includes("color:#ffffff!important")));
-  assert.equal(anchors.filter((match) => match[1].includes("background:#a3ca30;")).length, 2);
-  assert.equal(anchors.filter((match) => match[1].includes("background:#252a25;")).length, 1);
+  const actions = [...html.matchAll(/<a\b[^>]*class="digest-action"[^>]+style="([^"]+)"/g)];
+  assert.equal(actions.length, 2); assert.ok(actions.every((match) => match[1].includes("color:#ffffff!important")));
+  assert.equal(actions.filter((match) => match[1].includes("background:#a3ca30;")).length, 1);
+  assert.equal(actions.filter((match) => match[1].includes("background:#17384a;")).length, 1);
+  const pdfLinks = [...html.matchAll(/<a\b[^>]*class="attachment-link"[^>]+style="([^"]+)"/g)];
+  assert.equal(pdfLinks.length, 1); assert.ok(pdfLinks[0][1].includes("color:#17384a"));
+  assert.ok(pdfLinks[0][1].includes("text-decoration:underline"));
   assert.equal((html.match(/href="mailto:\?/g) || []).length, 1);
   const tokens = [...html.matchAll(/\/prehled\/([A-Za-z0-9_-]{43})/g)].map((match) => match[1]);
   const stored = JSON.stringify([f.messages.prepare("SELECT * FROM data_box_daily_digest_runs").all(), f.messages.prepare("SELECT * FROM data_box_digest_links").all(), f.messages.prepare("SELECT * FROM communication_messages").all(), f.messages.prepare("SELECT * FROM communication_events").all()]);

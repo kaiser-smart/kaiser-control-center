@@ -1,10 +1,10 @@
 {
   "name": "smart-odpady",
-  "version": "0.1.898",
+  "version": "0.1.899",
   "private": true,
   "type": "module",
   "scripts": {
-    "test:data-box-daily-digest": "node --test scripts/data-box-digest-links.test.mjs scripts/data-box-daily-digest.test.mjs scripts/data-box-digest-forward.test.mjs",
+    "test:data-box-daily-digest": "node --test scripts/data-box-digest-links.test.mjs scripts/data-box-daily-digest.test.mjs scripts/data-box-digest-forward.test.mjs scripts/data-box-digest-resend.test.mjs scripts/data-box-digest-resend-ui.test.mjs",
     "test:driver-ratings": "node --test scripts/driver-ratings/engine.test.mjs scripts/driver-ratings/store.test.mjs",
     "test:driver-ratings:browser": "node scripts/driver-ratings/browser.test.mjs",
     "test:mobile-audit": "node scripts/mobile-audit-regression.test.mjs",

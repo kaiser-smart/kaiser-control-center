@@ -88,10 +88,45 @@ test("each rendered forward action stays inside its message across multiple mail
       assert.ok(!subject.includes(other.subject));
     }
     assert.match(match[0], /Přeposlat/);
-    assert.match(match[0], /background:\s*#a3ca30/i);
+    assert.match(match[0], /background:\s*#17384a/i);
     assert.match(match[0], /color:\s*#ffffff/i);
     assert.match(match[0], /Quicksand/);
   }
+});
+
+test("selected design keeps real dates, every mailbox and stable company colours without screenshot content", () => {
+  const groups = [
+    { id: "dbp-kaiser-servis", name: "Kaiser servis", verified: true, messages: [messageFixture("A")] },
+    { id: "dbp-nanolab-fixture", name: "Nanolab", verified: true, messages: [messageFixture("B")] },
+    { id: "dbp-future", name: "Budoucí <schránka>", verified: true, messages: [] }
+  ];
+  const options = { window: dataBoxDigestWindow("2026-07-07T07:00:00Z"), groups, fromEmail: "fixture-sender@example.invalid", linkTtlDays: 60 };
+  const email = renderDataBoxDigestEmail(options);
+  assert.equal(email.messageCount, 2);
+  assert.ok(email.html.includes("7. července 2026"));
+  assert.ok(email.html.includes("fixture-sender@example.invalid"));
+  assert.ok(email.html.includes("počet schránek: 3"));
+  assert.ok(email.html.includes("Budoucí &lt;schránka&gt;"));
+  assert.ok(email.html.includes("Za uvedené období nebyly nalezeny nové zprávy."));
+  assert.ok(email.html.includes("60 dní"));
+  assert.ok(email.html.includes("09:00 (Europe/Prague)"));
+  assert.doesNotMatch(email.html, /<img\b|\bSEČ\b|2\. prosince 2026/i);
+  assert.ok(email.text.includes("Budoucí <schránka>"));
+  assert.ok(email.text.includes("Žádné nové zprávy za uvedené období."));
+  const bands = (html) => new Map([...html.matchAll(/class="mailbox-band" bgcolor="([^"]+)"[\s\S]*?<h2[^>]*>Schránka: ([\s\S]*?) <span/g)].map((match) => [match[2], match[1]]));
+  const colours = bands(email.html);
+  assert.notEqual(colours.get("Kaiser servis"), colours.get("Nanolab"));
+  assert.deepEqual(bands(renderDataBoxDigestEmail({ ...options, groups: [...groups].reverse() }).html), colours);
+});
+
+test("the live email still rejects unsafe message and attachment links", () => {
+  const unsafeMessage = messageFixture();
+  unsafeMessage.link.url = "javascript:alert(1)";
+  assert.throws(() => render([{ name: "Fixture", verified: true, messages: [unsafeMessage] }]), TypeError);
+  const unsafeAttachment = messageFixture();
+  unsafeAttachment.link.attachments[0].url = "http://unsafe.invalid/private";
+  unsafeAttachment.link.attachments[0].previewUrl = "javascript:alert(1)";
+  assert.throws(() => render([{ name: "Fixture", verified: true, messages: [unsafeAttachment] }]), TypeError);
 });
 
 test("Unicode and mailto delimiters round-trip without creating HTML or recipient headers", () => {
