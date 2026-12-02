@@ -40,3 +40,16 @@ assert.equal(sqlite.prepare("SELECT status FROM data_box_plus_archive_objects").
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM data_box_plus_archive_objects").get().n,1);
 sqlite.close();
 console.log("Production archive upsert: cooldown recovery, no duplicates, completed archive preserved");
+
+const { withDataBoxPlusSyncDatabaseRetry } = await import("../functions/_lib/data-box-plus-sync-policy.js");
+let budgetCalls=0, budgetWaits=0;
+const binding={prepare(sql) {return {databaseDomain:"messages",bind(...args){assert.deepEqual(args,["box"]);return this;},async all(){budgetCalls++;if(budgetCalls<3)throw new Error(overloaded.message);return {results:[{id:"saved"}]};},async run(){throw new Error(overloaded.message);}};}};
+const retried=withDataBoxPlusSyncDatabaseRetry(binding,async ms=>{assert.equal(ms,11500);budgetWaits++;});
+assert.deepEqual(await retried.prepare("SELECT id FROM data_box_plus_messages WHERE mailbox_id=?").bind("box").all(),{results:[{id:"saved"}]});
+assert.equal(budgetCalls,3); assert.equal(budgetWaits,2);
+await assert.rejects(retried.prepare("UPDATE data_box_plus_messages SET status=?").run(),e=>e.databaseDomain==="messages" && e.databaseOperation.startsWith("UPDATE"));
+assert.equal(budgetWaits,2,"Later SQL must not reset the mailbox retry budget");
+console.log("Mailbox SQL retry: bound reads recover, total cooldown budget bounded, failure domain retained");
+
+
+
