@@ -78,7 +78,10 @@ function update() {
     }
     const label = includeHistory ? 'Skrýt historii' : 'Zobrazit historii';
     if (toggle.textContent !== label) toggle.textContent = label;
-    cards.forEach(card=>{card.hidden = !includeHistory && (byId.get(card.dataset.collectionDailyRouteSelect)?.routeDate || '') < today();});
+    cards.forEach(card=>{
+      card.hidden = !includeHistory && (byId.get(card.dataset.collectionDailyRouteSelect)?.routeDate || '') < today();
+      if (card.hidden) card.style.setProperty('display','none','important'); else card.style.removeProperty('display');
+    });
     const selected = cards.find(card=>card.classList.contains('is-selected'));
     const historical = selected && (byId.get(selected.dataset.collectionDailyRouteSelect)?.routeDate || '') < today();
     notice(document.querySelector('.collection-daily-route-detail'),'historical',historical ? 'Historická trasa. Před další prací ověřte datum a stav u dispečera.' : '',true);
