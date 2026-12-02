@@ -1,3 +1,4 @@
+import { collectionRouteAddressPlaceLocations } from "./collection-route-address-place-locations.js";
 import { collectionRoutesSnapshotHealth } from "../../src/data/collectionRoutesSnapshotHealth.js";
 import { productionDriverDumpSites } from "./collection-route-production-dump-sites.js";
 import { getModuleDatabase } from "./databases.js";
@@ -968,13 +969,16 @@ async function collectionDailyRouteHereCandidates(db, runRow) {
   }
 }
 
-async function detailFromRow(db, runRow) {
+async function detailFromRow(db, runRow, env = {}) {
   const [stopsResult, eventsResult, hereCandidates] = await Promise.all([
     db.prepare(`SELECT * FROM collection_daily_route_stops WHERE run_id = ? ORDER BY route_order ASC`).bind(runRow.id).all(),
     db.prepare(`SELECT * FROM collection_daily_route_events WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 500`).bind(runRow.id).all(),
     collectionDailyRouteHereCandidates(db, runRow)
   ]);
-  const stops = (stopsResult.results || []).map(rowToStop);
+  let stops = (stopsResult.results || []).map(rowToStop);
+  if (runDataScope(runRow) !== COLLECTION_DAILY_ROUTE_SCOPE_TEST && String(env.COLLECTION_ROUTES_ADDRESS_PLACE_GEOCODING_ENABLED) === "true") {
+    stops = await collectionRouteAddressPlaceLocations(env, db, stops);
+  }
   const events = (eventsResult.results || []).map(rowToEvent);
   const summary = {
     plannedCount: stops.filter((stop) => stop.status === "planned").length,
@@ -1167,7 +1171,7 @@ export async function createCollectionDailyRouteDraft(env, user, input = {}) {
       payload: { runId, stopCount: preview.eligibleCount },
       compensation: { strategy: "remove_draft_if_audit_cannot_be_retried", runId }
     });
-    return detailFromRow(db, await loadRunRow(db, runId));
+    return detailFromRow(db, await loadRunRow(db, runId), env);
   } catch (error) {
     throw dbError(error);
   }
@@ -1664,7 +1668,7 @@ export async function getCollectionDailyRouteTabletTestLauncher(env, user) {
       },
       routes: rows.map((row) => rowToRun(row)),
       session: activeSession,
-      route: activeSession ? await detailFromRow(db, activeRow) : null,
+      route: activeSession ? await detailFromRow(db, activeRow, env) : null,
       safety: {
         scope: COLLECTION_DAILY_ROUTE_SCOPE_TEST,
         writesProductionRoutes: false,
@@ -1765,7 +1769,7 @@ export async function startCollectionDailyRouteTabletTestSession(env, user, inpu
     });
     return {
       session: publicTabletTestSession(session, run),
-      route: await detailFromRow(db, await loadRunRow(db, run.id))
+      route: await detailFromRow(db, await loadRunRow(db, run.id), env)
     };
   } catch (error) {
     throw dbError(error);
@@ -1869,7 +1873,7 @@ export async function getCollectionDailyRoute(env, user, runId, input = {}) {
     assertRunMatchesScope(runRow, scope);
     assertTestRunAccess(user, runRow, scope);
     assertCanReadRun(user, runRow);
-    return detailFromRow(db, runRow);
+    return detailFromRow(db, runRow, env);
   } catch (error) {
     throw dbError(error);
   }
@@ -1910,8 +1914,8 @@ export async function applyCollectionDailyRouteHereOrder(env, user, runId, input
       );
     }
     const repeated = await eventByIdempotency(db, idempotencyKey, runRow.id);
-    if (repeated) return detailFromRow(db, await loadRunRow(db, runRow.id));
-    const detail = await detailFromRow(db, runRow);
+    if (repeated) return detailFromRow(db, await loadRunRow(db, runRow.id), env);
+    const detail = await detailFromRow(db, runRow, env);
     const plannedStops = detail.stops.filter((stop) => stop.status === "planned");
     const plannedIds = plannedStops.map((stop) => stop.id);
     if (
@@ -1982,7 +1986,7 @@ export async function applyCollectionDailyRouteHereOrder(env, user, runId, input
       workflowType: "collection-route-here-order",
       idempotencyKey
     });
-    return detailFromRow(db, await loadRunRow(db, runRow.id));
+    return detailFromRow(db, await loadRunRow(db, runRow.id), env);
   } catch (error) {
     throw dbError(error);
   }
@@ -2051,7 +2055,7 @@ export async function assignCollectionDailyRouteDriver(env, user, runId, input =
     };
     const idempotencyKey = cleanString(input.idempotencyKey) || `driver-assigned:${run.id}:${driverId || "none"}:${updatedAt}`;
     if (await eventByIdempotency(db, idempotencyKey, run.id)) {
-      return detailFromRow(db, await loadRunRow(db, run.id));
+      return detailFromRow(db, await loadRunRow(db, run.id), env);
     }
     await runCollectionDailyRouteMutation(env, db, run, [
       db.prepare(`
@@ -2080,7 +2084,7 @@ export async function assignCollectionDailyRouteDriver(env, user, runId, input =
       workflowType: "collection-route-driver-assign",
       idempotencyKey
     });
-    return detailFromRow(db, await loadRunRow(db, run.id));
+    return detailFromRow(db, await loadRunRow(db, run.id), env);
   } catch (error) {
     throw dbError(error);
   }
@@ -2128,7 +2132,7 @@ export async function transitionCollectionDailyRoute(env, user, runId, input = {
     const idempotencyKey = cleanString(input.idempotencyKey);
     const existingEvent = await eventByIdempotency(db, idempotencyKey, run.id);
     if (existingEvent) {
-      return detailFromRow(db, await loadRunRow(db, run.id));
+      return detailFromRow(db, await loadRunRow(db, run.id), env);
     }
     const transitions = {
       confirm: { from: "draft", to: "confirmed", eventType: "route_confirmed" },
@@ -2336,7 +2340,7 @@ export async function transitionCollectionDailyRoute(env, user, runId, input = {
       workflowType: "collection-route-transition",
       idempotencyKey: idempotencyKey || `${transition.eventType}:${run.id}:${changedAt}`
     });
-    return detailFromRow(db, await loadRunRow(db, run.id));
+    return detailFromRow(db, await loadRunRow(db, run.id), env);
   } catch (error) {
     throw dbError(error);
   }
@@ -2420,7 +2424,7 @@ export async function recordCollectionDailyRouteStopEvent(env, user, runId, stop
     const idempotencyKey = cleanString(input.idempotencyKey);
     const existingEvent = await eventByIdempotency(db, idempotencyKey, run.id);
     if (existingEvent) {
-      return detailFromRow(db, await loadRunRow(db, run.id));
+      return detailFromRow(db, await loadRunRow(db, run.id), env);
     }
     const needsStop = ["done", "problem", "reset"].includes(action);
     const stop = needsStop || cleanString(stopId) ? await loadStopRow(db, run.id, stopId) : null;
@@ -2499,7 +2503,7 @@ export async function recordCollectionDailyRouteStopEvent(env, user, runId, stop
       workflowType: "collection-route-stop-event",
       idempotencyKey: idempotencyKey || `${action}:${run.id}:${cleanString(stop?.id) || "route"}:${createdAt}`
     });
-    return detailFromRow(db, await loadRunRow(db, run.id));
+    return detailFromRow(db, await loadRunRow(db, run.id), env);
   } catch (error) {
     throw dbError(error);
   }
@@ -2579,7 +2583,7 @@ export async function recordCollectionDailyRouteReport(env, user, runId, stopId,
     if (existingEvent) {
       return {
         report: rowToEvent(existingEvent),
-        route: await detailFromRow(db, await loadRunRow(db, run.id)),
+        route: await detailFromRow(db, await loadRunRow(db, run.id), env),
         reused: true,
         sendsNotifications: false,
         writesVistos: false
@@ -2704,7 +2708,7 @@ export async function recordCollectionDailyRouteReport(env, user, runId, stopId,
         createdAt,
         payload
       },
-      route: await detailFromRow(db, await loadRunRow(db, run.id)),
+      route: await detailFromRow(db, await loadRunRow(db, run.id), env),
       reused: false,
       sendsNotifications: false,
       writesVistos: false
@@ -2830,7 +2834,7 @@ export async function getMyCollectionDailyRoute(env, user, input = {}) {
     assertRunMatchesScope(row, scope);
     assertTestRunAccess(user, row, scope);
     assertCanReadRun(user, row);
-    return detailFromRow(db, row);
+    return detailFromRow(db, row, env);
   } catch (error) {
     throw dbError(error);
   }
