@@ -1,4 +1,4 @@
-import { canReuseSyncedMessage, isDataBoxPlusDatabaseOverloaded, loadSyncMessageRows, retryDataBoxPlusArchiveWrite, syncMessageKey } from "./data-box-plus-sync-policy.js";
+import { canReuseSyncedMessage, isDataBoxPlusDatabaseOverloaded, loadSyncMessageRows, retryDataBoxPlusArchiveWrite, syncMessageKey, withDataBoxPlusSyncDatabaseRetry } from "./data-box-plus-sync-policy.js";
 import { getModuleDatabase } from "./databases.js";
 import {
   DataBoxIsdsError,
@@ -2153,7 +2153,7 @@ export async function completeDataBoxPlusSync(env, currentUser, results = []) {
 }
 
 export async function runDataBoxPlusSync(env, currentUser = null, options = {}) {
-  const db = dataBoxPlusDatabase(env, true);
+  const db = withDataBoxPlusSyncDatabaseRetry(dataBoxPlusDatabase(env, true));
   const startedAt = new Date().toISOString();
   const triggerType = cleanString(options.triggerType || "background");
   await closeStaleSyncRuns(db, startedAt);
@@ -2168,6 +2168,7 @@ export async function runDataBoxPlusSync(env, currentUser = null, options = {}) 
   const recordFailure = async (error) => {
     const failure = {
       ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
+      ...(error?.databaseDomain ? { databaseDomain: error.databaseDomain, databaseOperation: error.databaseOperation } : {}),
       message: cleanString(error?.message || "Datovou schránku se nepodařilo načíst."),
       code: isDataBoxPlusDatabaseOverloaded(error)
         ? "data_box_plus_database_overloaded"
@@ -6485,3 +6486,4 @@ export function dataBoxPlusStoreErrorResponse(error) {
     status: 500
   };
 }
+

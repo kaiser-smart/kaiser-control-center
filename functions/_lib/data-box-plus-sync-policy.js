@@ -55,3 +55,36 @@ export async function retryDataBoxPlusArchiveWrite(operation, wait = (ms) => new
     return operation();
   }
 }
+
+export function withDataBoxPlusSyncDatabaseRetry(db, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  // One shared retry budget for the entire mailbox, not for each message.
+  let remaining = 2;
+  const wrap = (statement, sql) => {
+    const execute = async (method, args) => {
+      for (;;) {
+        try {
+          return await statement[method](...args);
+        } catch (error) {
+          if (!isDataBoxPlusDatabaseOverloaded(error)) throw error;
+          if (!remaining) {
+            error.databaseDomain = statement.databaseDomain || "unknown";
+            error.databaseOperation = String(sql).replace(/\s+/g," ").trim().slice(0,100);
+            throw error;
+          }
+          remaining--;
+          await wait(11500);
+        }
+      }
+    };
+    return {
+      bind(...values) { return wrap(statement.bind(...values), sql); },
+      first(...args) { return execute("first",args); },
+      all(...args) { return execute("all",args); },
+      run(...args) { return execute("run",args); },
+      raw(...args) { return execute("raw",args); }
+    };
+  };
+  return { prepare(sql) { return wrap(db.prepare(sql), sql); } };
+}
+
+
