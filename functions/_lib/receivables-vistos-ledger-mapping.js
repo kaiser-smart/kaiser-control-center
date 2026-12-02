@@ -15,7 +15,7 @@ const MAX_CUSTOMER_LIMIT = 80;
 const DEFAULT_LINK_PROBE_LIMIT = 5;
 const MAX_LINK_PROBE_LIMIT = 12;
 const ROW_PAGE_SIZE = 1000;
-const MAPPING_CACHE_VERSION = 1;
+const MAPPING_CACHE_VERSION = 2;
 const MAPPING_CACHE_TTL_MS = 5 * 60 * 1000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -1000,17 +1000,13 @@ async function probeCustomerInvoiceLink(env, candidates = [], options = {}) {
   };
 }
 
-export function buildReceivablesVistosLedgerMapping(rows = [], options = {}) {
+function accumulateMapping(rows = [], options = {}, state = {}) {
   const today = isoDate(options.today || options.now) || new Date().toISOString().slice(0, 10);
-  const groups = new Map();
-  const issueCounts = new Map();
-  let invoiceCount = 0;
-  let readyInvoiceCount = 0;
-  let reviewInvoiceCount = 0;
-  let openInvoiceCount = 0;
-  let overdueInvoiceCount = 0;
-  let totalOpenAmount = 0;
-  let unresolvedInvoiceCount = 0;
+  const groups = state.groups || new Map();
+  const issueCounts = state.issueCounts || new Map();
+  let { invoiceCount = 0, readyInvoiceCount = 0, reviewInvoiceCount = 0,
+    openInvoiceCount = 0, overdueInvoiceCount = 0, totalOpenAmount = 0,
+    unresolvedInvoiceCount = 0 } = state;
 
   for (const row of rows) {
     const invoice = row.invoice || parseJson(row.normalized_json, {}) || {};
@@ -1108,6 +1104,14 @@ export function buildReceivablesVistosLedgerMapping(rows = [], options = {}) {
     }
   }
 
+  return { groups, issueCounts, invoiceCount, readyInvoiceCount, reviewInvoiceCount,
+    openInvoiceCount, overdueInvoiceCount, totalOpenAmount, unresolvedInvoiceCount };
+}
+
+function mappingResult(state, options = {}) {
+  const today = isoDate(options.today || options.now) || new Date().toISOString().slice(0, 10);
+  const { groups, issueCounts, invoiceCount, readyInvoiceCount, reviewInvoiceCount,
+    openInvoiceCount, overdueInvoiceCount, totalOpenAmount, unresolvedInvoiceCount } = state;
   const candidates = [...groups.values()]
     .map((group) => ({
       ...group,
@@ -1175,6 +1179,10 @@ export function buildReceivablesVistosLedgerMapping(rows = [], options = {}) {
   };
 }
 
+export function buildReceivablesVistosLedgerMapping(rows = [], options = {}) {
+  return mappingResult(accumulateMapping(rows, options), options);
+}
+
 async function latestSnapshotBatch(db) {
   return db.prepare(`
     SELECT *
@@ -1209,39 +1217,80 @@ function snapshotRevision(batch) {
     batch.accepted_count, batch.review_count, batch.parser_summary_json]);
 }
 
-// Cache only source-derived aggregates. Live customer/schema diagnostics remain separate.
-// One private R2 object per snapshot is replaced as its revision or accounting day changes.
+function encodeMappingState(state) {
+  return { ...state, issueCounts: [...state.issueCounts], groups: [...state.groups].map(([key, group]) =>
+    [key, { ...group, customerManagers: [...group.customerManagers], issueCodes: [...group.issueCodes] }]) };
+}
+
+function decodeMappingState(state) {
+  return { ...state, issueCounts: new Map(state.issueCounts), groups: new Map(state.groups.map(([key, group]) =>
+    [key, { ...group, customerManagers: new Map(group.customerManagers), issueCodes: new Map(group.issueCodes) }])) };
+}
+
+function buildingMapping(processed, total) {
+  return { apiStatus: "building", readOnly: true, mapping: null,
+    progress: { processed, total }, retryAfterMs: 2000,
+    message: `Připravuji přehled faktur: ${processed} z ${total}.` };
+}
+
+// A cold cache advances one indexed page per request, at most once every two seconds.
+// R2 conditional writes prevent concurrent readers from double-counting a page.
 async function snapshotMapping(env, db, batch, options) {
   const today = isoDate(options.today || options.now) || new Date().toISOString().slice(0, 10);
   const revision = snapshotRevision(batch);
   const bucket = env.R2_ARCHIVE;
+  const now = options.clock ? options.clock() : Date.now();
   const key = `receivables/ledger-mapping/v${MAPPING_CACHE_VERSION}/${encodeURIComponent(batch.id)}.json`;
   let result;
   if (bucket) {
+    let object, cached;
     try {
-      const cached = await (await bucket.get(key))?.json();
-      const age = Date.now() - cached?.storedAt;
-      if (cached?.revision === revision && cached.today === today && age >= 0
-        && age < MAPPING_CACHE_TTL_MS && cached.result?.apiStatus === "ready"
-        && Array.isArray(cached.result.mapping?.candidates)) result = cached.result;
-    } catch { /* An optional cache must not make source data unavailable. */ }
-  }
-  if (!result) {
+      object = await bucket.get(key);
+      cached = await object?.json();
+    } catch (error) {
+      throw new ReceivablesVistosLedgerMappingError("Přípravu přehledu se nepodařilo načíst. Zkuste to znovu.", 503, "receivables_mapping_cache_unavailable");
+    }
+    const age = now - cached?.storedAt;
+    const valid = cached?.revision === revision && cached.today === today && age >= 0 && age < MAPPING_CACHE_TTL_MS;
+    if (valid && cached.result?.apiStatus === "ready" && Array.isArray(cached.result.mapping?.candidates)) {
+      result = cached.result;
+    } else {
+      const previous = valid && cached.state ? cached : null;
+      if (previous?.resumeAfter > now) return buildingMapping(previous.state.invoiceCount, Number(batch.row_count));
+      const afterRow = previous?.afterRow ?? -1;
+      const page = await db.prepare(`
+        SELECT row_number, preview_status, issue_code, issue_message, normalized_json
+        FROM receivable_import_rows WHERE batch_id = ? AND row_number > ?
+        ORDER BY row_number ASC LIMIT ?
+      `).bind(batch.id, afterRow, ROW_PAGE_SIZE).all();
+      const rows = page.results || [];
+      const state = accumulateMapping(rows, { today }, previous ? decodeMappingState(previous.state) : {});
+      const current = await latestSnapshotBatch(db);
+      if (!current || snapshotRevision(current) !== revision || state.invoiceCount > Number(batch.row_count)
+        || (rows.length < ROW_PAGE_SIZE && state.invoiceCount !== Number(batch.row_count))) {
+        throw new ReceivablesVistosLedgerMappingError("Snapshot faktur se během načítání změnil nebo není úplný. Obnovte náhled.", 409, "receivables_snapshot_changed");
+      }
+      const done = state.invoiceCount === Number(batch.row_count);
+      if (done) result = mappingResult(state, { today, limit: MAX_LIMIT });
+      const payload = { revision, today, storedAt: now, ...(done ? { result } : {
+        state: encodeMappingState(state), afterRow: rows.at(-1)?.row_number ?? afterRow, resumeAfter: now + 2000
+      }) };
+      let written;
+      try {
+        written = await bucket.put(key, JSON.stringify(payload), { httpMetadata: { contentType: "application/json" },
+          onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" } });
+      } catch {
+        throw new ReceivablesVistosLedgerMappingError("Přípravu přehledu se nepodařilo uložit. Zkuste to znovu.", 503, "receivables_mapping_cache_unavailable");
+      }
+      if (!written || !done) return buildingMapping(state.invoiceCount, Number(batch.row_count));
+    }
+  } else {
     const rows = await loadSnapshotRows(db, batch.id);
     const current = await latestSnapshotBatch(db);
     if (!current || snapshotRevision(current) !== revision || rows.length !== Number(batch.row_count)) {
-      throw new ReceivablesVistosLedgerMappingError(
-        "Snapshot faktur se během načítání změnil nebo není úplný. Obnovte náhled.",
-        409, "receivables_snapshot_changed"
-      );
+      throw new ReceivablesVistosLedgerMappingError("Snapshot faktur se během načítání změnil nebo není úplný. Obnovte náhled.", 409, "receivables_snapshot_changed");
     }
     result = buildReceivablesVistosLedgerMapping(rows, { today, limit: MAX_LIMIT });
-    if (bucket) {
-      try {
-        await bucket.put(key, JSON.stringify({ revision, today, storedAt: Date.now(), result }),
-          { httpMetadata: { contentType: "application/json" } });
-      } catch { /* Preserve a valid read result when the derived cache cannot be written. */ }
-    }
   }
   const limit = boundedInteger(options.limit, DEFAULT_LIMIT, MAX_LIMIT);
   return { ...result, mapping: { ...result.mapping,
@@ -1273,6 +1322,7 @@ export async function getReceivablesVistosLedgerMapping(env, options = {}) {
       };
     }
     const result = await snapshotMapping(env, db, batch, options);
+    if (result.apiStatus === "building") return { ...result, snapshot: { batchId: batch.id, rowCount: Number(batch.row_count), status: batch.status } };
     const shouldEnrichCustomers = options.enrichCustomers !== false && options.enrichCustomers !== "0";
     if (shouldEnrichCustomers && result.mapping?.candidates?.length) {
       const enrichment = await enrichCustomerMetadata(env, result.mapping.candidates, options);

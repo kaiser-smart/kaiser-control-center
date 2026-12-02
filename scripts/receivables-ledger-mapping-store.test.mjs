@@ -23,12 +23,16 @@ function fixture() {
     };
   } };
   const objects = new Map();
+  let etag = 0;
   const bucket = { fail: false, async get(key) {
     if (this.fail) throw new Error("cache unavailable");
-    return objects.has(key) ? new Response(objects.get(key)) : null;
-  }, async put(key, value) {
+    if (!objects.has(key)) return null;
+    const response = new Response(objects.get(key)); response.etag = String(etag); return response;
+  }, async put(key, value, options = {}) {
     if (this.fail) throw new Error("cache unavailable");
-    objects.set(key, value);
+    if (options.onlyIf?.etagDoesNotMatch === "*" && objects.has(key)) return null;
+    if (options.onlyIf?.etagMatches && options.onlyIf.etagMatches !== String(etag)) return null;
+    objects.set(key, value); etag++; return { etag: String(etag) };
   } };
   const env = { DB_CORE: db, DB_ARCHIVE: db, R2_ARCHIVE: bucket };
   function batch(id, status, count, date = "2026-12-01 10:00:00") {
@@ -49,7 +53,16 @@ function fixture() {
     }));
     sqlite.exec("COMMIT");
   }
-  return { sqlite, db, env, bucket, objects, batch, invoices };
+  let now = Date.now();
+  async function ready(opts = options) {
+    for (let attempts = 0; attempts < 100; attempts++) {
+      const result = await mapping(env, { ...opts, clock: () => now });
+      if (result.apiStatus !== "building") return result;
+      now += 2000;
+    }
+    throw Error("Mapping never finished");
+  }
+  return { sqlite, db, env, bucket, objects, batch, invoices, ready };
 }
 
 test("newer unfinished imports cannot replace the last completed snapshot", async () => {
@@ -59,14 +72,14 @@ test("newer unfinished imports cannot replace the last completed snapshot", asyn
     f.batch(`partial-${index}`, status, 1, `2026-12-02 10:00:0${index}`);
     f.invoices(`partial-${index}`, 1);
   }
-  const result = await mapping(f.env, options);
+  const result = await f.ready();
   assert.equal(result.snapshot.batchId, "complete");
   assert.equal(result.mapping.summary.invoiceCount, 2);
 });
 
 test("only unfinished imports return an empty preview without reading their rows", async () => {
   const f = fixture(); f.batch("partial", "snapshot_running", 1); f.invoices("partial", 1);
-  const result = await mapping(f.env, options);
+  const result = await f.ready();
   assert.equal(result.apiStatus, "empty");
   assert.equal(result.mapping, null);
   assert.equal(f.db.rowQueries, 0);
@@ -75,12 +88,12 @@ test("only unfinished imports return an empty preview without reading their rows
 
 test("32906 invoices keep complete totals; repeated views and limits reuse the aggregate", async () => {
   const f = fixture(); f.batch("full", "snapshot", 32906); f.invoices("full", 32906);
-  const first = await mapping(f.env, options);
+  const first = await f.ready();
   assert.equal(first.mapping.summary.invoiceCount, 32906);
   assert.equal(first.mapping.summary.totalOpenAmount, 3290600);
   assert.equal(first.mapping.candidates.length, 80);
   assert.equal(f.db.rowQueries, 33);
-  const again = await mapping(f.env, { ...options, limit: 90 });
+  const again = await f.ready({ ...options, limit: 90 });
   assert.equal(again.mapping.candidates.length, 90);
   assert.equal(again.mapping.summary.invoiceCount, 32906);
   assert.equal(again.mapping.pagination.totalCandidates, 90);
@@ -91,18 +104,18 @@ test("32906 invoices keep complete totals; repeated views and limits reuse the a
 test("empty completed snapshots and exact page boundaries remain valid", async () => {
   for (const count of [0, 1000, 2000]) {
     const f = fixture(); f.batch("full", "snapshot", count); f.invoices("full", count);
-    const result = await mapping(f.env, options);
+    const result = await f.ready();
     assert.equal(result.mapping.summary.invoiceCount, count);
-    assert.equal(f.db.rowQueries, count / 1000 + 1);
+    assert.equal(f.db.rowQueries, Math.max(1, count / 1000));
   }
 });
 
 test("source revision invalidates cached amounts even within the same timestamp", async () => {
   const f = fixture(); f.batch("full", "snapshot", 1); f.invoices("full", 1);
-  await mapping(f.env, options);
+  await f.ready();
   f.sqlite.prepare(`UPDATE receivable_import_rows SET normalized_json = json_set(normalized_json,'$.openAmount',75)` ).run();
   f.sqlite.prepare(`UPDATE receivable_import_batches SET parser_summary_json = '{"mappingRevision":"new"}'`).run();
-  const updated = await mapping(f.env, options);
+  const updated = await f.ready();
   assert.equal(updated.mapping.summary.totalOpenAmount, 75);
   assert.equal(f.db.rowQueries, 2);
   assert.equal(f.objects.size, 1, "refresh replaces the same private cache object");
@@ -110,27 +123,26 @@ test("source revision invalidates cached amounts even within the same timestamp"
 
 test("day rollover recalculates overdue days instead of reusing yesterday's result", async () => {
   const f = fixture(); f.batch("full", "snapshot", 1); f.invoices("full", 1);
-  const first = await mapping(f.env, options);
-  const tomorrow = await mapping(f.env, { ...options, today: "2026-12-03" });
+  const first = await f.ready();
+  const tomorrow = await f.ready({ ...options, today: "2026-12-03" });
   assert.equal(first.mapping.candidates[0].maxDaysOverdue, 1);
   assert.equal(tomorrow.mapping.candidates[0].maxDaysOverdue, 2);
   assert.equal(f.db.rowQueries, 2);
 });
 
-test("expired, unreadable and unavailable cache fall back to source data", async () => {
+test("expired cache rebuilds; unavailable cache fails without a full D1 scan", async () => {
   const f = fixture(); f.batch("full", "snapshot", 1); f.invoices("full", 1);
-  await mapping(f.env, options);
+  await f.ready();
   const [key, body] = [...f.objects.entries()][0];
   f.objects.set(key, JSON.stringify({ ...JSON.parse(body), storedAt: Date.now() - 300001 }));
-  await mapping(f.env, options);
+  await f.ready();
   f.objects.set(key, "invalid json");
-  await mapping(f.env, options);
+  await assert.rejects(f.ready(), { code: "receivables_mapping_cache_unavailable" });
   f.bucket.fail = true;
-  const result = await mapping(f.env, options);
-  assert.equal(result.mapping.summary.totalOpenAmount, 100);
-  assert.equal(f.db.rowQueries, 4);
+  await assert.rejects(f.ready(), { code: "receivables_mapping_cache_unavailable" });
+  assert.equal(f.db.rowQueries, 2);
   delete f.env.R2_ARCHIVE;
-  assert.equal((await mapping(f.env, options)).mapping.summary.invoiceCount, 1);
+  assert.equal((await f.ready()).mapping.summary.invoiceCount, 1);
 });
 
 test("source changes during page reads cannot produce or cache mixed aggregates", async () => {
@@ -139,12 +151,30 @@ test("source changes during page reads cannot produce or cache mixed aggregates"
     f.db.afterRead = null;
     f.sqlite.prepare(`UPDATE receivable_import_batches SET parser_summary_json = '{"mappingRevision":"changed"}'`).run();
   };
-  await assert.rejects(mapping(f.env, options), { code: "receivables_snapshot_changed" });
+  await assert.rejects(f.ready(), { code: "receivables_snapshot_changed" });
   assert.equal(f.objects.size, 0);
 });
 
 test("a completed batch with missing rows is rejected instead of reporting partial totals", async () => {
   const f = fixture(); f.batch("full", "snapshot", 2); f.invoices("full", 1);
-  await assert.rejects(mapping(f.env, options), { code: "receivables_snapshot_changed" });
+  await assert.rejects(f.ready(), { code: "receivables_snapshot_changed" });
   assert.equal(f.objects.size, 0);
+});
+
+test("cold requests are bounded and concurrent callers cannot double-count a page", async () => {
+  const f = fixture(); f.batch("full", "snapshot", 2001); f.invoices("full", 2001);
+  let now = Date.now(); const opts = { ...options, clock: () => now };
+  const results = await Promise.all([mapping(f.env, opts), mapping(f.env, opts)]);
+  assert.ok(results.every(result => result.apiStatus === "building" && result.mapping === null));
+  assert.ok(results.every(result => result.progress.processed === 1000));
+  const queries = f.db.rowQueries;
+  assert.equal((await mapping(f.env, opts)).progress.processed, 1000);
+  assert.equal(f.db.rowQueries, queries, "early polls do not read another page");
+  now += 2000;
+  assert.equal((await mapping(f.env, opts)).progress.processed, 2000);
+  now += 2000;
+  const complete = await mapping(f.env, opts);
+  assert.equal(complete.apiStatus, "ready");
+  assert.equal(complete.mapping.summary.invoiceCount, 2001);
+  assert.equal(complete.mapping.summary.totalOpenAmount, 200100);
 });

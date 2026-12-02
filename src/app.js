@@ -1289,6 +1289,7 @@ const receivablesState = {
   ledgerMapping: null,
   ledgerMappingLoaded: false,
   ledgerMappingLoading: false,
+  ledgerMappingTimer: 0,
   ledgerMappingError: "",
   vistosPreview: null,
   vistosPreviewLoading: false,
@@ -40126,7 +40127,7 @@ function receivablesLedgerMappingPanel() {
         ${receivablesPill(receivablesState.ledgerMappingLoading ? "načítám" : "read-only", "ready")}
       </div>
       ${receivablesState.ledgerMappingError ? `<p class="module-feedback__error">${escapeHtml(receivablesState.ledgerMappingError)}</p>` : ""}
-      ${mapping ? receivablesLedgerMappingSummary(mapping) : `<p class="receivables-empty">Ledger mapping se načte automaticky po snapshotu.</p>`}
+      ${mapping ? receivablesLedgerMappingSummary(mapping) : `<p class="receivables-empty" role="status">${escapeHtml(receivablesState.ledgerMapping?.message || "Ledger mapping se načte automaticky po snapshotu.")}</p>`}
       <div class="receivables-import-diagnostics">
         <section>
           <h3>Bezpečnostní pojistky</h3>
@@ -45465,11 +45466,23 @@ async function loadReceivablesLedgerMapping(options = {}) {
   }
 
   receivablesState.ledgerMappingLoading = true;
+  window.clearTimeout(receivablesState.ledgerMappingTimer);
+  receivablesState.ledgerMappingTimer = 0;
   receivablesState.ledgerMappingError = "";
   try {
     const result = await apiJson("/api/receivables/vistos/ledger-mapping?limit=80&enrichCustomers=1&customerLimit=25&managerLimit=25&probeCustomerLink=1&linkProbeLimit=5");
     receivablesState.ledgerMapping = result || null;
     receivablesState.ledgerMappingLoaded = true;
+    if (result?.apiStatus === "building") {
+      receivablesState.ledgerMappingTimer = window.setTimeout(() => {
+        receivablesState.ledgerMappingTimer = 0;
+        if (location.pathname.includes("/pohledavky/import") || location.pathname.includes("/receivables/import")) {
+          void loadReceivablesLedgerMapping();
+        } else {
+          receivablesState.ledgerMappingLoaded = false;
+        }
+      }, 2000);
+    }
   } catch (error) {
     receivablesState.ledgerMappingError = error.payload?.error || error.message || "Ledger mapping preview se teď nepodařilo načíst.";
     receivablesState.ledgerMappingLoaded = true;
