@@ -1,3 +1,4 @@
+import { collectionRoutesSnapshotHealth } from "../../src/data/collectionRoutesSnapshotHealth.js";
 import { getModuleDatabase } from "./databases.js";
 import { runCrossDatabaseBatch } from "./cross-database-workflows.js";
 import { getUsers } from "./auth.js";
@@ -355,11 +356,33 @@ async function snapshotForScope(env, user, scope) {
   return getLatestCollectionRoutesVistosSnapshot(env, { limit: 10000, svozKaiserOnly: true });
 }
 
+// The optimistic comparison and assertion execute in the same core transaction.
+// A conflicting request aborts all stop/route changes before audit is attempted.
+async function runCollectionDailyRouteMutation(env, db, run, statements, options) {
+  const token = randomId("route-mutation");
+  const guarded = [
+    db.prepare(`UPDATE collection_daily_route_runs SET metadata_json = json_set(metadata_json, '$._guardToken', ?)
+      WHERE id = ? AND status = ? AND driver_user_id = ? AND updated_at = ? AND metadata_json = ?`)
+      .bind(token, run.id, run.status, run.driver_user_id, run.updated_at, run.metadata_json),
+    db.prepare(`INSERT INTO collection_route_mutation_guards (id, matched)
+      VALUES (?, COALESCE((SELECT json_extract(metadata_json, '$._guardToken') = ?
+        FROM collection_daily_route_runs WHERE id = ?), 0))`).bind(token, token, run.id),
+    db.prepare("DELETE FROM collection_route_mutation_guards WHERE id = ?").bind(token),
+    ...statements,
+    db.prepare(`UPDATE collection_daily_route_runs
+      SET metadata_json = json_set(json_remove(metadata_json, '$._guardToken'), '$._mutationToken', ?) WHERE id = ?`).bind(token, run.id)
+  ];
+  return runCrossDatabaseBatch(env, db, guarded, options);
+}
+
 function dbError(error) {
   if (error instanceof CollectionDailyRoutesError) {
     return error;
   }
   const message = cleanString(error?.message);
+  if (message.includes("collection_route_mutation_conflict")) {
+    return new CollectionDailyRoutesError("Trasu mezitím změnil jiný požadavek. Obnovte ji a akci zopakujte.", 409, "collection_daily_route_concurrent_change");
+  }
   if (/no such table[^\n]*collection_daily_route_/i.test(message)) {
     return new CollectionDailyRoutesError(
       "Provozní úložiště denních Svozových tras ještě není připravené.",
@@ -767,7 +790,9 @@ export async function previewCollectionDailyRoute(env, userOrInput = {}, maybeIn
       scope,
       testMode,
       sourceBatchId: snapshot.batch.id,
-      sourceBatchCreatedAt: snapshot.batch.createdAt,
+      sourceBatchCreatedAt: (snapshot.batch.sourceVerifiedAt || snapshot.batch.createdAt),
+      sourceFreshness: scope === COLLECTION_DAILY_ROUTE_SCOPE_TEST ? null : collectionRoutesSnapshotHealth((snapshot.batch.sourceVerifiedAt || snapshot.batch.createdAt)),
+      canCreateDraft: scope === COLLECTION_DAILY_ROUTE_SCOPE_TEST || collectionRoutesSnapshotHealth((snapshot.batch.sourceVerifiedAt || snapshot.batch.createdAt)).canCreateDraft,
       sourceMode: snapshot.sourceMode,
       dateInfo,
       vehicle,
@@ -1031,6 +1056,12 @@ export async function createCollectionDailyRouteDraft(env, user, input = {}) {
     if (snapshot.batch?.id !== preview.sourceBatchId) {
       throw new CollectionDailyRoutesError("Zdrojový snapshot se během uložení změnil. Návrh znovu ověřte.", 409, "collection_daily_route_snapshot_changed");
     }
+    if (scope !== COLLECTION_DAILY_ROUTE_SCOPE_TEST) {
+      const health = collectionRoutesSnapshotHealth((snapshot.batch.sourceVerifiedAt || snapshot.batch.createdAt));
+      if (!health.canCreateDraft) {
+        throw new CollectionDailyRoutesError(health.message, 409, "collection_daily_route_snapshot_stale");
+      }
+    }
     const sourceRows = new Map(snapshot.rows.map((row) => [cleanString(row.id), row]));
     const runId = randomId("collection-daily-route");
     const createdAt = nowIso();
@@ -1154,13 +1185,13 @@ export async function prepareCollectionDailyRouteDraftsAutomation(env, options =
       createdStops: 0
     };
   }
-  const snapshotCreatedAt = new Date(snapshot.batch.createdAt || "");
+  const snapshotHealth = collectionRoutesSnapshotHealth((snapshot.batch.sourceVerifiedAt || snapshot.batch.createdAt), now.getTime());
   const maxSnapshotAgeMs = Math.max(15 * 60 * 1000, Number(options.maxSnapshotAgeMs || 60 * 60 * 1000));
-  if (Number.isNaN(snapshotCreatedAt.getTime()) || now.getTime() - snapshotCreatedAt.getTime() > maxSnapshotAgeMs) {
+  if (snapshotHealth.ageMs === null || snapshotHealth.ageMs < -5 * 60 * 1000 || snapshotHealth.ageMs > maxSnapshotAgeMs) {
     return {
       status: "skipped",
       reason: "snapshot_stale",
-      message: "Denní návrhy nebyly připravené: poslední Vistos snapshot je starší než povolená hodina.",
+      message: "Denní návrhy nebyly připravené: Vistos snapshot je zastaralý nebo nemá ověřený čas.",
       sourceBatchId: snapshot.batch.id,
       routeDates,
       createdRuns: 0,
@@ -1275,7 +1306,7 @@ export async function prepareCollectionDailyRouteDraftsAutomation(env, options =
   return {
     status: "completed",
     sourceBatchId: snapshot.batch.id,
-    sourceBatchCreatedAt: snapshot.batch.createdAt,
+    sourceBatchCreatedAt: (snapshot.batch.sourceVerifiedAt || snapshot.batch.createdAt),
     routeDates,
     createdRuns,
     createdStops,
@@ -1474,8 +1505,8 @@ export async function updateCollectionDailyRouteVoiceIntro(env, user, runId, inp
         startedAt: changedAt,
         startedByUserId: cleanString(user.id)
       };
-      await db.prepare("UPDATE collection_daily_route_runs SET metadata_json = ?, updated_at = ? WHERE id = ?")
-        .bind(jsonString({ ...metadata, sarlotaVoiceIntro: next }), changedAt, run.id).run();
+      await db.prepare("UPDATE collection_daily_route_runs SET metadata_json = json_set(metadata_json, '$.sarlotaVoiceIntro', json(?)), updated_at = ? WHERE id = ? AND status = 'active'")
+        .bind(jsonString(next), changedAt, run.id).run();
       return {
         allowed: true,
         playbackToken,
@@ -1515,8 +1546,8 @@ export async function updateCollectionDailyRouteVoiceIntro(env, user, runId, inp
         cancelledAt: changedAt,
         cancelledByUserId: cleanString(user.id)
       };
-      await db.prepare("UPDATE collection_daily_route_runs SET metadata_json = ?, updated_at = ? WHERE id = ?")
-        .bind(jsonString({ ...metadata, sarlotaVoiceIntro: next }), changedAt, run.id).run();
+      await db.prepare("UPDATE collection_daily_route_runs SET metadata_json = json_set(metadata_json, '$.sarlotaVoiceIntro', json(?)), updated_at = ? WHERE id = ? AND status = 'active'")
+        .bind(jsonString(next), changedAt, run.id).run();
       return {
         allowed: false,
         playbackToken: "",
@@ -1545,8 +1576,8 @@ export async function updateCollectionDailyRouteVoiceIntro(env, user, runId, inp
       completedAt: changedAt,
       completedByUserId: cleanString(user.id)
     };
-    await db.prepare("UPDATE collection_daily_route_runs SET metadata_json = ?, updated_at = ? WHERE id = ?")
-      .bind(jsonString({ ...metadata, sarlotaVoiceIntro: next }), changedAt, run.id).run();
+    await db.prepare("UPDATE collection_daily_route_runs SET metadata_json = json_set(metadata_json, '$.sarlotaVoiceIntro', json(?)), updated_at = ? WHERE id = ? AND status = 'active'")
+      .bind(jsonString(next), changedAt, run.id).run();
     return {
       allowed: false,
       playbackToken: "",
@@ -1677,7 +1708,7 @@ export async function startCollectionDailyRouteTabletTestSession(env, user, inpu
       adminTabletTestSession: session
     };
     const actorName = cleanString(user.name || user.email || user.phone);
-    await runCrossDatabaseBatch(env, db, [
+    await runCollectionDailyRouteMutation(env, db, run, [
       db.prepare(`
         UPDATE collection_daily_route_runs
         SET status = 'active', metadata_json = ?,
@@ -1760,7 +1791,7 @@ export async function resetCollectionDailyRouteTabletTestSession(env, user, inpu
         endedByUserId: cleanString(user.id)
       }
     };
-    await runCrossDatabaseBatch(env, db, [
+    await runCollectionDailyRouteMutation(env, db, run, [
       db.prepare(`
         UPDATE collection_daily_route_runs
         SET status = 'confirmed', metadata_json = ?,
@@ -1935,7 +1966,7 @@ export async function applyCollectionDailyRouteHereOrder(env, user, runId, input
       idempotencyKey, cleanString(user?.id || user?.email), cleanString(user?.name || user?.email || "Uživatel"),
       timestamp, jsonString(optimization)
     ));
-    await runCrossDatabaseBatch(env, db, statements, {
+    await runCollectionDailyRouteMutation(env, db, runRow, statements, {
       workflowType: "collection-route-here-order",
       idempotencyKey
     });
@@ -2010,7 +2041,7 @@ export async function assignCollectionDailyRouteDriver(env, user, runId, input =
     if (await eventByIdempotency(db, idempotencyKey, run.id)) {
       return detailFromRow(db, await loadRunRow(db, run.id));
     }
-    await runCrossDatabaseBatch(env, db, [
+    await runCollectionDailyRouteMutation(env, db, run, [
       db.prepare(`
         UPDATE collection_daily_route_runs
         SET driver_user_id = ?, driver_name = ?, metadata_json = ?, updated_at = ?
@@ -2289,7 +2320,7 @@ export async function transitionCollectionDailyRoute(env, user, runId, input = {
         })
       )
     );
-    await runCrossDatabaseBatch(env, db, statements, {
+    await runCollectionDailyRouteMutation(env, db, run, statements, {
       workflowType: "collection-route-transition",
       idempotencyKey: idempotencyKey || `${transition.eventType}:${run.id}:${changedAt}`
     });
@@ -2452,7 +2483,7 @@ export async function recordCollectionDailyRouteStopEvent(env, user, runId, stop
       jsonString(safePayload)
     ));
     statements.push(db.prepare("UPDATE collection_daily_route_runs SET updated_at = ? WHERE id = ?").bind(createdAt, run.id));
-    await runCrossDatabaseBatch(env, db, statements, {
+    await runCollectionDailyRouteMutation(env, db, run, statements, {
       workflowType: "collection-route-stop-event",
       idempotencyKey: idempotencyKey || `${action}:${run.id}:${cleanString(stop?.id) || "route"}:${createdAt}`
     });
@@ -2611,7 +2642,7 @@ export async function recordCollectionDailyRouteReport(env, user, runId, stopId,
         }
       });
     }
-    await runCrossDatabaseBatch(env, db, [
+    await runCollectionDailyRouteMutation(env, db, run, [
       db.prepare(`
         UPDATE collection_daily_route_stops
         SET status = 'problem',

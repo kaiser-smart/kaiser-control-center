@@ -28,7 +28,8 @@ function versionedTemplate() {
     .replace('href="src/ui-system-pilot.css"', `href="src/ui-system-pilot.css?v=${assetVersion}"`)
     .replace('href="src/icon-system.css"', `href="src/icon-system.css?v=${assetVersion}"`)
     .replace('href="src/mobile-workspace.css"', `href="src/mobile-workspace.css?v=${assetVersion}"`)
-    .replace('src="src/app.js"', `src="src/app.js?v=${assetVersion}"`);
+    .replace('src="src/app.js"', `src="src/app.js?v=${assetVersion}"`)
+    .replace('src="src/components/CollectionRoutesRecovery.js"', `src="src/components/CollectionRoutesRecovery.js?v=${assetVersion}"`);
 }
 
 async function copyDir(from, to) {

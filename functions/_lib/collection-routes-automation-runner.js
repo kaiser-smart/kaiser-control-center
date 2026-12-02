@@ -250,7 +250,13 @@ export async function runCollectionRoutesSnapshotAutomation(env, options = {}) {
   const cron = cleanString(options.cron || "*/15 * * * *");
   const triggeredBy = cleanString(options.triggeredBy || "cloudflare-cron");
 
-  if (bulkWritesBlocked(env)) {
+  if (bulkWritesBlocked(env) && cleanString(env.COLLECTION_ROUTES_BOUNDED_REFRESH_ENABLED) !== "true") {
+    try {
+      await updateRuleRunState(database(env), SNAPSHOT_RULE_ID, {
+        finishedAt: startedAt, status: "blocked",
+        message: "Obnova Vistosu je blokovaná kapacitní ochranou; poslední úplný snímek zůstává zachovaný."
+      });
+    } catch { console.warn("collection_routes.capacity_block_status_unavailable"); }
     return {
       mode: "read-only-snapshot",
       runner: SNAPSHOT_RUNNER_NAME,
@@ -527,13 +533,16 @@ export async function runCollectionDailyRoutePreparationAutomation(env, options 
     };
   } catch (error) {
     const finishedAt = new Date().toISOString();
-    const message = "Cloudová příprava denních návrhů tras selhala. Existující trasy a zastávky zůstaly beze změny.";
+    const errorCode = /^[a-z][a-z0-9_]{2,100}$/.test(cleanString(error?.code))
+      ? cleanString(error.code) : "collection_daily_route_preparation_failed";
+    const message = "Cloudová příprava denních návrhů tras selhala. Zkontrolujte kód chyby; existující trasy se automaticky nepřepisují.";
+    console.error("collection_routes.daily_preparation_failed", {code:errorCode});
     await updateAutomationRun(db, {
       id: automationRunId,
       finishedAt,
       status: "error",
       message,
-      errorCode: "collection_daily_route_preparation_failed"
+      errorCode
     });
     await updateRunnerRun(db, {
       id: runnerRunId,
@@ -541,7 +550,7 @@ export async function runCollectionDailyRoutePreparationAutomation(env, options 
       status: "error",
       failedCount: 1,
       message,
-      errorCode: "collection_daily_route_preparation_failed"
+      errorCode
     });
     await updateRuleRunState(db, PREPARATION_RULE_ID, { finishedAt, status: "error", message });
     throw error;

@@ -137,7 +137,7 @@ function insertImportRow(sqlite, { id, rowNumber, rowSummary, issues = [] }) {
   sqlite.prepare(`
     INSERT INTO collection_import_rows (
       id, batch_id, row_number, source_entity, source_id, status, summary_json, issues_json, created_at
-    ) VALUES (?, 'batch-current', ?, 'ContractRow', ?, 'preview', ?, ?, '2026-07-12T08:00:00.000Z')
+    ) VALUES (?, 'batch-current', ?, 'ContractRow', ?, 'preview', ?, ?, '${new Date().toISOString()}')
   `).run(id, rowNumber, `source-${id}`, JSON.stringify(rowSummary), JSON.stringify(issues));
 }
 
@@ -204,6 +204,7 @@ assert.match(__collectionDailyRouteEligibilityForTest({
 }, "2026-07-13").reason, /Adresní místo/);
 
 const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0001_create_users.sql",
   "../migrations/0002_add_user_manager.sql",
@@ -221,7 +222,7 @@ sqlite.prepare(`
     created_by_user_id, created_at, finished_at, metadata_json
   ) VALUES (
     'batch-current', 'vistos', 'vistos-komunal-preview', 'preview', 'ready', 'test', 4, 1,
-    'dispatcher-1', '2026-07-12T08:00:00.000Z', '2026-07-12T08:00:00.000Z', '{}'
+    'dispatcher-1', '${new Date().toISOString()}', '${new Date().toISOString()}', '{}'
   )
 `).run();
 insertImportRow(sqlite, { id: "row-eligible", rowNumber: 1, rowSummary: summary() });
@@ -263,12 +264,26 @@ async function authenticatedRequest(url, user) {
   return new Request(url, { headers: { Cookie: cookie } });
 }
 
+// Reproduce a cached July snapshot offered for a new production route. No writes may occur.
+const freshSourceTime = new Date().toISOString();
+sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-current'").run("2026-01-01T00:00:00.000Z");
+const stalePreview = await previewCollectionDailyRoute(env, {routeDate: "2026-07-13", vehicleCode: "A", sourceRowIds: ["row-eligible"]});
+assert.equal(stalePreview.canCreateDraft, false);
+assert.equal(stalePreview.sourceFreshness.status, "stale");
+const runsBeforeStaleSave = sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count;
+const stopsBeforeStaleSave = sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_stops").get().count;
+await assert.rejects(createCollectionDailyRouteDraft(env, dispatcher, {routeDate: "2026-07-13", vehicleCode: "A", sourceRowIds: ["row-eligible"]}), error => error.status === 409 && error.code === "collection_daily_route_snapshot_stale");
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count, runsBeforeStaleSave);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_stops").get().count, stopsBeforeStaleSave);
+sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-current'").run(freshSourceTime);
+
 const preview = await previewCollectionDailyRoute(env, {
   routeDate: "2026-07-13",
   vehicleCode: "A",
   sourceBatchId: "batch-current",
   sourceRowIds: ["row-eligible", "row-issue", "row-monthly", "row-tuesday"]
 });
+assert.equal(preview.canCreateDraft, true);
 assert.equal(preview.eligibleCount, 1);
 assert.equal(preview.excludedCount, 3);
 assert.equal(preview.createsOperationalRoute, false);
@@ -419,6 +434,7 @@ assert.equal(routes[0].summary.problemCount, 1);
 assert.ok((await getCollectionDailyRoute(env, driver, created.run.id)).events.length >= 9);
 
 const fieldSqlite = new DatabaseSync(":memory:");
+fieldSqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0017_create_collection_routes_phase1a.sql",
   "../migrations/0038_create_collection_daily_routes.sql",
@@ -681,6 +697,7 @@ await assert.rejects(
 );
 
 const isolatedTestSqlite = new DatabaseSync(":memory:");
+isolatedTestSqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0001_create_users.sql",
   "../migrations/0002_add_user_manager.sql",
@@ -738,6 +755,7 @@ isolatedTestSqlite.exec(isolatedSeedSql);
 isolatedTestSqlite.exec(isolatedSeedSql);
 
 const isolatedProductionSqlite = new DatabaseSync(":memory:");
+isolatedProductionSqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0001_create_users.sql",
   "../migrations/0002_add_user_manager.sql",

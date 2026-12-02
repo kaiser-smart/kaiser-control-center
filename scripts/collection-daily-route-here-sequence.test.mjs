@@ -147,6 +147,7 @@ assert.equal(cloudFailureFallback.registration, "3BN 3558");
 assert.equal(cloudFailureFallback.currentWeightKg, 19000);
 
 const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0017_create_collection_routes_phase1a.sql",
   "../migrations/0038_create_collection_daily_routes.sql",
@@ -382,6 +383,7 @@ for (const value of ["3BN 3558", "1BP 8373", "3BE 2831", "13500", "25000", "940"
   assert.ok(migrationSource.includes(value), `Migrace musí uchovat potvrzenou hodnotu ${value}.`);
 }
 const profileMigrationDb = new DatabaseSync(":memory:");
+profileMigrationDb.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 profileMigrationDb.exec(migrationSource);
 assert.deepEqual(
   profileMigrationDb.prepare(`
@@ -397,6 +399,7 @@ assert.deepEqual(
 );
 
 const testSettingsMigrationDb = new DatabaseSync(":memory:");
+testSettingsMigrationDb.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0017_create_collection_routes_phase1a.sql",
   "../migrations/0038_create_collection_daily_routes.sql",

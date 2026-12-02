@@ -38,6 +38,7 @@ class D1Database {
 }
 
 const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0001_create_users.sql",
   "../migrations/0015_create_module_rules.sql",

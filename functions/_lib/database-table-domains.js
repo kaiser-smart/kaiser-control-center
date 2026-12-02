@@ -15,6 +15,7 @@ export const DATABASE_TABLES = Object.freeze({
     "collection_route_driver_runs",
     "collection_route_driver_tablet_preferences",
     "collection_route_incident_workflows",
+    "collection_route_mutation_guards",
     "collection_site_locations",
     "cross_database_workflows",
     "data_box_plus_credentials",

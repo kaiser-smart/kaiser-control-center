@@ -4,7 +4,7 @@ compatibility_date = "2026-06-26"
 workers_dev = false
 
 [vars]
-VISTOS_JOBS_RUNNER_ENABLED = "false"
+VISTOS_JOBS_RUNNER_ENABLED = "true"
 VISTOS_READ_SYNC_ENABLED = "false"
 VISTOS_PAYMENT_WRITE_ENABLED = "false"
 VISTOS_JOB_EXECUTION_ENABLED = "false"
@@ -13,6 +13,7 @@ MODULE_AUTOMATION_TIME_ZONE = "Europe/Prague"
 MODULE_AUTOMATION_MODE = "dry-run"
 APP_BASE_URL = "https://smart-odpady.ai"
 D1_CAPACITY_BLOCK_BULK_WRITES = "true"
+COLLECTION_ROUTES_BOUNDED_REFRESH_ENABLED = "true"
 
 [[d1_databases]]
 binding = "DB_CORE"
@@ -40,3 +41,11 @@ bucket_name = "smart-odpady-archive"
 
 [triggers]
 crons = ["*/5 * * * *", "* * * * *", "*/15 * * * *", "15 3 * * *", "7 * * * *"]
+
+[observability]
+enabled = true
+head_sampling_rate = 0.1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
