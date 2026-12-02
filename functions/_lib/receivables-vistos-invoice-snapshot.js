@@ -1268,6 +1268,7 @@ async function applyInvoiceChanges(db, delta) {
     SET status = ?, parser_summary_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
     .bind(done ? "incremental" : "incremental_applying", safeJson(updated), delta.id));
   const baseSummary = { ...base.parserSummary, loadedRows: lastNumber, totalRows: lastNumber, capped: false,
+    mappingRevision: crypto.randomUUID(),
     ...(done ? { syncedThrough: validDate(base.parserSummary.syncedThrough) > validDate(summary.periodTo) ? base.parserSummary.syncedThrough : summary.periodTo, lastIncrementalBatchId: delta.id,
       recommendedNextStep: "Seznam je aktualizovaný změnami z Vistosu." } : {}) };
   statements.push(db.prepare(`UPDATE receivable_import_batches SET row_count = ?, parser_summary_json = ?,

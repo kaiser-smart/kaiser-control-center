@@ -15,6 +15,8 @@ const MAX_CUSTOMER_LIMIT = 80;
 const DEFAULT_LINK_PROBE_LIMIT = 5;
 const MAX_LINK_PROBE_LIMIT = 12;
 const ROW_PAGE_SIZE = 1000;
+const MAPPING_CACHE_VERSION = 1;
+const MAPPING_CACHE_TTL_MS = 5 * 60 * 1000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 const CUSTOMER_COLUMNS = [
@@ -1177,7 +1179,7 @@ async function latestSnapshotBatch(db) {
   return db.prepare(`
     SELECT *
     FROM receivable_import_batches
-    WHERE source = ? AND import_kind = ?
+    WHERE source = ? AND import_kind = ? AND status = 'snapshot'
     ORDER BY created_at DESC
     LIMIT 1
   `).bind(SNAPSHOT_SOURCE, SNAPSHOT_IMPORT_KIND).first();
@@ -1185,21 +1187,68 @@ async function latestSnapshotBatch(db) {
 
 async function loadSnapshotRows(db, batchId) {
   const rows = [];
-  let offset = 0;
+  let afterRow = -1;
   for (;;) {
     const result = await db.prepare(`
       SELECT row_number, preview_status, issue_code, issue_message, normalized_json
       FROM receivable_import_rows
-      WHERE batch_id = ?
+      WHERE batch_id = ? AND row_number > ?
       ORDER BY row_number ASC
-      LIMIT ? OFFSET ?
-    `).bind(batchId, ROW_PAGE_SIZE, offset).all();
+      LIMIT ?
+    `).bind(batchId, afterRow, ROW_PAGE_SIZE).all();
     const page = result.results || [];
     rows.push(...page);
     if (page.length < ROW_PAGE_SIZE) break;
-    offset += ROW_PAGE_SIZE;
+    afterRow = page[page.length - 1].row_number;
   }
   return rows;
+}
+
+function snapshotRevision(batch) {
+  return JSON.stringify([MAPPING_CACHE_VERSION, batch.id, batch.updated_at, batch.row_count,
+    batch.accepted_count, batch.review_count, batch.parser_summary_json]);
+}
+
+// Cache only source-derived aggregates. Live customer/schema diagnostics remain separate.
+// One private R2 object per snapshot is replaced as its revision or accounting day changes.
+async function snapshotMapping(env, db, batch, options) {
+  const today = isoDate(options.today || options.now) || new Date().toISOString().slice(0, 10);
+  const revision = snapshotRevision(batch);
+  const bucket = env.R2_ARCHIVE;
+  const key = `receivables/ledger-mapping/v${MAPPING_CACHE_VERSION}/${encodeURIComponent(batch.id)}.json`;
+  let result;
+  if (bucket) {
+    try {
+      const cached = await (await bucket.get(key))?.json();
+      const age = Date.now() - cached?.storedAt;
+      if (cached?.revision === revision && cached.today === today && age >= 0
+        && age < MAPPING_CACHE_TTL_MS && cached.result?.apiStatus === "ready"
+        && Array.isArray(cached.result.mapping?.candidates)) result = cached.result;
+    } catch { /* An optional cache must not make source data unavailable. */ }
+  }
+  if (!result) {
+    const rows = await loadSnapshotRows(db, batch.id);
+    const current = await latestSnapshotBatch(db);
+    if (!current || snapshotRevision(current) !== revision || rows.length !== Number(batch.row_count)) {
+      throw new ReceivablesVistosLedgerMappingError(
+        "Snapshot faktur se během načítání změnil nebo není úplný. Obnovte náhled.",
+        409, "receivables_snapshot_changed"
+      );
+    }
+    result = buildReceivablesVistosLedgerMapping(rows, { today, limit: MAX_LIMIT });
+    if (bucket) {
+      try {
+        await bucket.put(key, JSON.stringify({ revision, today, storedAt: Date.now(), result }),
+          { httpMetadata: { contentType: "application/json" } });
+      } catch { /* Preserve a valid read result when the derived cache cannot be written. */ }
+    }
+  }
+  const limit = boundedInteger(options.limit, DEFAULT_LIMIT, MAX_LIMIT);
+  return { ...result, mapping: { ...result.mapping,
+    candidates: result.mapping.candidates.slice(0, limit),
+    pagination: { ...result.mapping.pagination, limit,
+      returned: Math.min(result.mapping.pagination.totalCandidates, limit) }
+  } };
 }
 
 export async function getReceivablesVistosLedgerMapping(env, options = {}) {
@@ -1223,8 +1272,7 @@ export async function getReceivablesVistosLedgerMapping(env, options = {}) {
         message: "Nejdřív je potřeba načíst read-only snapshot Vistos faktur."
       };
     }
-    const rows = await loadSnapshotRows(db, batch.id);
-    const result = buildReceivablesVistosLedgerMapping(rows, options);
+    const result = await snapshotMapping(env, db, batch, options);
     const shouldEnrichCustomers = options.enrichCustomers !== false && options.enrichCustomers !== "0";
     if (shouldEnrichCustomers && result.mapping?.candidates?.length) {
       const enrichment = await enrichCustomerMetadata(env, result.mapping.candidates, options);
@@ -1273,7 +1321,7 @@ export async function getReceivablesVistosLedgerMapping(env, options = {}) {
       snapshot: {
         batchId: clean(batch.id),
         status: clean(batch.status),
-        rowCount: numberValue(batch.row_count, rows.length),
+        rowCount: numberValue(batch.row_count),
         createdAt: clean(batch.created_at),
         updatedAt: clean(batch.updated_at)
       }

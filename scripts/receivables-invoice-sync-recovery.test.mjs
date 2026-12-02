@@ -67,15 +67,20 @@ try {
  result=await resumeChanges(env,{vistosPageSize:2});assert.equal(result.batch.status,'incremental');
  let current=await read(env);assert.equal(current.pagination.totalRows,4);assert.equal(current.rows.find(r=>r.invoice.vistoInvoiceId==='1').invoice.paidAmount,100);assert.equal(current.rows.find(r=>r.invoice.vistoInvoiceId==='2').invoice.status,'cancelled');
  assert.equal(current.snapshot.summary.syncedThrough,now.toISOString());
+ const firstMappingRevision=current.snapshot.summary.mappingRevision;
+ assert.ok(firstMappingRevision,'each committed source application has a mapping revision');
  // Replay overlapping window: no duplicates, same full baseline, same current row count.
  await changes(env,{checkpoint,periodTo:now.toISOString(),maxPages:1});
  current=await read(env);assert.equal(current.pagination.totalRows,4);assert.equal(current.snapshot.batch.id,baseId);
+ assert.notEqual(current.snapshot.summary.mappingRevision,firstMappingRevision,'same-second updates invalidate mapping cache');
  // Applying a staged page and its checkpoint is atomic too; retry does not re-read Vistos.
  const stableId=db.sqlite.prepare("SELECT id FROM receivable_import_rows WHERE batch_id=? AND row_number=1").get(baseId).id;
  const beforeApply=(await read(env)).snapshot.summary.syncedThrough;
+ const beforeMappingRevision=(await read(env)).snapshot.summary.mappingRevision;
  source[0]=invoice(1,{AmountPaid:90,RemainToPay:10});db.failBaseId=baseId;
  await assert.rejects(changes(env,{checkpoint,periodTo:now.toISOString()}));
  assert.equal((await read(env)).snapshot.summary.syncedThrough,beforeApply);
+ assert.equal((await read(env)).snapshot.summary.mappingRevision,beforeMappingRevision,'failed application cannot advance mapping revision');
  assert.equal((await read(env)).rows.find(r=>r.invoice.vistoInvoiceId==='1').invoice.paidAmount,100);
  const callsBeforeApply=calls.length;await resumeChanges(env);assert.equal(calls.length,callsBeforeApply);
  assert.equal((await read(env)).rows.find(r=>r.invoice.vistoInvoiceId==='1').invoice.paidAmount,90);
