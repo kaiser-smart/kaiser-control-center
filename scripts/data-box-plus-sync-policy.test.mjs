@@ -87,6 +87,7 @@ console.log("200 unchanged messages handled in three reads, no writes or externa
 
 const syncSource = source.slice(source.indexOf("export async function runDataBoxPlusSync("), source.indexOf("export async function listDataBoxPlusMailboxes("));
 const sync = new Function("isDataBoxPlusDatabaseOverloaded", `
+ const withDataBoxPlusSyncDatabaseRetry = db => db;
  const dataBoxPlusDatabase = () => ({ prepare: () => ({ bind() { return this; }, run: async () => ({}) }) });
  const cleanString = v => String(v ?? "");
  const numberValue = v => Number(v || 0);
@@ -135,6 +136,7 @@ const sqlSync = new Function("getModuleDatabase", "loadSyncMessageRows", "canReu
  const rowToMailbox = row => row && {id:row.id,name:row.name,slot:row.slot};
  ${source.slice(source.indexOf("const MAILBOX_IDS ="), source.indexOf("function cleanString(" )).replace("export class", "class")}
  ${source.slice(source.indexOf("function dbError("), source.indexOf("function sourceDataBoxIdForSlot("))}
+ const withDataBoxPlusSyncDatabaseRetry = db => db;
  const dataBoxPlusDatabase = env => getModuleDatabase(env, {moduleName:"data-box-plus-test",allowedDomains:["core","messages","audit","archive"]});
  const dataBoxPlusAccountConfigs = async env => { if (env.configError) throw env.configError; return env.accounts; };
  const ensureDataBoxPlusMailboxes = async env => { env.bootstrapCalls = (env.bootstrapCalls || 0) + 1; };
@@ -307,6 +309,7 @@ const aggregate = new Function(`
  const cleanString = v => String(v ?? "").trim();
  const numberValue = v => Number(v || 0);
  class DataBoxPlusStoreError extends Error {}
+ const withDataBoxPlusSyncDatabaseRetry = db => db;
  const dataBoxPlusDatabase = env => env;
  const createSyncRun = async () => "aggregate";
  const finishSyncRun = async (db, id, patch) => { db.saved = patch; };
@@ -336,5 +339,6 @@ assert.equal((await aggregate(auditDb, {}, [{mailboxId:"one",syncRunId:"good"}])
 assert.equal((await aggregate(auditDb, {}, [{mailboxId:"one",syncRunId:"bad"}])).status,"failed");
 assert.equal((await aggregate(auditDb, {}, [])).status,"failed");
 console.log("Mailbox aggregate audit: server totals, deduplication, missing/failed batches and final status verified");
+
 
 await import("./data-box-plus-archive-retry.test.mjs");
