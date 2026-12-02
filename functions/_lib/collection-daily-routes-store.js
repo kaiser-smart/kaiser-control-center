@@ -654,6 +654,14 @@ function eligibility(row, dateInfo, scheduledRunId = "", options = {}) {
     reason: ""
   };
 
+  // Owner-confirmed exclusion, identified by stable Vistos record IDs.
+  // Only this contract item is excluded; other commodities on the contract remain eligible.
+  // Do not execute arbitrary free-text notes as routing instructions.
+  if (cleanString(summary.sourceContractId || summary.contractId) === "7514"
+    && cleanString(summary.contractRowId) === "33683") {
+    return { ...result, reason: "Provozní výjimka: sklo není v trase a nesváží se (smlouva 2025-0440 SPLI)." };
+  }
+
   if (scheduledRunId) {
     return { ...result, reason: "Stanoviště už je pro tento den zařazené v jiné trase.", scheduledRunId };
   }
