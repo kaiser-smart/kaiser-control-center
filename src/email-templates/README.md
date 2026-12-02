@@ -21,6 +21,12 @@ Tato složka obsahuje základní HTML e-mailové šablony pro systém Smart odpa
 - `absenceApprovalRequestEmail.html` je šablona pro novou žádost ke schválení.
 - `absenceApprovalReminderEmail.html` je šablona pro připomínku čekající žádosti.
 
+## Denní souhrn datových schránek
+
+Samostatný renderer `functions/_lib/data-box-digest-email.js` používá grafický návrh zadaný Radimem 2. 12. 2026: světlé tělo, antracitové záhlaví, zelená tlačítka zpráv a antracitová tlačítka příloh. Celý e-mail používá Quicksand se záložním písmem Arial/Helvetica/sans-serif. Text všech tlačítek je bílý. Jde o výslovně vyžádanou variantu pouze pro tento souhrn; ostatní e-maily zachovávají `baseEmailTemplate.html`.
+
+Předměty, jména a názvy příloh se vždy escapují. Odkazy vedou přes časově omezené a odvolatelné oprávnění ke konkrétní zprávě. Tokeny nesmějí být v dokumentaci, běžném auditu ani sledování prokliků. Rozesílka zůstává standardně vypnutá do dokončení produkční konfigurace a ověření.
+
 ## Proměnné v základní šabloně
 
 - `{{email_title}}`
@@ -58,3 +64,4 @@ Tato složka obsahuje základní HTML e-mailové šablony pro systém Smart odpa
 - `{{absence_amount}}`
 - `{{submitted_at}}`
 - `{{approval_url}}`
+

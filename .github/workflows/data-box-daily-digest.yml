@@ -1,0 +1,42 @@
+name: Data box daily digest
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/data-box-daily-digest.yml'
+      - 'functions/_lib/data-box-*'
+      - 'functions/_lib/database-table-domains.js'
+      - 'functions/api/data-box-plus/**'
+      - 'functions/datove-schranky-plus/**'
+      - 'migrations/modular/messages/**'
+      - 'scripts/data-box-*.test.mjs'
+      - 'src/data/dataBoxPlus*'
+      - 'workers/data-box-daily-digest-runner.js'
+      - 'wrangler.data-box-daily-digest-runner.toml'
+      - 'package.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install architecture test dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+      - name: Digest and scoped links
+        run: npm run test:data-box-daily-digest
+      - name: Existing data box behavior
+        run: npm run test:data-box-plus
+      - name: Database architecture
+        run: npm run test:database-architecture
+      - name: Full application build
+        run: npm run build

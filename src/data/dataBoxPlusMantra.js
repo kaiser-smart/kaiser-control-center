@@ -1,13 +1,17 @@
 export const DATA_BOX_PLUS_MANTRA = Object.freeze({
-  version: "1.3",
-  updatedAt: "25. 9. 2026 10:00",
-  updatedAtIso: "2026-09-25T10:00:00+02:00",
+  version: "1.4",
+  updatedAt: "2. 12. 2026 07:42",
+  updatedAtIso: "2026-12-02T07:42:00+01:00",
   updatedBy: "Codex",
   status: "Ostrý pracovní modul",
   title: "Datové schránky – provozní mantra",
-  lastChange: "Cloudové načítání nových DZ každých 30 minut",
-  summary: "Datové schránky jsou ostrý pracovní inbox všech současných i budoucích firemních schránek bez pevného počtu. Přijaté zprávy se automaticky načítají z ISDS každých 30 minut a mohou vstupovat do pracovního třídění, doporučení AI a auditovaných interních akcí. Každá schránka se automaticky zapojí do vlastního archivu KSO: historický backfill je obnovitelný a podepsaná zpráva i doručenka se ukládají jako ZFO v R2 s kontrolním SHA-256 otiskem. Odeslané datové zprávy jsou pouze neměnná historie; AI, doporučení ani automatizace se nad nimi nespouštějí. E-mail, odpověď přes ISDS ani nová datová zpráva se nikdy neodešlou automaticky: systém je smí připravit, ale člověk musí zkontrolovat adresáta, předmět, text a přílohy a samostatně fyzicky potvrdit odeslání. Placený Datový trezor se nesmí automaticky rušit a lze jej zrušit až po samostatném potvrzení úplnosti migrace. Přístupy se ukládají pouze šifrovaně na serveru v DSP vaultu nebo v Cloudflare secrets; frontend heslo nikdy nečte ani nezobrazuje.",
+  lastChange: "Schválený denní souhrn přijatých zpráv; aktivace čeká na produkční konfiguraci",
+  summary: "Datové schránky jsou ostrý pracovní inbox všech současných i budoucích firemních schránek bez pevného počtu. Přijaté zprávy se automaticky načítají z ISDS každých 30 minut a mohou vstupovat do pracovního třídění, doporučení AI a auditovaných interních akcí. Každá schránka se automaticky zapojí do vlastního archivu KSO: historický backfill je obnovitelný a podepsaná zpráva i doručenka se ukládají jako ZFO v R2 s kontrolním SHA-256 otiskem. Odeslané datové zprávy jsou pouze neměnná historie; AI, doporučení ani automatizace se nad nimi nespouštějí. Běžné přeposlání e-mailem, odpověď přes ISDS a nová datová zpráva vyžadují závěrečnou kontrolu adresáta, předmětu, textu a příloh a samostatné fyzické potvrzení odeslání. Jedinou schválenou výjimkou je samostatný denní informační souhrn přijatých zpráv podle pravidel níže. Placený Datový trezor se nesmí automaticky rušit a lze jej zrušit až po samostatném potvrzení úplnosti migrace. Přístupy se ukládají pouze šifrovaně na serveru v DSP vaultu nebo v Cloudflare secrets; frontend heslo nikdy nečte ani nezobrazuje.",
   rules: Object.freeze([
+    "Radim 2. 12. 2026 výslovně schválil jeden společný informační e-mail s přehledem přijatých zpráv všem určeným interním příjemcům. Tento samostatný souhrn je jedinou výjimkou z níže uvedeného zákazu automatického odesílání e-mailů; běžné přeposílání a odesílání přes ISDS dál vyžaduje ruční potvrzení.",
+    "Denní souhrn běží Po–Pá v 09:00 Europe/Prague: Út–Pá za předchozí kalendářní den, v pondělí za pátek až neděli. Seznam příjemců je pouze v chráněné serverové konfiguraci; odesílatel je Šarlota Kaiser <sarlota@kaiserservis.cz>.",
+    "Odkazy souhrnu smějí bez přihlášení zpřístupnit pouze konkrétní přijatou zprávu a při vydání určené přílohy. Jsou náhodné, odvolatelné, standardně platné 30 dní. Příjemce s odkazem může obsah otevřít; ostatní oprávnění a neveřejné R2 úložiště se nemění.",
+    "Souhrn neoznačuje zprávy jako přečtené ani vyřízené. Selhání kontroly schránky nesmí být vydáváno za nulový počet nových zpráv. Každý běh se eviduje a nejistý výsledek odeslání blokuje automatické opakování.",
     "Kanonická trasa modulu je /datove-schranky-plus.",
     "Běžná práce probíhá v kontextu jedné vybrané datové schránky.",
     "AI a automatizace zpracovávají pouze přijaté zprávy.",
@@ -17,7 +21,7 @@ export const DATA_BOX_PLUS_MANTRA = Object.freeze({
     "Podepsaná zpráva a podepsaná doručenka se ukládají jako ZFO v R2 s kontrolním SHA-256 otiskem.",
     "Historický backfill má obnovitelné checkpointy a nesmí začínat od nuly po výpadku.",
     "Placený Datový trezor se automaticky neruší; zrušení vyžaduje samostatné potvrzení po úplné kontrole.",
-    "E-mail, odpověď přes ISDS a nová DS vyžadují závěrečnou kontrolu a fyzické potvrzení.",
+    "Běžné přeposlání e-mailem, odpověď přes ISDS a nová DS vyžadují závěrečnou kontrolu a fyzické potvrzení; samostatný schválený denní souhrn se řídí pravidly výše.",
     "Automatické přeposílání e-mailů a automatické odpovědi přes ISDS jsou zakázané.",
     "Automatická archivace je povolená jen explicitnímu čistě informačnímu pravidlu.",
     "Každá citlivá akce má audit a idempotency klíč proti duplicitě.",
@@ -29,3 +33,4 @@ export const DATA_BOX_PLUS_MANTRA = Object.freeze({
     "Technická diagnostika, confidence a raw serverové údaje nepatří do běžného pracovního pohledu."
   ])
 });
+
