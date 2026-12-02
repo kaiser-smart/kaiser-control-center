@@ -156,9 +156,10 @@ test("email escapes data, uses Quicksand and white button text, opens PDF previe
   assert.ok(html.includes("příloha zatím není dostupná")); assert.ok(html.includes("?preview=1"));
   assert.ok(html.includes("font-family:'Quicksand',Arial")); assert.ok(html.includes("fonts.googleapis.com/css2?family=Quicksand"));
   const anchors = [...html.matchAll(/<a\b[^>]+style="([^"]+)"/g)];
-  assert.equal(anchors.length, 2); assert.ok(anchors.every((match) => match[1].includes("color:#ffffff!important")));
-  assert.ok(anchors[0][1].includes("background:#a3ca30;"));
-  assert.ok(anchors[1][1].includes("background:#252a25;"));
+  assert.equal(anchors.length, 3); assert.ok(anchors.every((match) => match[1].includes("color:#ffffff!important")));
+  assert.equal(anchors.filter((match) => match[1].includes("background:#a3ca30;")).length, 2);
+  assert.equal(anchors.filter((match) => match[1].includes("background:#252a25;")).length, 1);
+  assert.equal((html.match(/href="mailto:\?/g) || []).length, 1);
   const tokens = [...html.matchAll(/\/prehled\/([A-Za-z0-9_-]{43})/g)].map((match) => match[1]);
   const stored = JSON.stringify([f.messages.prepare("SELECT * FROM data_box_daily_digest_runs").all(), f.messages.prepare("SELECT * FROM data_box_digest_links").all(), f.messages.prepare("SELECT * FROM communication_messages").all(), f.messages.prepare("SELECT * FROM communication_events").all()]);
   assert.ok(tokens.length > 0); assert.ok(tokens.every((token) => !stored.includes(token)));
