@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { collectionRouteAddressPlaceLocations, matchedAddressPlace } from "../functions/_lib/collection-route-address-place-locations.js";
+import { collectionRouteAddressPlaceLocations, matchedAddressPlace, ruianAddressPlaceQuery, matchedRuianAddressPlace } from "../functions/_lib/collection-route-address-place-locations.js";
+
+const ruianAddress = "Brno, Komín, Podveská 1344/28, PSČ 62400";
+assert.match(ruianAddressPlaceQuery(ruianAddress).searchParams.get("where"), /psc=62400 AND cislodomovni=1344/);
+assert.equal(ruianAddressPlaceQuery("Šlapanice, Brněnská, PSČ 66451"),null);
+const ruianPoint={attributes:{kod:82732701,adresa:"Podveská 1344/28, Komín, 62400 Brno",nespravny:"0",platido:null},geometry:{x:16.56347214365757,y:49.214116497993395}};
+assert.equal(matchedRuianAddressPlace(ruianAddress,{features:[ruianPoint]}).id,"ruian:82732701");
+assert.equal(matchedRuianAddressPlace(ruianAddress,{features:[ruianPoint,ruianPoint]}),null);
+assert.equal(matchedRuianAddressPlace("Praha, Podveská 1344/28, PSČ 62400",{features:[ruianPoint]}),null);
+assert.equal(matchedRuianAddressPlace("Brno, Komín, Podveská 1344/29, PSČ 62400",{features:[ruianPoint]}),null);
+assert.equal(matchedRuianAddressPlace(ruianAddress,{features:[{...ruianPoint,attributes:{...ruianPoint.attributes,nespravny:"A"}}]}),null);
 
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec(readFileSync(new URL("../migrations/modular/core/0010_collection_route_address_place_locations.sql",import.meta.url),"utf8"));
@@ -40,4 +50,7 @@ assert.equal(calls.length,12,"Subsequent detail loads finish remaining addresses
 const failed=await collectionRouteAddressPlaceLocations({...env,__HERE_GEOCODING_FETCH:async()=>new Response(null,{status:403})},db,[{...stop,sourceSummary:{addressPlaceRaw:"Brno, Nenalezená 8"}}]);
 assert.equal(failed[0].sourceSummary.latitude,null);
 assert.equal(failed[0].sourceSummary.locationQuality,"address-location-unresolved");
+const fallback=await collectionRouteAddressPlaceLocations({...env,__HERE_GEOCODING_FETCH:async url=>new URL(url).hostname==='ags.cuzk.gov.cz' ? Response.json({features:[ruianPoint]}) : Response.json({items:[]})},db,[{...stop,sourceSummary:{addressPlaceRaw:ruianAddress}}]);
+assert.equal(fallback[0].sourceSummary.locationQuality,"ruian-address-match");
+assert.equal(fallback[0].sourceSummary.latitude,ruianPoint.geometry.y);
 console.log("Authoritative Vistos address-place location tests passed");
