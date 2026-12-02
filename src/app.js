@@ -1,3 +1,4 @@
+import { collectionRoutesSnapshotHealth } from "./data/collectionRoutesSnapshotHealth.js";
 import { ccsFuelMarkup, mountCcsFuel } from "./components/CcsFuel.js";
 import { RepairModule } from "./components/RepairModule.js";
 import { isMobileViewport } from "./mobileViewport.js";
@@ -4695,11 +4696,11 @@ function moduleEventLogConfig(moduleItem = {}) {
         moduleEventLogStatus("Denní trasy přes API", dailyState, collectionRoutesPilotState.dailyRouteError || "Dispečer vytváří a potvrzuje trasy ručně; řidič zapisuje jen povolené akce do přiřazené trasy."),
         moduleEventLogStatus("Import 13 Excelů", importState, collectionRoutesPilotState.error || "Import slouží jako read-only zdroj a kontrola dat."),
         moduleEventLogStatus("Vistos match / preview", vistosState, collectionRoutesPilotState.kommunalPairingError || collectionRoutesPilotState.sourceVistosMatchError || "Vistos se pouze čte; změny denní trasy se do Vistosu neposílají."),
-        moduleEventLogStatus("Automatické vytváření tras", "vypnuto", "Denní trasa nevzniká sama. Musí ji ověřit, uložit a potvrdit dispečer."),
+        moduleEventLogStatus("Automatická příprava návrhů", "ověřit v Pravidlech", "Cloud může připravovat návrhy podle pravidel a stáří zdrojových dat. Potvrzení trasy zůstává na dispečerovi; stav běhů ověřte v Pravidlech."),
         moduleEventLogStatus("SMS / e-mail řidičům", "vypnuto", "Modul z tohoto nastavení nic neposílá řidičům mimo systém.")
       ],
       inactiveItems: [
-        "Automatické vytvoření nebo potvrzení denní trasy.",
+        "Automatické potvrzení denní trasy bez dispečera.",
         "SMS/e-mail řidičům.",
         "Offline synchronizace, GPS, T-Cars, navigace a fotky."
       ],
@@ -23144,7 +23145,8 @@ function collectionRoutesSitesRefreshLabel() {
     return collectionRoutesPilotState.kommunalPairingRefreshMode === "live" ? "Volám Vistos..." : "Načítám snapshot...";
   }
   if (collectionRoutesPilotState.kommunalPairingLoadedAt) {
-    return "Snapshot načten";
+    return collectionRoutesSnapshotHealth(collectionRoutesPilotState.kommunalPairingLoadedAt).canCreateDraft
+      ? "Aktuální snapshot načten" : "Zastaralé nebo neověřené podklady · obnovte Vistos";
   }
   return "Čeká na snapshot";
 }
@@ -23167,7 +23169,7 @@ function collectionRoutesSitesRefreshStatusHtml() {
   return `
     <span class="employee-card-status employee-card-status--waiting collection-routes-refresh-status">${escapeHtml(collectionRoutesSitesRefreshLabel())}</span>
     <span class="collection-routes-refresh-countdown" data-collection-routes-sites-countdown>
-      <span>Další automatické načtení</span>
+      <span>Další kontrola uloženého snímku</span>
       <strong data-collection-routes-sites-countdown-value>${escapeHtml(countdown)}</strong>
     </span>
     ${canRefresh ? `<button class="secondary-link ui-action-contract" type="button" data-collection-routes-sites-refresh-now ${uiActionContractAttributes(collectionRoutesRefreshAction)}>
@@ -23456,6 +23458,8 @@ function collectionDailyRoutePreviewPanel() {
   const preview = collectionRoutesPilotState.dailyRoutePreview;
   if (!preview) return "";
   const isTest = preview.scope === "test" || collectionDailyRouteIsTestScope();
+  const sourceHealth = isTest ? null : collectionRoutesSnapshotHealth(preview.sourceBatchCreatedAt);
+  const canCreateDraft = isTest || (preview.canCreateDraft !== false && sourceHealth.canCreateDraft);
   const excludedRows = Array.isArray(preview.excludedRows) ? preview.excludedRows : [];
   return `
     <div class="collection-daily-route-preview" role="status">
@@ -23476,9 +23480,10 @@ function collectionDailyRoutePreviewPanel() {
           ${excludedRows.length > 40 ? `<p>Dalších ${escapeHtml(excludedRows.length - 40)} vyřazených řádků zůstává v auditu návrhu.</p>` : ""}
         </details>
       ` : ""}
+      ${!canCreateDraft ? `<p role="alert" class="module-feedback__error">${escapeHtml(sourceHealth.message)}</p>` : ""}
       <div class="collection-daily-route-actions">
         ${isTest ? `<button class="primary-action" type="button" data-collection-routes-readonly-calculate ${preview.eligibleCount && !collectionRoutesPilotState.dailyRoutePending ? "" : "disabled"}>Spočítat read-only návrh A/B/C</button>` : ""}
-        <button class="${isTest ? "secondary-link" : "primary-action"}" type="button" data-collection-daily-route-create ${preview.eligibleCount && !collectionRoutesPilotState.dailyRoutePending ? "" : "disabled"}>
+        <button class="${isTest ? "secondary-link" : "primary-action"}" type="button" data-collection-daily-route-create ${canCreateDraft && preview.eligibleCount && !collectionRoutesPilotState.dailyRoutePending ? "" : "disabled"}>
           ${collectionRoutesPilotState.dailyRoutePending === "create" ? "Ukládám návrh..." : isTest ? "Uložit ruční TEST trasu" : "Uložit neměnný návrh"}
         </button>
         <span>${isTest ? "Výpočet nic neukládá. Ruční TEST trasa se uloží jen po samostatném kliknutí; nejde o optimální AI trasu a žádná zpráva se neodešle." : "Návrh se uloží pouze v systému. Do Vistosu se nic neodesílá."}</span>
@@ -28507,7 +28512,7 @@ function collectionRoutesRulesSection(user) {
     moduleName: "Trasy svozu",
     user,
     description: "Read-only pilot pravidel a automatizací modulu Trasy svozu. Nejde o ostré cloud automatizace pro svoz.",
-    cloudNote: "Fáze 1A pouze čte evidenci pravidel. Nevzniká žádný runner, cron ani queue pro Trasy svozu.",
+    cloudNote: "Cloudový runner může obnovovat Vistos snapshot a připravovat návrhy. Skutečný stav, přeskočení a chyby ukazuje historie běhů; potvrzení trasy zůstává ruční.",
     readOnly: true
   });
 }
@@ -45901,7 +45906,7 @@ function collectionRoutesApplyKommunalSnapshot(payload = {}, sourceLabel = "d1-v
     totalRows: collectionRoutesMetricValue(payload.totalRows || summary.rowCount || batch.rowCount, rows.length),
     totalPages: 1
   };
-  collectionRoutesPilotState.kommunalPairingLoadedAt = batch.createdAt || new Date().toISOString();
+  collectionRoutesPilotState.kommunalPairingLoadedAt = batch.createdAt || "";
   collectionRoutesPilotState.kommunalPairingSource = sourceLabel;
   collectionRoutesPilotState.apiStatus = payload.apiStatus || "ready";
 
@@ -48332,7 +48337,9 @@ async function previewCollectionDailyRoute(form) {
       body: JSON.stringify(collectionDailyRouteScopePayload({ routeDate, vehicleCode, sourceRowIds, testMode }))
     });
     collectionRoutesPilotState.dailyRoutePreview = result.preview || null;
-    collectionRoutesPilotState.dailyRouteMessage = result.preview?.eligibleCount
+    collectionRoutesPilotState.dailyRouteMessage = result.preview?.canCreateDraft === false
+      ? result.preview.sourceFreshness?.message || "Podklady nejsou aktuální. Návrh nelze uložit."
+      : result.preview?.eligibleCount
       ? result.preview?.testMode === COLLECTION_ROUTES_STATIONARY_FIELD_TEST_MODE
         ? "Jeden bod na Trnkově je ověřený. Svozová středa se nemění a nic se zákazníkům neodešle."
         : collectionDailyRouteIsTestScope()
