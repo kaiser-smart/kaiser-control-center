@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import "./collection-route-address-place-locations.test.mjs";
 import { productionDriverDumpSites } from "../functions/_lib/collection-route-production-dump-sites.js";
 
 assert.deepEqual(productionDriverDumpSites({ wasteType: "SKO" }).map(site => site.id), ["sako-brno"]);
@@ -341,6 +342,23 @@ const assigned = await assignCollectionDailyRouteDriver(env, dispatcher, created
 assert.equal(assigned.run.driverUserId, driver.id);
 assert.equal(assigned.run.driverName, driver.name);
 assert.equal(assigned.run.metadata.driverAddressingName, "Miroslave");
+
+sqlite.exec(readFileSync(new URL("../migrations/modular/core/0010_collection_route_address_place_locations.sql", import.meta.url), "utf8"));
+env.COLLECTION_ROUTES_ADDRESS_PLACE_GEOCODING_ENABLED = "true";
+env.HERE_MAPS_API_KEY = "test-geocoding-key";
+env.__HERE_GEOCODING_FETCH = async url => {
+  assert.equal(new URL(url).searchParams.get("q"), "Trnkova 117, Brno");
+  return Response.json({ items: [{ id: "here:route-integration", resultType: "houseNumber", houseNumberType: "PA",
+    address: { countryCode: "CZE", label: "Trnkova 117, Brno" }, position: { lat: 49.19, lng: 16.67 },
+    scoring: { queryScore: 1, fieldScore: { city: 1, streets: [1], houseNumber: 1 } } }] });
+};
+const addressLocatedRoute = await getCollectionDailyRoute(env, dispatcher, created.run.id);
+assert.equal(addressLocatedRoute.driverMap.mappedStopCount, 1);
+assert.equal(addressLocatedRoute.stops[0].sourceSummary.locationSource, "ContractRow.PickupAddressRuian");
+assert.equal(addressLocatedRoute.stops[0].sourceSummary.latitude, 49.19);
+delete env.COLLECTION_ROUTES_ADDRESS_PLACE_GEOCODING_ENABLED;
+delete env.HERE_MAPS_API_KEY;
+delete env.__HERE_GEOCODING_FETCH;
 
 const confirmed = await transitionCollectionDailyRoute(env, dispatcher, created.run.id, {
   action: "confirm",
