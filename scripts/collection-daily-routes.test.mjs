@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { productionDriverDumpSites } from "../functions/_lib/collection-route-production-dump-sites.js";
+
+assert.deepEqual(productionDriverDumpSites({ wasteType: "SKO" }).map(site => site.id), ["sako-brno"]);
+assert.deepEqual(productionDriverDumpSites({ wasteType: "PAPIR" }).map(site => site.id), ["hamburger-recycling-brno"]);
+assert.deepEqual(productionDriverDumpSites({ wasteType: "PLAST" }).map(site => site.id), ["fcc-brno"]);
+assert.deepEqual(productionDriverDumpSites({ wasteType: "BIO", addressText: "Blansko" }).map(site => site.id), ["fertia-blansko"]);
+assert.deepEqual(productionDriverDumpSites({ wasteType: "BIO", addressText: "Brno" }), []);
+assert.deepEqual(productionDriverDumpSites({ wasteType: "SKLO" }), []);
+assert.deepEqual(productionDriverDumpSites({}), []);
+assert.deepEqual(productionDriverDumpSites({ wasteType: "PAPIR", wasteCode: "12 01 05" }).map(site => site.id), ["sako-brno"]);
+assert.ok(productionDriverDumpSites({ wasteType: "PLAST" })[0].routingPointStatus.includes("krtinska"));
 
 import { createSessionCookie } from "../functions/_lib/auth.js";
 import { onRequestGet as listDailyRoutesApi } from "../functions/api/collection-routes/daily-routes.js";
@@ -363,6 +374,21 @@ const started = await transitionCollectionDailyRoute(env, driver, created.run.id
   idempotencyKey: "start-route-1"
 });
 assert.equal(started.run.status, "active");
+assert.equal(started.driverOperations.source, "approved-operational-definitions");
+assert.deepEqual(started.driverOperations.dumpSites.map(site => site.id), ["sako-brno"]);
+await assert.rejects(recordCollectionDailyRouteStopEvent(env, driver, created.run.id, created.stops[0].id, {
+  action: "dump", payload: { phase: "started", destinationId: "hamburger-recycling-brno" }
+}), error => error.code === "collection_daily_route_dump_destination_invalid");
+await assert.rejects(recordCollectionDailyRouteStopEvent(env, driver, created.run.id, created.stops[0].id, {
+  action: "dump", payload: { phase: "started", destinationId: "skladka-bratcice" }
+}), error => error.code === "collection_daily_route_dump_destination_invalid");
+const productionDumpStarted = await recordCollectionDailyRouteStopEvent(env, driver, created.run.id, created.stops[0].id, {
+  action: "dump", payload: { phase: "started", destinationId: "sako-brno" }, idempotencyKey: "production-dump-start"
+});
+assert.equal(productionDumpStarted.events.find(event => event.idempotencyKey === "production-dump-start").payload.destination.testEstimate, false);
+await recordCollectionDailyRouteStopEvent(env, driver, created.run.id, created.stops[0].id, {
+  action: "dump", payload: { phase: "ended", destinationId: "sako-brno" }, idempotencyKey: "production-dump-end"
+});
 await assert.rejects(
   transitionCollectionDailyRoute(env, driver, created.run.id, { action: "complete" }),
   (error) => error.code === "collection_daily_route_stops_pending"
@@ -391,6 +417,7 @@ const done = await recordCollectionDailyRouteStopEvent(env, driver, created.run.
 });
 assert.equal(done.stops[0].status, "done");
 assert.equal(done.run.summary.doneCount, 1);
+assert.deepEqual(done.driverOperations.dumpSites.map(site => site.id), ["sako-brno"], "Final discharge remains available after last collection");
 
 const completed = await transitionCollectionDailyRoute(env, driver, created.run.id, {
   action: "complete",
