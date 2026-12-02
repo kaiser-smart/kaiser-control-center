@@ -215,6 +215,11 @@ assert.match(__collectionDailyRouteEligibilityForTest({
 }, "2026-07-13").reason, /Adresní místo/);
 
 const sqlite = new DatabaseSync(":memory:");
+const operationalException = { id: "excluded-by-owner", rowNumber: 1, summary: summary({ sourceContractId: "7514", contractRowId: "33683", wasteType: "SKLO" }), issues: [] };
+assert.equal(__collectionDailyRouteEligibilityForTest(operationalException, "2026-07-13").eligible, false);
+assert.match(__collectionDailyRouteEligibilityForTest(operationalException, "2026-07-13").reason, /Provozní výjimka/);
+assert.equal(__collectionDailyRouteEligibilityForTest({ ...operationalException, summary: { ...operationalException.summary, contractRowId: "another-item" } }, "2026-07-13").eligible, true);
+assert.equal(__collectionDailyRouteEligibilityForTest({ ...operationalException, summary: { ...operationalException.summary, sourceContractId: "another-contract" } }, "2026-07-13").eligible, true);
 sqlite.exec(readFileSync(new URL("../migrations/modular/core/0009_collection_route_mutation_guards.sql", import.meta.url), "utf8"));
 for (const migration of [
   "../migrations/0001_create_users.sql",
