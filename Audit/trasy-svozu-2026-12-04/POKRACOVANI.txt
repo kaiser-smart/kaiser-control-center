@@ -1,0 +1,40 @@
+POKRAČOVÁNÍ PO AUDITU 4. 12. 2026
+
+Nejnovější audit: Audit/trasy-svozu-2026-12-04/AUDIT.txt v této větvi.
+Starší kontext a všech 8 původních výstupů:
+větev archive/trasy-svozu-2026-12-02, Audit/trasy-svozu-2026-12-02/POKRACOVANI.txt.
+
+Trvalý pokyn uživatele: nikdy neukládat výsledky pouze lokálně. Každý výsledek má být
+uložen a ověřen v cloudu. Opravy a jejich nasazení uživatel dříve autorizoval.
+Tento běh byl pouze audit; produkční kód ani provozní trasy se neměnily.
+
+Aktuální main a Pages zůstávají na 647f83dc1a7c1800b96cef31efcf74e3a9b930f1.
+Dnešní tři drafty mají 99 zastávek, žádný není přiřazený ani optimalizovaný.
+Cache: 62 shod, 5 nevyřešených zastávek, 32 dosud nezpracovaných.
+Import Vistosu pokračuje, poslední ověřený zdroj 4. 12. 10:01:37 SEČ.
+Zdroj navigace má být vždy ContractRow.PickupAddressRuian / Adresní místo svozu.
+Nezaměňovat selhání importu či geokódování s chybným zadáním ve Vistosu.
+
+NOVÝ DŮLEŽITÝ NÁLEZ:
+Skutečně nasazený kaiser-module-automation-runner má starší eligibility a přímo volá
+prepareCollectionDailyRouteDraftsAutomation. Neobsahuje ochranu Contract 7514 / Row 33683.
+Pages ji obsahují. Výjimka teď v uložených trasách není, ale automat ji může znovu zařadit.
+Předchozí tvrzení, že ochrana je kompletní ve všech cestách přípravy, není správné.
+Při opravě workeru zachovat ostatní joby, bindings, secrets a kapacitní ochrany.
+Nepublikovat celý starší nebo jiný bundle bez porovnání aktuálního nasazení.
+
+Další otevřené body: míchání komodit v pracovních návrzích, pouze testovací ukládání
+HERE pořadí, confirm bez vynucení blokací a poloh, neověřený provoz FCC a vjezdy,
+obecně chybějící pravidla SKLO / SMESNE OBALY (dnes tyto komodity nejsou v návrzích).
+Potvrzení s blokací a 0/1 polohou bylo znovu reprodukováno v izolované paměťové DB.
+Související existující testy procházejí, nepokrývají však odstranění těchto mezer.
+
+Prohlížeč je nyní odhlášený. Homepage hlásí offline i po retry/reload, API čitelně
+vrací Nepřihlášeno. Živý přihlášený průchod a aktuální navigace nebyly ověřeny.
+Dočasný API tab byl uzavřen; uživatelský tab 1 zůstal na homepage.
+Nezaměňovat úspěšný historický navigační test z 2. 12. za nový důkaz z 4. 12.
+Před ostrým spuštěním je stále nutná kompletní jízdní zkouška.
+
+Kritické pořadí další práce: sjednotit automat s aplikací, vynutit kontrolu připravenosti,
+oddělit komodity a dokončit produkční optimalizaci, připravit polohy, ověřit výsypy,
+poté skutečný tablet a jízda. Podrobnosti a identifikátory dnešních tras jsou v auditu.
