@@ -1,0 +1,143 @@
+AUDIT TRAS SVOZU / TRAS POPELÁŘŮ
+4. 12. 2026, stav kontrolovaný přibližně v 10:20 Europe/Prague.
+VERDIKT: Plný ostrý provoz zatím nedoporučen.
+
+ROZSAH A METODA
+Ověřeno aktuální nasazení Pages, main repozitáře, cloudová data CORE/ARCHIVE,
+skutečný nasazený skript automatického runneru a související lokální testy.
+Veškeré produkční databázové dotazy byly SELECT; žádná trasa nebyla potvrzena,
+spuštěna, vymazána ani odeslána řidiči. Změny této kontroly jsou pouze auditní dokumenty.
+Interaktivní průchod řidičským režimem a jízdní zkouška nebyly možné: prohlížeč je
+odhlášený, API vrací Nepřihlášeno. Domovská stránka opakovaně hlásí offline i po
+Zkusit znovu a obnovení, zatímco veřejně dostupná odpověď API byla načtena.
+Jde o pozorované omezení přístupu; bez další diagnostiky neurčuji příčinu ani jej
+nepočítám jako potvrzenou další chybu tras.
+
+NASAZENÍ
+Main: 647f83dc1a7c1800b96cef31efcf74e3a9b930f1, stejné jako při posledním dokončeném nasazení.
+Pages deployment b4f3d09e-00f5-4cde-b6d9-dbcb2ea2a706: success.
+COLLECTION_ROUTES_ADDRESS_PLACE_GEOCODING_ENABLED=true.
+Opravy na Pages tedy nezmizely, ale od posledního auditu nebyly nasazeny další
+opravy otevřených bodů.
+Lokální blob hashe použitého kódu odpovídají publikovaným souborům:
+collection-daily-routes-store.js: f86db012bf2b6eae8bab52aa72a933a3faca26ba
+collection-route-address-place-locations.js: 5f9271cab7fc0ef1b7a3668350a8c1b5ef5d97c9
+collection-daily-routes.test.mjs: 3ec3772f0d7367df225729d8c5c2ce4c68c8cc7e
+
+AKTUÁLNÍ DATA
+Nejnovější připravený import:
+collection-import-batch-627e9fa0-a17b-4697-a2f8-14a2e26fcd3d
+3401 řádků celkem; 805 označených Svoz Kaiser ANO.
+Vytvořen 4. 12. 09:32:17 SEČ, dokončen 09:32:43 SEČ;
+ověření zdroje 10:01:37 SEČ.
+Dnešní návrhy 4. 12.: A 33, B 29, C 37; celkem 99 zastávek.
+Všechny jsou draft, žádný nemá přiřazeného řidiče. To je čekající krok dispečera,
+nikoli samo o sobě programová chyba.
+Žádný dnešní návrh nemá uloženou optimalizaci.
+Dnešní návrhy vznikly 3. 12. přibližně v 00:01 SEČ z kopie importu z 2. 12.
+Neměnnost návrhů je záměrná ochrana. U všech 99 položek bylo ověřeno, že jejich
+zdrojová ID stále existují v nejnovější zahrnuté sadě a adresní místo se nezměnilo.
+Toto porovnání nepotvrzuje shodu všech ostatních polí, dostupnost řidičů ani jízdní čas.
+
+ŠEST OTEVŘENÝCH OBLASTÍ
+
+1. NOVĚ POTVRZENO: Cloudový automat a aplikace mají rozdílnou verzi logiky výjimek.
+Skutečný nasazený kaiser-module-automation-runner byl přečten přes Cloudflare API.
+Jeho funkce eligibility přechází po sestavení výsledku přímo na scheduledRunId
+a potom svozKaiserIncluded; neobsahuje kontrolu Contract 7514 / ContractRow 33683.
+Řetězec 33683 v celém nasazeném workeru není.
+Runner přímo volá prepareCollectionDailyRouteDraftsAutomation(env,...), takže
+nejde jen o nevyužitou kopii kódu.
+Pages aplikace stejnou položku již vylučuje. V současných uložených trasách se
+tato položka nevyskytuje. Nelze ale tvrdit, že ji automat při dalším odpovídajícím
+svozovém dni nezařadí znovu.
+Priorita: sjednotit logiku workeru s aktuální aplikací a ověřit automatickou přípravu
+konkrétní výjimky. Zachovat ostatní worker joby, vazby a tajné údaje.
+
+2. Dnešní návrhy kombinují více komodit bez hotového plánu oddělených svozů a výsypů.
+A: 16 papír + 1 plast + 16 SKO.
+B: 13 papír + 2 plast + 14 SKO.
+C: 16 papír + 1 plast + 20 SKO.
+Celkem 45 papír, 4 plast, 50 SKO.
+Rozdělení podle obslužného času a odhadované hmotnosti není hotový jízdní plán.
+Před předáním řidičům je třeba oddělit komodity, případně výslovně naplánovat
+samostatné jízdy a výsypy mezi nimi. Audit netvrdí, že odpad již byl fyzicky smíchán.
+
+3. Optimalizované pořadí HERE stále nelze uložit do ostré trasy.
+applyCollectionDailyRouteHereOrder odmítá scope production kódem
+collection_daily_route_here_apply_test_only.
+HERE sequence je navázána na TEST scope. Dnešní tři návrhy optimalizaci nemají.
+Běžné aktuální pořadí se nesmí označovat jako optimalizované.
+
+4. Potvrzení trasy nevynucuje odstranění provozních blokací.
+Kontrola před confirm vyžaduje přiřazení řidiče a správný stav; nekontroluje
+vyřešení automation.blockers ani mapování všech zastávek.
+Dnes znovu reprodukováno výhradně v paměťové testovací databázi:
+status=confirmed, blockers=[Audit: unresolved operational blocker],
+mappedStops=0, totalStops=1.
+Existující testy procházejí, přesto je tato provozní mezera potvrzená.
+
+5. Ne všechny dnešní polohy jsou připravené.
+Cloudová cache k okamžiku auditu:
+A: 22 hotových, 1 nevyřešená, 10 dosud nezpracovaných (33).
+B: 18 hotových, 2 nevyřešené, 9 dosud nezpracovaných (29).
+C: 22 hotových, 2 nevyřešené, 13 dosud nezpracovaných (37).
+Celkem 62 uložených shod, 5 nevyřešených zastávek, 32 dosud nezpracovaných.
+32 nezpracovaných neznamená neplatné adresy: současný kód dopočítává polohy postupně
+při načítání detailu. Kvůli chybějícímu přihlášení nebyl tento dopočet při auditu spouštěn.
+Ani 5 nevyřešených není automaticky důkazem chybného zadání ve Vistosu.
+Dnešní nevyřešené řádky v uloženém importu:
+A / 2024-0206 SPJA: Brno, Bohunice, Jihlavská, PSČ 62500.
+B / 2025-0447 SDPI: Troubsko, PSČ 66441.
+B / 2024-0205 SPJA: Brno, Bohunice, Jihlavská, PSČ 62500.
+C / 2022-0258 SDPI: Brno, Dolní Heršpice, Skandinávská, PSČ 61900.
+C / SM20261127: Brno, Líšeň, Zaoralova, PSČ 62800.
+Je třeba porovnat přesné původní Adresní místo svozu a jeho import, bez náhrady
+názvem stanoviště či jinou adresní vazbou.
+Dnešní živý výpočet navigace nebyl ověřen; úspěšný výpočet z 2. 12. je historický důkaz.
+
+6. Provozní pravidla výsypů zůstávají neúplná.
+Napojení primárních míst v Pages je přítomné, nicméně FCC stále čeká na potvrzený
+smluvní provozní čas a ověření nákladního vjezdu z Křtinské.
+Všechny dnešní návrhy mají uloženou blokaci rozporu provozní doby PLAST.
+Týká se čtyř dnešních plastových zastávek rozdělených mezi tři vozy.
+SKLO a SMESNE OBALY obecně nemají schválené produkční místo; v dnešních návrzích
+tyto dvě komodity nejsou, proto je nevykazuji jako samostatnou dnešní překážku.
+Bratčice nejsou volně nabízené bez potvrzení dispečerky, což je správné.
+
+CO SE OD MINULA NEPOKAZILO
+V uložených trasách není potvrzená výjimka Contract 7514 / Row 33683.
+Zdroj navigační adresy v aplikaci zůstává ContractRow.PickupAddressRuian.
+Primární výsypy SKO/papír/plast/BIO Blansko jsou v backendu definované.
+Automatické read-only importy Vistosu pokračují a vznikly dnešní návrhy.
+Součty deklarovaných a skutečných zastávek ve zkontrolovaných trasách sedí.
+
+HLÁŠENÍ IMPORTU – NEZAMĚŇOVAT ZA CHYBY PROGRAMU
+Pro 805 zahrnutých řádků je aktuálně 7 error, 55 warning, 7 info hlášení.
+7 error = missing-address-place.
+Varování zahrnují 27 rozdílů adres, 9 rozporů parity/dnů, 5 neaktivních položek,
+5 chybějících počátků platnosti, 4 neaktivní rozsahy, 2 chybějící svozové dny
+a tři jednotlivá hlášení překlepu, budoucí platnosti a počtu svozových dnů.
+Tyto položky se mohou překrývat a některé popisují správný obchodní stav.
+Bez porovnání původních hodnot nelze přisuzovat chybu datům ve Vistosu.
+
+TESTY PROVEDENÉ 4. 12.
+collection-daily-routes včetně HERE/RÚIAN zdroje a cache: prošlo.
+collection-routes-concurrency: prošlo.
+collection-routes-cloud-preparation: prošlo.
+collection-daily-route-here-sequence: prošlo.
+collection-daily-route-map: prošlo.
+Izolovaná reprodukce confirm s blokací: mezera stále potvrzena.
+Jízdní zkouška, skutečné přiřazení řidiče, potvrzení/spuštění ostré trasy,
+fyzický tablet, GPS na vozidle a ověření vjezdů nebyly provedeny.
+
+DOPORUČENÉ POŘADÍ DALŠÍ PRÁCE
+1. Sjednotit nasazený automat s výjimkami a aktuální logikou aplikace.
+2. Vynutit kontrolu připravenosti před confirm/start.
+3. Připravit oddělené komoditní jízdy s výsypy a produkční optimalizací.
+4. Dokončit přípravu poloh a ověřit 5 nerozlišených dnešních zastávek.
+5. Potvrdit smluvní provoz FCC a potřebná pravidla dalších komodit.
+6. Po opravách projít celou trasu na skutečném zařízení a teprve poté rozhodnout o ostrém provozu.
+
+Kód nebyl v rámci tohoto auditu měněn ani nasazován.
+Výsledek je uložen do cloudu, nikoli pouze na lokální disk.
