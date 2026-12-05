@@ -156,7 +156,8 @@ test('authorization requires a real app session and an exact resource/redirect/P
   assert.match(await anonymous.text(), /Přihlásit se/);
   assert.equal(ctx.sqlite.prepare('SELECT COUNT(*) AS n FROM smart_connector_consents').get().n, 0);
   for (const override of [{ resource: 'https://other.example/mcp' }, { redirect_uri: 'https://chatgpt.com/connector/oauth/unregistered' },
-    { code_challenge_method: 'plain' }, { code_challenge: 'short' }, { scope: 'smart:read admin' }, { scope: 'smart:read smart:read' }]) {
+    { code_challenge_method: 'plain' }, { code_challenge: 'short' }, { scope: 'smart:read admin' },
+    { scope: 'smart:read smart:read admin' }, { scope: 'smart:write offline_access smart:write' }]) {
     const response = await handleSmartAuthorize(new Request(authorizationUrl(clientId, override), { headers: { cookie: ctx.cookie } }), ctx.env);
     assert.equal(response.status, 400, JSON.stringify(override));
     assert.equal(response.headers.get('location'), null);
@@ -227,6 +228,45 @@ test('without offline consent access works and no refresh token is issued', asyn
   const tokens = await grant(ctx, 'smart:read');
   assert.equal(tokens.refresh_token, undefined);
   assert.deepEqual((await authenticate(ctx, tokens.access_token)).scopes, ['smart:read']);
+});
+
+test('native ChatGPT repeated base/default/tool scopes normalize through consent, code exchange and refresh', async t => {
+  const ctx = await setup(t);
+  const tokens = await grant(ctx, `${allScopes} ${allScopes} smart:read`);
+  assert.equal(tokens.scope, allScopes);
+  assert.deepEqual((await authenticate(ctx, tokens.access_token)).scopes, allScopes.split(' '));
+  assert.equal(ctx.sqlite.prepare('SELECT scope FROM smart_connector_consents').get().scope, allScopes);
+  assert.equal(ctx.sqlite.prepare('SELECT scope FROM smart_connector_grants').get().scope, allScopes);
+  const response = await refresh(ctx, tokens.clientId, tokens.refresh_token, {
+    scope: `${allScopes} ${allScopes}`
+  });
+  assert.equal(response.status, 200);
+  const renewed = await response.json();
+  assert.equal(renewed.scope, allScopes);
+  assert.deepEqual((await authenticate(ctx, renewed.access_token)).scopes, allScopes.split(' '));
+});
+
+test('scope deduplication never broadens read access or accepts unknown scopes during refresh', async t => {
+  const ctx = await setup(t);
+  const readOnly = await grant(ctx, 'smart:read smart:read');
+  assert.equal(readOnly.scope, 'smart:read');
+  assert.equal(readOnly.refresh_token, undefined);
+  assert.deepEqual((await authenticate(ctx, readOnly.access_token)).scopes, ['smart:read']);
+  const tokens = await grant(ctx, 'smart:read offline_access smart:read offline_access');
+  for (const scope of [
+    'smart:read offline_access smart:write smart:write',
+    'smart:read offline_access smart:read admin',
+    'offline_access offline_access'
+  ]) {
+    const response = await refresh(ctx, tokens.clientId, tokens.refresh_token, { scope });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid_scope' });
+  }
+  const response = await refresh(ctx, tokens.clientId, tokens.refresh_token, {
+    scope: 'smart:read offline_access smart:read'
+  });
+  assert.equal(response.status, 200, 'Rejected scope changes must not consume the valid refresh token');
+  assert.equal((await response.json()).scope, 'smart:read offline_access');
 });
 
 test('refresh rotates and replay revokes the whole token family', async t => {
