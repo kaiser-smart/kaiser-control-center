@@ -157,11 +157,16 @@ async function assertFrozen(env, now) {
   for (const flag of ['VISTOS_JOBS_RUNNER_ENABLED', 'VISTOS_PAYMENT_WRITE_ENABLED', 'VISTOS_JOB_EXECUTION_ENABLED']) {
     if (String(env[flag]) !== 'false') fail('vistos_archive_writers_not_paused');
   }
-  const rule = await getCoreDatabase(env).prepare("SELECT status FROM module_rules WHERE id='jobs-vistos-read'").first();
+  const target = targetDatabase(env);
+  const [rule, active, row] = await Promise.all([
+    getCoreDatabase(env).prepare("SELECT status FROM module_rules WHERE id='jobs-vistos-read'").first(),
+    getArchiveDatabase(env).prepare('SELECT resource FROM vistos_sync_entity_locks WHERE expires_at>? LIMIT 1').bind(now).first(),
+    controlRow(target)
+  ]);
   if (rule?.status !== 'inactive') fail('vistos_archive_jobs_rule_not_paused');
-  const active = await getArchiveDatabase(env).prepare('SELECT resource FROM vistos_sync_entity_locks WHERE expires_at>? LIMIT 1').bind(now).first();
   if (active) fail('vistos_archive_source_lease_active');
-  await assertSharedAuthoritative(env);
+  if (row?.writes_started_at) fail('vistos_archive_rollback_requires_reconciliation', 503);
+  return row;
 }
 async function schemaColumns(database, table) {
   const { results = [] } = await database.prepare(`PRAGMA table_info(${quote(table)})`).all();
@@ -195,15 +200,15 @@ export async function beginVistosArchiveMigration(env, { migrationId, now: provi
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{7,127}$/.test(migrationId || '')) fail('vistos_archive_migration_id_invalid', 400);
   const now = iso(providedNow);
   const target = targetDatabase(env);
-  await assertFrozen(env, now);
-  const source = getArchiveDatabase(env), existing = await controlRow(target);
+  const existing = await assertFrozen(env, now);
+  const source = getArchiveDatabase(env);
   if (existing) {
     if (existing.migration_id !== migrationId) fail('vistos_archive_migration_exists');
     return publicState(existing);
   }
   const tables = [];
   for (const name of VISTOS_ARCHIVE_TABLES) {
-    const sourceColumns = await schemaColumns(source, name), targetColumns = await schemaColumns(target, name);
+    const [sourceColumns, targetColumns] = await Promise.all([schemaColumns(source, name), schemaColumns(target, name)]);
     if (JSON.stringify(sourceColumns) !== JSON.stringify(targetColumns)) fail('vistos_archive_schema_mismatch');
     if (await rowCount(target, name)) fail('vistos_archive_target_not_empty');
     tables.push({ name, columns: sourceColumns.map(column => column.name), keys: KEYS[name], phase: 'pending',
@@ -275,29 +280,37 @@ const leaseGuard = `EXISTS(SELECT 1 FROM vistos_archive_migration_state WHERE id
 async function persistPage(target, row, tables, phase, owner, now, writes = []) {
   const verifiedAt = phase === 'verified' ? now : row.verified_at;
   const manifest = phase === 'verified' ? await manifestOf(tables) : row.manifest_hash;
-  writes.push(target.prepare(`UPDATE vistos_archive_migration_state SET tables_json=?,phase=?,revision=revision+1,verified_at=?,manifest_hash=?,updated_at=?
+  const nextRow = { ...row, tables_json: JSON.stringify(tables), phase, revision: row.revision + 1,
+    verified_at: verifiedAt || null, manifest_hash: manifest || null, updated_at: now,
+    lease_owner: null, lease_until: null };
+  writes.push(target.prepare(`UPDATE vistos_archive_migration_state SET tables_json=?,phase=?,revision=revision+1,verified_at=?,manifest_hash=?,updated_at=?,lease_owner=NULL,lease_until=NULL
     WHERE id='active' AND migration_id=? AND revision=? AND lease_owner=?`)
-    .bind(JSON.stringify(tables), phase, verifiedAt || null, manifest || null, now, row.migration_id, row.revision, owner));
+    .bind(nextRow.tables_json, phase, nextRow.verified_at, nextRow.manifest_hash, now, row.migration_id, row.revision, owner));
   const results = await target.batch(writes);
-  if (!results.at(-1)?.meta?.changes) fail('vistos_archive_lease_lost');
+  if (Number(results.at(-1)?.meta?.changes) !== 1) fail('vistos_archive_lease_lost');
+  // Return only our acknowledged atomic commit. An ambiguous batch still
+  // throws, so the caller must read back the durable checkpoint before retrying.
+  return nextRow;
 }
 export async function advanceVistosArchiveMigration(env, { migrationId, phase, expectedRevision, limit = MAX_PAGE_ROWS, now: providedNow } = {}) {
   if (!['copy', 'verify'].includes(phase)) fail('vistos_archive_phase_invalid', 400);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_ROWS) fail('vistos_archive_page_size_invalid', 400);
   const now = iso(providedNow);
-  await assertFrozen(env, now);
-  const source = getArchiveDatabase(env), target = targetDatabase(env), row = await controlRow(target);
+  const row = await assertFrozen(env, now);
+  const source = getArchiveDatabase(env), target = targetDatabase(env);
   validateRevision(row, migrationId, expectedRevision);
   if (Date.parse(now) - Date.parse(row.freeze_started_at) < QUIET_MS) fail('vistos_archive_source_quiescence_required');
   if (phase === 'copy' ? row.phase !== 'copying' : !['copied', 'verifying'].includes(row.phase)) fail('vistos_archive_phase_conflict');
   const owner = crypto.randomUUID();
   await claim(target, row, owner, now);
+  let committed = false;
   try {
     const tables = checkedTables(row), copying = phase === 'copy';
     const table = tables.find(item => copying ? item.phase !== 'copied' : item.phase !== 'verified');
     if (!table) fail('vistos_archive_checkpoint_invalid');
-    for (const database of [source, target]) {
-      const actual = (await schemaColumns(database, table.name)).map(column => column.name);
+    const schemas = await Promise.all([schemaColumns(source, table.name), schemaColumns(target, table.name)]);
+    for (const columns of schemas) {
+      const actual = columns.map(column => column.name);
       if (JSON.stringify(actual) !== JSON.stringify(table.columns)) fail('vistos_archive_schema_changed');
     }
     if (copying && table.expectedRows === null) table.expectedRows = await rowCount(source, table.name);
@@ -340,17 +353,18 @@ export async function advanceVistosArchiveMigration(env, { migrationId, phase, e
       }
     }
     const nextPhase = copying ? (tables.every(item => item.phase === 'copied') ? 'copied' : 'copying') : (tables.every(item => item.phase === 'verified') ? 'verified' : 'verifying');
-    await persistPage(target, row, tables, nextPhase, owner, now, writes);
-    return publicState(await controlRow(target));
+    const nextRow = await persistPage(target, row, tables, nextPhase, owner, now, writes);
+    committed = true;
+    return publicState(nextRow);
   } finally {
-    await target.prepare("UPDATE vistos_archive_migration_state SET lease_owner=NULL,lease_until=NULL WHERE id='active' AND migration_id=? AND lease_owner=?")
+    if (!committed) await target.prepare("UPDATE vistos_archive_migration_state SET lease_owner=NULL,lease_until=NULL WHERE id='active' AND migration_id=? AND lease_owner=?")
       .bind(migrationId, owner).run().catch(() => {});
   }
 }
 export async function approveVistosArchiveCutover(env, { migrationId, expectedRevision, now: providedNow } = {}) {
   const now = iso(providedNow);
-  await assertFrozen(env, now);
-  const source = getArchiveDatabase(env), target = targetDatabase(env), row = await controlRow(target);
+  const row = await assertFrozen(env, now);
+  const source = getArchiveDatabase(env), target = targetDatabase(env);
   validateRevision(row, migrationId, expectedRevision);
   if (row.phase !== 'verified' || !row.manifest_hash || !row.verified_at) fail('vistos_archive_cutover_not_verified');
   const owner = crypto.randomUUID(); await claim(target, row, owner, now);

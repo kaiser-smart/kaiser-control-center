@@ -54,7 +54,7 @@ archive, with the existing approved limits unchanged.
    schemas, empty target, and no active source entity lease. Wait until at least
    180 seconds after its server-owned `freezeStartedAt`. Client timestamps are ignored.
 5. Read GET on the same endpoint. For each page use the current `revision`:
-   `{"action":"copy-page","migrationId":"vistos-archive-20261205-v1","expectedRevision":0,"limit":1000,"maxPages":25}`.
+   `{"action":"copy-page","migrationId":"vistos-archive-20261205-v1","expectedRevision":0,"limit":1000,"maxPages":50}`.
    Replace the revision with the returned value on every new request. Keep the
    same connector `requestId` when retrying an uncertain request; read status
    before starting another operation. Continue until `phase` is `copied`.
@@ -77,10 +77,16 @@ Each page is bounded to 1,000 rows and an actual 2 MB UTF-8 JSON payload, includ
 escapes and array framing. A larger page is shortened by bytes as needed. SQLite
 integers outside the exactly representable JavaScript range are rejected before
 reading their numeric values. A single `json_each` insert preserves column values;
-the copy never parses text JSON fields into objects. At most 25 pages are accepted
+the copy never parses text JSON fields into objects. At most 50 pages are accepted
 in one request, with a 15-second loop deadline. A target transaction commits the copied rows and
-cursor together, protected by a revision and a time-limited owner lease. The
-migration has a 7 GB target ceiling with a measured reserve. It never deletes or
+cursor together and releases its owner lease atomically, protected by the same
+revision and owner comparison. The response is the acknowledged committed state;
+an uncertain commit still requires a fresh status read before retrying. Independent
+freeze reads and source/target schema reads run concurrently on every page.
+Each page executes at most 12 SQL statements, including first-page counts and
+empty-table transitions. Fifty pages plus a 200-statement reserve for authentication,
+connector bookkeeping and error cleanup stay within 800 statements per request.
+The migration has a 7 GB target ceiling with a measured reserve. It never deletes or
 updates a source row. Do not perform out-of-band source SQL writes during the
 frozen interval; such changes invalidate the verified snapshot.
 

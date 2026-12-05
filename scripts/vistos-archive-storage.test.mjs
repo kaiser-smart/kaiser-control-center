@@ -28,8 +28,10 @@ class TestD1 {
     this.sqlite = new DatabaseSync(':memory:');
     this.calls = [];
     this.readOnly = false;
+    this.failRead = null;
     this.failWrite = null;
     this.beforeBatch = null;
+    this.afterCommit = null;
     this.injectedFailures = 0;
     this.sizeBytes = 2_000_000;
   }
@@ -37,6 +39,7 @@ class TestD1 {
     this.calls.push({ sql, values, method });
     const read = /^\s*(?:SELECT|EXPLAIN|PRAGMA\s+(?:table_info|table_xinfo|index_list|index_info|page_count|page_size|freelist_count))\b/i.test(sql);
     if (this.readOnly && !read) throw new Error(`Unexpected source mutation in ${this.name}: ${sql}`);
+    if (read && this.failRead?.(sql, values, method)) throw new Error('injected_read_failure');
     if (!read && this.failWrite?.(sql, values)) { this.injectedFailures++; throw new Error('injected_target_failure'); }
   }
   prepare(sql) {
@@ -54,8 +57,11 @@ class TestD1 {
   async batch(statements) {
     await this.beforeBatch?.(statements);
     this.sqlite.exec('BEGIN');
-    try { const results = statements.map(statement => statement._run()); this.sqlite.exec('COMMIT'); return results; }
+    let results;
+    try { results = statements.map(statement => statement._run()); this.sqlite.exec('COMMIT'); }
     catch (error) { this.sqlite.exec('ROLLBACK'); throw error; }
+    await this.afterCommit?.(statements, results);
+    return results;
   }
   async exec(sql) { this.check(sql, [], 'exec'); this.sqlite.exec(sql); return { count: 1, duration: 0 }; }
 }
@@ -232,6 +238,76 @@ test('a failed target page rolls back its rows and checkpoint and can safely res
   f.target.failWrite = null;
   await copied(f, state);
   assert.deepEqual(snapshot(f.target), snapshot(f.source));
+});
+
+test('an acknowledged page clears its lease atomically and returns committed state without later database work', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const state = await begin(f);
+  f.target.calls.length = 0;
+  let callsAtCommit;
+  f.target.afterCommit = () => {
+    callsAtCommit = f.target.calls.length;
+    f.target.failRead = () => true;
+    f.target.failWrite = () => true;
+  };
+  const next = await advance(f, state, 'copy');
+  assert.equal(next.revision, state.revision + 1);
+  assert.equal(next.tables[0].copiedRows, 2);
+  assert.equal(next.leaseUntil, null);
+  assert.equal(f.target.calls.length, callsAtCommit, 'success must require no post-commit SELECT or cleanup UPDATE');
+  assert.equal(f.target.calls.filter(call => /^SELECT \* FROM vistos_archive_migration_state/.test(call.sql)).length, 1,
+    'the freeze guard control row is also the revision/phase snapshot');
+  const stored = f.target.sqlite.prepare('SELECT revision,lease_owner,lease_until FROM vistos_archive_migration_state').get();
+  assert.equal(stored.revision, next.revision);
+  assert.equal(stored.lease_owner, null);
+  assert.equal(stored.lease_until, null);
+  f.target.failRead = null; f.target.failWrite = null; f.target.afterCommit = null;
+  assert.deepEqual(await getVistosArchiveMigrationStatus(f.env), next);
+});
+
+test('a lost commit acknowledgement requires readback and cannot clear a successor lease or replay a page', async t => {
+  for (const successor of [false, true]) {
+    const f = fixture(); t.after(() => f.close());
+    const state = await begin(f), original = snapshot(f.source);
+    f.target.afterCommit = () => {
+      f.target.afterCommit = null;
+      if (successor) f.target.sqlite.exec("UPDATE vistos_archive_migration_state SET lease_owner='successor',lease_until='2999-01-01T00:00:00.000Z'");
+      throw new Error('lost_commit_ack');
+    };
+    await assert.rejects(() => advance(f, state, 'copy'), /lost_commit_ack/);
+    const confirmed = await getVistosArchiveMigrationStatus(f.env);
+    assert.equal(confirmed.revision, state.revision + 1);
+    assert.equal(confirmed.tables[0].copiedRows, 2);
+    const owner = f.target.sqlite.prepare('SELECT lease_owner FROM vistos_archive_migration_state').get().lease_owner;
+    assert.equal(owner, successor ? 'successor' : null, 'failure cleanup can only release its own lease');
+    if (!successor) assert.equal(confirmed.leaseUntil, null);
+    const beforeRetry = snapshot(f.target);
+    await assert.rejects(() => advance(f, state, 'copy'), codeMatches(/revision_conflict/));
+    assert.deepEqual(snapshot(f.target), beforeRetry);
+    assert.deepEqual(snapshot(f.source), original);
+    if (!successor) {
+      const resumed = await advance(f, confirmed, 'copy');
+      assert.equal(resumed.revision, confirmed.revision + 1);
+      assert.equal(resumed.tables[0].copiedRows, 4);
+    }
+  }
+});
+
+test('a reused freeze snapshot cannot claim a revision that changed before lease acquisition', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const state = await begin(f);
+  f.target.failRead = sql => {
+    if (/^SELECT \* FROM vistos_archive_migration_state/.test(sql)) {
+      f.target.failRead = null;
+      queueMicrotask(() => f.target.sqlite.exec('UPDATE vistos_archive_migration_state SET revision=revision+1'));
+    }
+    return false;
+  };
+  await assert.rejects(() => advance(f, state, 'copy'), codeMatches(/migration_busy|revision_conflict/));
+  assert.equal(snapshot(f.target).vistos_source_records.length, 0);
+  const current = await getVistosArchiveMigrationStatus(f.env);
+  assert.equal(current.revision, state.revision + 1);
+  assert.equal(current.tables[0].copiedRows, 0);
 });
 
 test('actual migration metadata queries walk each table primary key without sorting CASE aliases', async t => {
@@ -487,19 +563,27 @@ test('migration API bounds page count and stops multi-page work after its server
     return request;
   };
   const post = input => onRequestPost({ env: f.env, request: request({ action: 'copy-page', migrationId: MIGRATION_ID, expectedRevision: state.revision, limit: 1, ...input }) });
-  const response = await post({ maxPages: 25 });
+  for (const database of [f.core, f.source, f.target, f.audit]) database.calls.length = 0;
+  const response = await post({ maxPages: 50 });
   assert.equal(response.status, 200);
   state = await response.json();
-  assert.equal(state.revision, 25);
-  assert.equal(state.tables.find(table => table.name === 'vistos_source_records').copiedRows, 25);
-  assert.equal((await post({ maxPages: 26 })).status, 400);
+  assert.equal(state.revision, 50);
+  assert.equal(state.tables.find(table => table.name === 'vistos_source_records').copiedRows, 35);
+  assert.ok(state.tables.every(table => table.expectedRows !== null), 'the request must traverse all nine tables, including empty-table transitions');
+  const sqlCount = [f.core, f.source, f.target, f.audit].reduce((count, database) => count + database.calls.length, 0);
+  assert.ok(sqlCount <= 600, `all endpoint SQL, including authorization and guards, must fit the conservative page budget: ${sqlCount}`);
+  assert.ok(sqlCount + 200 <= 900, 'the request must also leave the full authentication/connector/error reserve');
+  assert.equal((await post({ maxPages: 51 })).status, 400);
   assert.equal((await post({ limit: 1001 })).status, 400);
   assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision, state.revision);
+  state = await advance(f, state, 'copy');
+  assert.equal(state.phase, 'copied');
   let ticks = 0;
   t.mock.method(Date, 'now', () => Date.parse('2026-12-05T20:00:00.000Z') + ticks++ * 8000);
-  const bounded = await post({ maxPages: 25 });
+  const bounded = await post({ action: 'verify-page', maxPages: 50 });
   assert.equal(bounded.status, 200);
   const next = await bounded.json();
+  assert.equal(next.phase, 'verifying', 'the phase must still have work when the time budget stops this request');
   assert.equal(next.revision, state.revision + 1, 'elapsed server time must stop the loop after its current atomic page');
 });
 
