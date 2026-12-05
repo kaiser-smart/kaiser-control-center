@@ -18,7 +18,9 @@ const EMPTY_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852
 const QUIET_MS = 180000;
 const LEASE_MS = 90000;
 const MAX_PAGE_ROWS = 1000;
-const MAX_PAGE_BYTES = 2000000;
+const MAX_PAGE_BYTES = 4000000;
+const MAX_VALUE_BYTES = 2000000;
+const MAX_PAGE_CHUNKS = 2;
 const TARGET_MAX_BYTES = 7000000000;
 const CONTROL_SCHEMA = `CREATE TABLE IF NOT EXISTS vistos_archive_migration_state (
   id TEXT PRIMARY KEY NOT NULL CHECK(id='active'), migration_id TEXT NOT NULL UNIQUE,
@@ -244,26 +246,34 @@ async function sourcePage(source, table, cursor, limit) {
   for (const row of candidates) {
     if (row._migration_unsafe_integer) fail('vistos_archive_integer_unsafe');
     const rowBytes = Number(row._migration_bytes);
-    if (!Number.isFinite(rowBytes) || rowBytes > MAX_PAGE_BYTES) fail('vistos_archive_row_too_large');
+    if (!Number.isFinite(rowBytes) || rowBytes > MAX_VALUE_BYTES) fail('vistos_archive_row_too_large');
     if (count && byteCount + rowBytes > MAX_PAGE_BYTES) break;
     byteCount += rowBytes; count++;
   }
-  if (!count) return { rows: [], serializedRows: [], payload: '[]', byteCount: 2 };
+  if (!count) return { rows: [], serializedRows: [], payloads: [], byteCount: 0 };
   const { results: rows = [] } = await source.prepare(`SELECT ${table.columns.map(quote).join(',')} FROM ${quote(table.name)} ${where.sql} ORDER BY ${order} LIMIT ?`)
     .bind(...where.values, count).all();
   if (rows.length !== count || rows.some((row, index) => table.keys.some(key => row[key] == null || row[key] !== candidates[index][key]))) fail('vistos_archive_source_changed');
-  // Bound the actual UTF-8 JSON parameter, including escapes, separators and
-  // array framing. The raw-column estimate above only bounds source fetch size.
-  const serializedRows = [], encoder = new TextEncoder();
-  byteCount = 2;
+  // Keep the ordered prefix in at most two independent D1 string parameters.
+  // Count each payload's actual UTF-8 bytes, including its own [] and commas;
+  // splitting one flat JSON array adds framing that must not be overlooked.
+  const serializedRows = [], payloads = [], encoder = new TextEncoder();
+  let chunk = [], chunkBytes = 2;
+  byteCount = 0;
   for (const record of rows) {
     const serialized = canonicalRow(record, table.columns), rowBytes = encoder.encode(serialized).byteLength;
-    if (rowBytes + 2 > MAX_PAGE_BYTES) fail('vistos_archive_row_too_large');
-    const addition = rowBytes + (serializedRows.length ? 1 : 0);
-    if (byteCount + addition > MAX_PAGE_BYTES) break;
-    serializedRows.push(serialized); byteCount += addition;
+    if (rowBytes + 2 > MAX_VALUE_BYTES) fail('vistos_archive_row_too_large');
+    if (chunkBytes + rowBytes + (chunk.length ? 1 : 0) > MAX_VALUE_BYTES) {
+      payloads.push(`[${chunk.join(',')}]`); byteCount += chunkBytes;
+      chunk = []; chunkBytes = 2;
+      if (payloads.length === MAX_PAGE_CHUNKS) break;
+    }
+    const addition = rowBytes + (chunk.length ? 1 : 0);
+    if (byteCount + chunkBytes + addition > MAX_PAGE_BYTES) break;
+    chunk.push(serialized); serializedRows.push(serialized); chunkBytes += addition;
   }
-  return { rows: rows.slice(0, serializedRows.length), serializedRows, payload: `[${serializedRows.join(',')}]`, byteCount };
+  if (chunk.length) { payloads.push(`[${chunk.join(',')}]`); byteCount += chunkBytes; }
+  return { rows: rows.slice(0, serializedRows.length), serializedRows, payloads, byteCount };
 }
 function validateRevision(row, migrationId, expectedRevision) {
   if (!row || row.migration_id !== migrationId) fail('vistos_archive_migration_not_found', 404);
@@ -319,11 +329,11 @@ export async function advanceVistosArchiveMigration(env, { migrationId, phase, e
     const rowHashes = await Promise.all(page.serializedRows.map(serialized => hash(serialized)));
     if (copying) {
       await capacityPreflight(target, page.byteCount * 3 + page.rows.length * 8192);
-      if (page.rows.length) {
+      for (const payload of page.payloads) {
         writes.push(target.prepare(`INSERT INTO ${quote(table.name)}(${table.columns.map(quote).join(',')})
           SELECT ${table.columns.map((_, index) => `json_extract(page.value,'$[${index}]')`).join(',')}
           FROM json_each(?) AS page WHERE ${leaseGuard}
-          ON CONFLICT(${table.keys.map(quote).join(',')}) DO NOTHING`).bind(page.payload, migrationId, row.revision, owner));
+          ON CONFLICT(${table.keys.map(quote).join(',')}) DO NOTHING`).bind(payload, migrationId, row.revision, owner));
       }
       for (let index = 0; index < page.rows.length; index++) {
         const record = page.rows[index];
@@ -331,14 +341,14 @@ export async function advanceVistosArchiveMigration(env, { migrationId, phase, e
         table.copyCursor = table.keys.map(key => record[key]); table.copiedRows++;
       }
     } else {
-      const where = keyWhere(table.keys, table.verifyCursor);
-      const { results: mirrors = [] } = page.rows.length ? await target.prepare(`SELECT ${table.columns.map(quote).join(',')} FROM ${quote(table.name)} ${where.sql}
-        ORDER BY ${table.keys.map(quote).join(',')} LIMIT ?`).bind(...where.values, page.rows.length).all() : { results: [] };
-      if (mirrors.length !== page.rows.length) fail('vistos_archive_content_checksum_mismatch');
+      // Bound the mirror independently too: a changed target value must not
+      // turn a small source page into an unbounded target result.
+      const mirror = page.rows.length ? await sourcePage(target, table, table.verifyCursor, page.rows.length) : { rows: [], serializedRows: [] };
+      if (mirror.rows.length !== page.rows.length) fail('vistos_archive_content_checksum_mismatch');
       for (let index = 0; index < page.rows.length; index++) {
-        const record = page.rows[index], mirror = mirrors[index];
+        const record = page.rows[index];
         const serialized = page.serializedRows[index];
-        if (!mirror || canonicalRow(mirror, table.columns) !== serialized) fail('vistos_archive_content_checksum_mismatch');
+        if (mirror.serializedRows[index] !== serialized) fail('vistos_archive_content_checksum_mismatch');
         table.verifyHash = await hash(`${table.verifyHash}\n${rowHashes[index]}`);
         table.verifyCursor = table.keys.map(key => record[key]); table.verifiedRows++;
       }

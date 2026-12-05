@@ -376,27 +376,92 @@ test('a bulk page copies 1000 rows with one data insert and preserves exact JSON
   assert.deepEqual(snapshot(f.source), original);
 });
 
-test('bulk page payloads obey a strict UTF-8 byte limit after JSON escaping', async t => {
+test('a two-parameter page rolls back both inserts on second-insert failure and resumes with the same row hashes', async t => {
   const f = fixture(); t.after(() => f.close());
   const escapedJson = JSON.stringify({ text: ('"\\\u0000\n🚛').repeat(23000) });
   f.source.sqlite.prepare('UPDATE vistos_source_records SET fields_json=?').run(escapedJson);
-  assert.ok(f.source.sqlite.prepare('SELECT SUM(LENGTH(CAST(fields_json AS BLOB))) AS bytes FROM vistos_source_records').get().bytes < 1_900_000);
-  assert.ok(new TextEncoder().encode(JSON.stringify(snapshot(f.source).vistos_source_records.map(Object.values))).byteLength > 2_000_000);
+  const original = snapshot(f.source), initial = await begin(f);
+  let inserted = 0;
+  f.target.failWrite = sql => /INSERT\s+INTO\s+"vistos_source_records"/i.test(sql) && ++inserted === 2;
+  await assert.rejects(() => advance(f, initial, 'copy', { limit: 1000 }), /injected_target_failure/);
+  assert.equal(inserted, 2, 'the injected failure must follow the first successful data INSERT in the same transaction');
+  assert.equal(snapshot(f.target).vistos_source_records.length, 0);
+  const rolledBack = await getVistosArchiveMigrationStatus(f.env);
+  assert.equal(rolledBack.revision, initial.revision);
+  assert.deepEqual(rolledBack.tables, initial.tables);
+  assert.deepEqual(snapshot(f.source), original);
+
+  f.target.failWrite = null;
+  for (const database of [f.core, f.source, f.target, f.audit]) database.calls.length = 0;
+  let state = await advance(f, rolledBack, 'copy', { limit: 1000 });
+  const inserts = f.target.calls.filter(call => /INSERT\s+INTO\s+"vistos_source_records"/i.test(call.sql));
+  assert.equal(inserts.length, 2);
+  const payloadBytes = inserts.map(call => new TextEncoder().encode(call.values[0]).byteLength);
+  assert.ok(payloadBytes.every(bytes => bytes <= 2_000_000));
+  assert.ok(payloadBytes.reduce((sum, bytes) => sum + bytes, 0) > 2_000_000);
+  assert.ok(payloadBytes.reduce((sum, bytes) => sum + bytes, 0) <= 4_000_000);
+  const sqlCount = [f.core, f.source, f.target, f.audit].reduce((count, database) => count + database.calls.length, 0);
+  assert.equal(sqlCount, 13, 'the first nonempty two-parameter page exercises the worst-case SQL count');
+  assert.ok(sqlCount * 50 + 200 <= 900);
+  assert.equal(state.tables[0].copiedRows, 5);
+  await assert.rejects(() => advance(f, initial, 'copy'), codeMatches(/revision_conflict/));
+  state = await copied(f, state);
+  // Two source rows fit into one parameter here: verify crosses different page
+  // and chunk boundaries than the original two-parameter five-row copy.
+  state = await verified(f, state);
+  assert.ok(state.tables.every(table => table.copyHash === table.verifyHash));
+  assert.deepEqual(snapshot(f.target), original);
+  assert.deepEqual(snapshot(f.source), original);
+});
+
+test('bulk page payloads obey per-parameter and combined UTF-8 byte limits after JSON escaping', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const escapedJson = JSON.stringify({ text: ('"\\\u0000\n🚛').repeat(46000) });
+  f.source.sqlite.prepare('UPDATE vistos_source_records SET fields_json=?').run(escapedJson);
+  assert.ok(f.source.sqlite.prepare('SELECT SUM(LENGTH(CAST(fields_json AS BLOB))) AS bytes FROM vistos_source_records').get().bytes < 3_900_000);
+  assert.ok(new TextEncoder().encode(JSON.stringify(snapshot(f.source).vistos_source_records.map(Object.values))).byteLength > 4_000_000);
   let state = await begin(f);
   f.target.calls.length = 0;
+  const pages = []; let batchStart;
+  f.target.beforeBatch = () => { batchStart = f.target.calls.length; };
+  f.target.afterCommit = () => {
+    const inserts = f.target.calls.slice(batchStart).filter(call => /INSERT\s+INTO\s+"?vistos_source_records\b/i.test(call.sql));
+    if (inserts.length) pages.push(inserts);
+  };
   state = await advance(f, state, 'copy', { limit: 1000 });
   const firstRows = state.tables.find(table => table.name === 'vistos_source_records').copiedRows;
   assert.ok(firstRows > 0 && firstRows < 5, 'serialization expansion must split a page whose raw database bytes fit');
   while (state.phase === 'copying') state = await advance(f, state, 'copy', { limit: 1000 });
   const inserts = f.target.calls.filter(call => /INSERT\s+INTO\s+"?vistos_source_records\b/i.test(call.sql));
   assert.ok(inserts.length > 1);
+  for (const page of pages) {
+    assert.ok(page.length <= 2, 'a page has at most two payload parameters');
+    assert.ok(page.reduce((bytes, call) => bytes + new TextEncoder().encode(call.values[0]).byteLength, 0) <= 4_000_000,
+      'combined bytes include both payload frames and all separators');
+  }
   for (const call of inserts) {
     const payload = call.values.find(value => typeof value === 'string' && value.startsWith('[['));
     assert.ok(payload, 'bulk data is bound as a JSON array, never SQL-interpolated');
     assert.ok(new TextEncoder().encode(payload).byteLength <= 2_000_000);
     assert.ok(new TextEncoder().encode(payload).byteLength > payload.length, 'the fixture must distinguish UTF-8 bytes from JS string length');
+    for (const row of JSON.parse(payload)) assert.ok(new TextEncoder().encode(JSON.stringify(row)).byteLength <= 2_000_000);
   }
   assert.deepEqual(snapshot(f.target), snapshot(f.source));
+  while (['copied', 'verifying'].includes(state.phase)) state = await advance(f, state, 'verify', { limit: 1 });
+  assert.equal(state.phase, 'verified');
+  assert.ok(state.tables.every(table => table.copyHash === table.verifyHash), 'single-row verification preserves hashes from resumed two-parameter pages');
+});
+
+test('verification bounds target mirror reads even when target values have grown after copy', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const state = await copied(f, await begin(f));
+  f.target.sqlite.prepare('UPDATE vistos_source_records SET fields_json=?').run('x'.repeat(1_500_000));
+  f.target.calls.length = 0;
+  await assert.rejects(() => advance(f, state, 'verify', { limit: 1000 }), codeMatches(/content_checksum_mismatch/));
+  const reads = f.target.calls.filter(call => /FROM "vistos_source_records"/.test(call.sql) && !call.sql.includes('AS _migration_bytes'));
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].values.at(-1), 2, 'the mirror must fetch a bounded raw prefix instead of all five enlarged rows');
+  assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision, state.revision);
 });
 
 test('an oversized serialized row and unsafe SQLite integer fail closed before copying data', async t => {
@@ -571,8 +636,8 @@ test('migration API bounds page count and stops multi-page work after its server
   assert.equal(state.tables.find(table => table.name === 'vistos_source_records').copiedRows, 35);
   assert.ok(state.tables.every(table => table.expectedRows !== null), 'the request must traverse all nine tables, including empty-table transitions');
   const sqlCount = [f.core, f.source, f.target, f.audit].reduce((count, database) => count + database.calls.length, 0);
-  assert.ok(sqlCount <= 600, `all endpoint SQL, including authorization and guards, must fit the conservative page budget: ${sqlCount}`);
-  assert.ok(sqlCount + 200 <= 900, 'the request must also leave the full authentication/connector/error reserve');
+  assert.ok(sqlCount <= 650, `all endpoint SQL, including authorization and guards, must fit the conservative page budget: ${sqlCount}`);
+  assert.ok(sqlCount + 200 <= 850, 'the request must also leave the full authentication/connector/error reserve below 900');
   assert.equal((await post({ maxPages: 51 })).status, 400);
   assert.equal((await post({ limit: 1001 })).status, 400);
   assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision, state.revision);
