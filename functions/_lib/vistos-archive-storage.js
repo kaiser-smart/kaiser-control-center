@@ -230,7 +230,10 @@ async function sourcePage(source, table, cursor, limit) {
   const unsafeInteger = column => `(TYPEOF(${quote(column)})='integer' AND (${quote(column)}>9007199254740991 OR ${quote(column)}< -9007199254740991))`;
   const keys = table.keys.map(key => `CASE WHEN ${unsafeInteger(key)} THEN NULL ELSE ${quote(key)} END AS ${quote(key)}`).join(',');
   const unsafe = table.columns.map(unsafeInteger).join(' OR ');
-  const { results: candidates = [] } = await source.prepare(`SELECT ${keys},${bytes} AS _migration_bytes,(${unsafe}) AS _migration_unsafe_integer FROM ${quote(table.name)} ${where.sql} ORDER BY ${order} LIMIT ?`)
+  // Qualify the source keys: bare names resolve to the CASE aliases above and
+  // force a full remaining-table sort before LIMIT instead of a PK index walk.
+  const sourceOrder = table.keys.map(key => `${quote(table.name)}.${quote(key)}`).join(',');
+  const { results: candidates = [] } = await source.prepare(`SELECT ${keys},${bytes} AS _migration_bytes,(${unsafe}) AS _migration_unsafe_integer FROM ${quote(table.name)} ${where.sql} ORDER BY ${sourceOrder} LIMIT ?`)
     .bind(...where.values, limit).all();
   let count = 0, byteCount = 0;
   for (const row of candidates) {
