@@ -1,0 +1,494 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { getModuleDatabase, CrossDatabaseQueryError } from '../functions/_lib/databases.js';
+import { bindSmartConnectorActor } from '../functions/_lib/smart-connector-actor.js';
+import {
+  VISTOS_ARCHIVE_TABLES, getVistosArchiveDatabase, createVistosIntegrationDatabase,
+  beginVistosArchiveMigration, advanceVistosArchiveMigration,
+  getVistosArchiveMigrationStatus, approveVistosArchiveCutover
+} from '../functions/_lib/vistos-archive-storage.js';
+import { onRequestGet, onRequestPost } from '../functions/api/integrations/vistos/archive-migration.js';
+
+const EXPECTED_TABLES = [
+  'job_execution_evidence', 'vistos_detail_refresh_queue', 'vistos_evidence_events',
+  'vistos_execution_checks', 'vistos_source_records', 'vistos_sync_checkpoints',
+  'vistos_sync_entity_locks', 'vistos_sync_seen', 'vistos_tcars_trip_days'
+].sort();
+const sourceSchema = readFileSync(new URL('../migrations/modular/archive/0003_vistos_jobs_payments.sql', import.meta.url), 'utf8');
+const targetSchema = readFileSync(new URL('../migrations/vistos-archive/0001_isolated_vistos_archive.sql', import.meta.url), 'utf8');
+const START = '2026-12-05T19:00:00.000Z';
+const QUIET = '2026-12-05T19:03:01.000Z';
+const MIGRATION_ID = 'vistos-archive-test-20261205';
+
+class TestD1 {
+  constructor(name) {
+    this.name = name;
+    this.sqlite = new DatabaseSync(':memory:');
+    this.calls = [];
+    this.readOnly = false;
+    this.failWrite = null;
+    this.beforeBatch = null;
+    this.injectedFailures = 0;
+    this.sizeBytes = 2_000_000;
+  }
+  check(sql, values, method) {
+    this.calls.push({ sql, values, method });
+    const read = /^\s*(?:SELECT|EXPLAIN|PRAGMA\s+(?:table_info|table_xinfo|index_list|index_info|page_count|page_size|freelist_count))\b/i.test(sql);
+    if (this.readOnly && !read) throw new Error(`Unexpected source mutation in ${this.name}: ${sql}`);
+    if (!read && this.failWrite?.(sql, values)) { this.injectedFailures++; throw new Error('injected_target_failure'); }
+  }
+  prepare(sql) {
+    const owner = this;
+    const statement = (values = []) => ({
+      bind(...args) { return statement(args); },
+      async first(column) { owner.check(sql, values, 'first'); const row = owner.sqlite.prepare(sql).get(...values) || null; return column === undefined ? row : row?.[column] ?? null; },
+      async all() { owner.check(sql, values, 'all'); return { success: true, results: owner.sqlite.prepare(sql).all(...values), meta: { size_after: owner.sizeBytes } }; },
+      async raw(options = {}) { owner.check(sql, values, 'raw'); const prepared = owner.sqlite.prepare(sql); prepared.setReturnArrays(true); const rows = prepared.all(...values); return options.columnNames ? [prepared.columns().map(column => column.name), ...rows] : rows; },
+      async run() { return this._run(); },
+      _run() { owner.check(sql, values, 'run'); return { success: true, results: [], meta: { ...owner.sqlite.prepare(sql).run(...values), size_after: owner.sizeBytes } }; }
+    });
+    return statement();
+  }
+  async batch(statements) {
+    await this.beforeBatch?.(statements);
+    this.sqlite.exec('BEGIN');
+    try { const results = statements.map(statement => statement._run()); this.sqlite.exec('COMMIT'); return results; }
+    catch (error) { this.sqlite.exec('ROLLBACK'); throw error; }
+  }
+  async exec(sql) { this.check(sql, [], 'exec'); this.sqlite.exec(sql); return { count: 1, duration: 0 }; }
+}
+
+function fixture() {
+  const source = new TestD1('source'), target = new TestD1('target'), core = new TestD1('core'), audit = new TestD1('audit');
+  source.sqlite.exec('CREATE TABLE vehicle_tracking_gps_points (id TEXT PRIMARY KEY, payload TEXT); CREATE TABLE ccs_observations (id TEXT PRIMARY KEY, payload TEXT);');
+  source.sqlite.exec(sourceSchema);
+  target.sqlite.exec(targetSchema);
+  for (const migration of ['0001_create_users.sql', '0002_add_user_manager.sql']) core.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
+  core.sqlite.prepare('INSERT INTO users (id,name,role,status,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
+    .run('storage-admin', 'Storage test', 'admin', 'active', 1, '2026-01-01', '2026-01-01');
+  core.sqlite.exec("CREATE TABLE module_rules (id TEXT PRIMARY KEY, status TEXT NOT NULL); INSERT INTO module_rules VALUES ('jobs-vistos-read','inactive');");
+  audit.sqlite.exec('CREATE TABLE vistos_sync_runs (id TEXT PRIMARY KEY);');
+  source.sqlite.exec("INSERT INTO vehicle_tracking_gps_points VALUES ('gps','unchanged',NULL,NULL,NULL,NULL,NULL); INSERT INTO ccs_observations VALUES ('ccs','unchanged');");
+  const insert = source.sqlite.prepare(`INSERT INTO vistos_source_records (id,installation,entity,source_id,company_id,fields_json,fingerprint,received_at,mapping_version)
+    VALUES (?,'test','ServiceList',?,'1',?,?,?,'fixture-v1')`);
+  for (let index = 1; index <= 5; index++) insert.run(`record-${index}`, String(index), JSON.stringify({ label: `Žluťoučký ${index}`, amount: '123456789012345.678901', nullable: null }), `fingerprint-${index}`, `2026-12-01T00:00:0${index}Z`);
+  source.sqlite.exec(`
+    INSERT INTO vistos_sync_checkpoints (id,installation,entity,mode,generation,offset,status,comparison_json,updated_at)
+      VALUES ('checkpoint','test','ServiceList','initial_backfill',2,5,'partial','{"observed":5}','2026-12-01T00:00:00Z');
+    INSERT INTO vistos_sync_seen VALUES ('checkpoint',2,'1','fingerprint-1');
+    INSERT INTO vistos_evidence_events (id,record_id,company_id,kind,actor,created_at) VALUES ('event','record-1','1','fixture','test','2026-12-01T00:00:00Z');
+    INSERT INTO job_execution_evidence VALUES ('execution','record-1','1',1,'execution-fingerprint','{"exact":"001.00"}','unavailable','unavailable','2026-12-01T00:00:00Z',0);
+    INSERT INTO vistos_tcars_trip_days VALUES ('test','vehicle-1','2026-12-01','read','[{"id":"trip-1"}]','2026-12-01T00:00:00Z',NULL);
+    INSERT INTO vistos_execution_checks VALUES ('record-1','2026-12-01T00:00:00Z',NULL);
+    INSERT INTO vistos_detail_refresh_queue VALUES ('test','ServiceList','1','2026-12-01T00:00:00Z');
+  `);
+  source.readOnly = true;
+  return {
+    source, target, core, audit,
+    env: { APP_ENV: 'production', DB_CORE: core, DB_ARCHIVE: source, DB_AUDIT: audit, DB_VISTOS_ARCHIVE: target,
+      VISTOS_STORAGE_MODE: 'copying', VISTOS_JOBS_RUNNER_ENABLED: 'false', VISTOS_PAYMENT_WRITE_ENABLED: 'false', VISTOS_JOB_EXECUTION_ENABLED: 'false' },
+    close() { for (const db of [source, target, core, audit]) db.sqlite.close(); }
+  };
+}
+
+function snapshot(database, tables = EXPECTED_TABLES) {
+  return Object.fromEntries(tables.map(table => [table, database.sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row }))]));
+}
+
+const advance = (f, state, phase, extra = {}) => advanceVistosArchiveMigration(f.env, {
+  migrationId: state.migrationId, expectedRevision: state.revision, phase, limit: 2, now: QUIET, ...extra
+});
+const begin = f => beginVistosArchiveMigration(f.env, { migrationId: MIGRATION_ID, now: START });
+async function copied(f, state) {
+  for (let pages = 0; state.phase === 'copying'; pages++) {
+    assert.ok(pages < 100, 'bounded fixture copy must finish');
+    state = await advance(f, state, 'copy');
+  }
+  assert.equal(state.phase, 'copied');
+  return state;
+}
+async function verified(f, state) {
+  state = state.phase === 'copying' ? await copied(f, state) : state;
+  for (let pages = 0; ['copied', 'verifying'].includes(state.phase); pages++) {
+    assert.ok(pages < 100, 'bounded fixture verification must finish');
+    state = await advance(f, state, 'verify');
+  }
+  assert.equal(state.phase, 'verified');
+  return state;
+}
+const codeMatches = expression => error => expression.test(String(error.code || error.message));
+
+test('isolated storage has the exact nine-table scope and never falls back to the source', async t => {
+  const f = fixture(); t.after(() => f.close());
+  assert.deepEqual([...VISTOS_ARCHIVE_TABLES].sort(), EXPECTED_TABLES);
+  assert.equal(getVistosArchiveDatabase({ ...f.env, VISTOS_STORAGE_MODE: undefined }), f.source);
+  assert.equal(getVistosArchiveDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'shared' }), f.source);
+  assert.equal(getVistosArchiveDatabase(f.env), f.source);
+  assert.throws(() => getVistosArchiveDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'isolated', DB_VISTOS_ARCHIVE: undefined }));
+  assert.throws(() => getVistosArchiveDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'not-a-mode' }));
+  const isolated = createVistosIntegrationDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'isolated', VISTOS_ARCHIVE_MIGRATION_ID: MIGRATION_ID });
+  await assert.rejects(() => isolated.prepare('SELECT * FROM vistos_source_records').all());
+  assert.equal(f.source.calls.length, 0, 'unverified target must never query the old archive as fallback');
+});
+
+test('copying retains source reads, blocks Vistos writes and keeps ordinary archive/core/audit routing intact', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const integration = createVistosIntegrationDatabase(f.env);
+  assert.equal((await integration.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').first()).n, 5);
+  const before = f.source.calls.length;
+  await assert.rejects(() => integration.prepare("UPDATE vistos_source_records SET fingerprint='changed'").run(), codeMatches(/frozen|copy|migration|pause/));
+  assert.equal(f.source.calls.length, before, 'freeze rejects a mutation before it reaches source SQL');
+  assert.equal((await integration.prepare('SELECT id FROM users').first()).id, 'storage-admin');
+  assert.equal((await integration.prepare('SELECT COUNT(*) AS n FROM vistos_sync_runs').first()).n, 0);
+  const ordinary = getModuleDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'isolated', DB_VISTOS_ARCHIVE: undefined }, { moduleName: 'unrelated-archive', allowedDomains: ['archive'] });
+  assert.equal((await ordinary.prepare('SELECT payload FROM ccs_observations').first()).payload, 'unchanged');
+  assert.equal((await ordinary.prepare('SELECT payload FROM vehicle_tracking_gps_points').first()).payload, 'unchanged');
+});
+
+test('migration requires a paused system, an inactive jobs rule and no live source lease', async t => {
+  for (const flag of ['VISTOS_JOBS_RUNNER_ENABLED', 'VISTOS_PAYMENT_WRITE_ENABLED', 'VISTOS_JOB_EXECUTION_ENABLED']) {
+    const f = fixture(); t.after(() => f.close());
+    f.env[flag] = 'true';
+    await assert.rejects(() => begin(f));
+    assert.equal(f.target.calls.filter(call => !/^\s*(?:SELECT|PRAGMA)/i.test(call.sql)).length, 0, flag);
+  }
+  const running = fixture(); t.after(() => running.close());
+  running.core.sqlite.exec("UPDATE module_rules SET status='active'");
+  await assert.rejects(() => begin(running));
+  const leased = fixture(); t.after(() => leased.close());
+  leased.source.sqlite.prepare('INSERT INTO vistos_sync_entity_locks VALUES (?,?,?)').run('test:ServiceList', 'old-writer', '2026-12-05T20:00:00Z');
+  await assert.rejects(() => begin(leased));
+  const quiet = fixture(); t.after(() => quiet.close());
+  const state = await begin(quiet);
+  await assert.rejects(() => advance(quiet, state, 'copy', { now: START }));
+  assert.equal(snapshot(quiet.target).vistos_source_records.length, 0);
+  quiet.source.sqlite.prepare('INSERT INTO vistos_sync_entity_locks VALUES (?,?,?)').run('test:ServiceList', 'late-old-writer', '2026-12-05T20:00:00Z');
+  await assert.rejects(() => advance(quiet, state, 'copy'));
+  assert.equal(snapshot(quiet.target).vistos_source_records.length, 0, 'a lease appearing after begin must stop copy too');
+});
+
+test('migration rejects a missing or aliased target and an incompatible or nonempty target schema', async t => {
+  const missing = fixture(); t.after(() => missing.close());
+  delete missing.env.DB_VISTOS_ARCHIVE;
+  await assert.rejects(() => begin(missing));
+  assert.equal(missing.source.calls.filter(call => !/^\s*(?:SELECT|PRAGMA)/i.test(call.sql)).length, 0);
+  const aliased = fixture(); t.after(() => aliased.close());
+  aliased.env.DB_VISTOS_ARCHIVE = aliased.source;
+  await assert.rejects(() => begin(aliased));
+  assert.equal(aliased.source.calls.length, 0, 'same binding must be rejected before attempting to initialize it');
+  const incomplete = fixture(); t.after(() => incomplete.close());
+  incomplete.target.sqlite.exec('DROP TABLE vistos_sync_seen');
+  await assert.rejects(() => begin(incomplete));
+  const drift = fixture(); t.after(() => drift.close());
+  drift.source.sqlite.exec('ALTER TABLE vistos_source_records ADD COLUMN unreviewed_column TEXT');
+  await assert.rejects(() => begin(drift), codeMatches(/schema|column|contract/));
+  const occupied = fixture(); t.after(() => occupied.close());
+  occupied.target.sqlite.exec("INSERT INTO vistos_execution_checks VALUES ('existing','2026-01-01',NULL)");
+  await assert.rejects(() => begin(occupied));
+  assert.equal(occupied.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_execution_checks').get().n, 1);
+});
+
+test('resumable copy is idempotent and preserves every source byte without touching unrelated data', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const original = snapshot(f.source), state = await begin(f);
+  const resumed = await begin(f);
+  assert.equal(resumed.migrationId, state.migrationId);
+  assert.equal(resumed.revision, state.revision);
+  let current = await advance(f, state, 'copy');
+  const firstPage = snapshot(f.target);
+  await assert.rejects(() => advance(f, state, 'copy'), codeMatches(/revision|conflict|stale/));
+  assert.deepEqual(snapshot(f.target), firstPage, 'stale retries must not copy a second page');
+  current = await copied(f, await getVistosArchiveMigrationStatus(f.env));
+  assert.deepEqual(snapshot(f.target), original);
+  assert.deepEqual(snapshot(f.source), original);
+  const tables = f.target.sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name).sort();
+  assert.deepEqual(tables, [...EXPECTED_TABLES, 'vistos_archive_migration_state'].sort());
+  assert.equal(f.source.sqlite.prepare('SELECT payload FROM ccs_observations').get().payload, 'unchanged');
+  assert.equal(f.source.sqlite.prepare('SELECT payload FROM vehicle_tracking_gps_points').get().payload, 'unchanged');
+  assert.equal(current.tables.reduce((sum, table) => sum + table.copiedRows, 0), Object.values(original).reduce((sum, rows) => sum + rows.length, 0));
+});
+
+test('a failed target page rolls back its rows and checkpoint and can safely resume', async t => {
+  const f = fixture(); t.after(() => f.close());
+  let state = await begin(f), failed = false;
+  f.target.failWrite = sql => /UPDATE\s+vistos_archive_migration_state\s+SET\s+tables_json/i.test(sql);
+  for (let pages = 0; !failed && state.phase === 'copying'; pages++) {
+    assert.ok(pages < 100);
+    const before = snapshot(f.target);
+    const checkpoints = state.tables.map(({ name, copiedRows, copyCursor }) => ({ name, copiedRows, copyCursor }));
+    try { state = await advance(f, state, 'copy'); }
+    catch (error) {
+      assert.equal(f.target.injectedFailures, 1, 'this rejection must originate from the injected target failure');
+      assert.ok(f.target.calls.some(call => /INSERT\s+INTO\s+"?vistos_source_records\b/i.test(call.sql)), 'the failure must occur after the page insert reaches the transaction');
+      failed = true;
+      assert.deepEqual(snapshot(f.target), before);
+      state = await getVistosArchiveMigrationStatus(f.env);
+      assert.deepEqual(state.tables.map(({ name, copiedRows, copyCursor }) => ({ name, copiedRows, copyCursor })), checkpoints);
+    }
+  }
+  assert.equal(failed, true, 'failure injection must actually run');
+  f.target.failWrite = null;
+  await copied(f, state);
+  assert.deepEqual(snapshot(f.target), snapshot(f.source));
+});
+
+test('a bulk page copies 1000 rows with one data insert and preserves exact JSON text and SQL types', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const exactJson = '{ "integer":9007199254740993123456789, "decimal":1.2300000000000000000000001, "negative":-0, "escaped":"\\\\u0041", "null":null }';
+  f.source.sqlite.exec('DELETE FROM vistos_source_records');
+  const insert = f.source.sqlite.prepare(`INSERT INTO vistos_source_records
+    (id,installation,entity,source_id,company_id,fields_json,fingerprint,received_at,mapping_version,customer,place,unassigned,needs_review)
+    VALUES (?,'test','ServiceList',?,'1',?,?,?,'fixture-v1',?,?,?,?)`);
+  for (let index = 0; index < 1000; index++) {
+    const id = `bulk-${String(index).padStart(4, '0')}`;
+    insert.run(id, String(index), exactJson, `fingerprint-${index}`, '2026-12-01T00:00:00Z', index % 2 ? null : '', 'Žluťoučký 🚛 \\ " \n\t\u0000', index % 2, 1 - index % 2);
+  }
+  f.source.sqlite.exec('UPDATE vistos_sync_checkpoints SET expected_count=9007199254740991');
+  const original = snapshot(f.source), state = await begin(f);
+  f.source.calls.length = 0; f.target.calls.length = 0;
+  const page = await advance(f, state, 'copy', { limit: 1000 });
+  assert.equal(page.tables.find(table => table.name === 'vistos_source_records').copiedRows, 1000);
+  const dataInserts = f.target.calls.filter(call => /INSERT\s+INTO\s+"?vistos_source_records\b/i.test(call.sql));
+  assert.equal(dataInserts.length, 1, 'a page must use one bulk data insert, independent of row count');
+  assert.match(dataInserts[0].sql, /json_each\s*\(/i);
+  assert.ok(f.source.calls.length + f.target.calls.length <= 20, 'a 1000-row copy page must stay within a fixed SQL query budget');
+  assert.deepEqual(snapshot(f.target).vistos_source_records, original.vistos_source_records);
+  const types = f.target.sqlite.prepare('SELECT typeof(fields_json) AS json, typeof(customer) AS customer, typeof(unassigned) AS flag FROM vistos_source_records ORDER BY id LIMIT 2').all();
+  assert.deepEqual(types.map(row => ({ ...row })), [{ json: 'text', customer: 'text', flag: 'integer' }, { json: 'text', customer: 'null', flag: 'integer' }]);
+  let copiedState = page;
+  while (copiedState.phase === 'copying') copiedState = await advance(f, copiedState, 'copy', { limit: 1000 });
+  let verifiedState = copiedState;
+  while (['copied', 'verifying'].includes(verifiedState.phase)) verifiedState = await advance(f, verifiedState, 'verify', { limit: 317 });
+  assert.equal(verifiedState.phase, 'verified', 'rolling hashes must be independent of copy/verify page boundaries');
+  assert.deepEqual(snapshot(f.target), original);
+  assert.deepEqual(snapshot(f.source), original);
+});
+
+test('bulk page payloads obey a strict UTF-8 byte limit after JSON escaping', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const escapedJson = JSON.stringify({ text: ('"\\\u0000\n🚛').repeat(23000) });
+  f.source.sqlite.prepare('UPDATE vistos_source_records SET fields_json=?').run(escapedJson);
+  assert.ok(f.source.sqlite.prepare('SELECT SUM(LENGTH(CAST(fields_json AS BLOB))) AS bytes FROM vistos_source_records').get().bytes < 1_900_000);
+  assert.ok(new TextEncoder().encode(JSON.stringify(snapshot(f.source).vistos_source_records.map(Object.values))).byteLength > 2_000_000);
+  let state = await begin(f);
+  f.target.calls.length = 0;
+  state = await advance(f, state, 'copy', { limit: 1000 });
+  const firstRows = state.tables.find(table => table.name === 'vistos_source_records').copiedRows;
+  assert.ok(firstRows > 0 && firstRows < 5, 'serialization expansion must split a page whose raw database bytes fit');
+  while (state.phase === 'copying') state = await advance(f, state, 'copy', { limit: 1000 });
+  const inserts = f.target.calls.filter(call => /INSERT\s+INTO\s+"?vistos_source_records\b/i.test(call.sql));
+  assert.ok(inserts.length > 1);
+  for (const call of inserts) {
+    const payload = call.values.find(value => typeof value === 'string' && value.startsWith('[['));
+    assert.ok(payload, 'bulk data is bound as a JSON array, never SQL-interpolated');
+    assert.ok(new TextEncoder().encode(payload).byteLength <= 2_000_000);
+    assert.ok(new TextEncoder().encode(payload).byteLength > payload.length, 'the fixture must distinguish UTF-8 bytes from JS string length');
+  }
+  assert.deepEqual(snapshot(f.target), snapshot(f.source));
+});
+
+test('an oversized serialized row and unsafe SQLite integer fail closed before copying data', async t => {
+  const oversized = fixture(); t.after(() => oversized.close());
+  oversized.source.sqlite.prepare("UPDATE vistos_source_records SET fields_json=? WHERE id='record-1'")
+    .run(JSON.stringify({ text: ('"\\\u0000\n🚛').repeat(110000) }));
+  const before = await begin(oversized);
+  await assert.rejects(() => advance(oversized, before, 'copy', { limit: 1000 }), codeMatches(/large|size|byte/));
+  assert.equal(snapshot(oversized.target).vistos_source_records.length, 0);
+  assert.equal((await getVistosArchiveMigrationStatus(oversized.env)).revision, before.revision);
+
+  const unsafe = fixture(); t.after(() => unsafe.close());
+  unsafe.source.sqlite.exec('UPDATE vistos_sync_checkpoints SET expected_count=9007199254740993');
+  let state = await begin(unsafe);
+  while (state.tables.find(table => table.name === 'vistos_source_records').phase !== 'copied') state = await advance(unsafe, state, 'copy', { limit: 1000 });
+  await assert.rejects(() => advance(unsafe, state, 'copy', { limit: 1000 }), codeMatches(/unsafe|integer|precision|number/));
+  assert.equal(snapshot(unsafe.target).vistos_sync_checkpoints.length, 0);
+  assert.equal(unsafe.source.sqlite.prepare('SELECT CAST(expected_count AS TEXT) AS exact FROM vistos_sync_checkpoints').get().exact, '9007199254740993');
+  assert.equal((await getVistosArchiveMigrationStatus(unsafe.env)).revision, state.revision);
+
+  const unsafeKey = fixture(); t.after(() => unsafeKey.close());
+  unsafeKey.source.sqlite.exec('UPDATE vistos_sync_seen SET generation=-9007199254740993');
+  let keyState = await begin(unsafeKey);
+  while (keyState.tables.find(table => table.name === 'vistos_sync_checkpoints').phase !== 'copied') keyState = await advance(unsafeKey, keyState, 'copy', { limit: 1000 });
+  await assert.rejects(() => advance(unsafeKey, keyState, 'copy', { limit: 1000 }), codeMatches(/unsafe|integer|precision|number/));
+  assert.equal(snapshot(unsafeKey.target).vistos_sync_seen.length, 0);
+  assert.equal(unsafeKey.source.sqlite.prepare('SELECT CAST(generation AS TEXT) AS exact FROM vistos_sync_seen').get().exact, '-9007199254740993');
+  assert.equal((await getVistosArchiveMigrationStatus(unsafeKey.env)).revision, keyState.revision);
+});
+
+test('a lost migration lease cannot insert a bulk page or advance its checkpoint', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const state = await begin(f);
+  f.target.beforeBatch = () => {
+    f.target.sqlite.prepare("UPDATE vistos_archive_migration_state SET lease_owner='new-owner',lease_until='2999-01-01T00:00:00.000Z'").run();
+  };
+  await assert.rejects(() => advance(f, state, 'copy', { limit: 1000 }), codeMatches(/lease|busy|conflict/));
+  assert.equal(snapshot(f.target).vistos_source_records.length, 0);
+  const checkpoint = f.target.sqlite.prepare('SELECT revision,tables_json,lease_owner FROM vistos_archive_migration_state').get();
+  assert.equal(checkpoint.revision, state.revision);
+  assert.deepEqual(JSON.parse(checkpoint.tables_json), state.tables);
+  assert.equal(checkpoint.lease_owner, 'new-owner', 'a stale request must not release the new owner lease');
+  f.target.beforeBatch = null;
+  f.target.sqlite.exec('UPDATE vistos_archive_migration_state SET lease_owner=NULL,lease_until=NULL');
+  await copied(f, await getVistosArchiveMigrationStatus(f.env));
+  assert.deepEqual(snapshot(f.target), snapshot(f.source));
+});
+
+test('verification rejects lost rows, extra rows and content edits even when fingerprints are unchanged', async t => {
+  for (const mutation of [
+    database => database.exec("DELETE FROM vistos_source_records WHERE id='record-2'"),
+    database => database.exec("UPDATE vistos_source_records SET fields_json='{\"tampered\":true}' WHERE id='record-2'"),
+    database => database.exec("INSERT INTO vistos_sync_seen VALUES ('checkpoint',2,'unexpected','same-fingerprint')")
+  ]) {
+    const f = fixture(); t.after(() => f.close());
+    const state = await copied(f, await begin(f));
+    mutation(f.target.sqlite);
+    await assert.rejects(() => verified(f, state), codeMatches(/hash|integrity|mismatch|verification|count|changed/));
+    const rejected = await getVistosArchiveMigrationStatus(f.env);
+    assert.notEqual(rejected.phase, 'ready');
+  }
+});
+
+test('source changes after copy invalidate verification and approval requires a verified current checkpoint', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const started = await begin(f);
+  await assert.rejects(() => approveVistosArchiveCutover(f.env, { migrationId: MIGRATION_ID, expectedRevision: started.revision, now: QUIET }));
+  const state = await copied(f, started);
+  f.source.sqlite.exec("UPDATE vistos_source_records SET fields_json='{\"lateWrite\":true}' WHERE id='record-3'");
+  await assert.rejects(() => verified(f, state), codeMatches(/hash|integrity|mismatch|verification|changed/));
+  const clean = fixture(); t.after(() => clean.close());
+  const checked = await verified(clean, await begin(clean));
+  await assert.rejects(() => approveVistosArchiveCutover(clean.env, { migrationId: MIGRATION_ID, expectedRevision: checked.revision - 1, now: QUIET }));
+  clean.env.VISTOS_PAYMENT_WRITE_ENABLED = 'true';
+  await assert.rejects(() => approveVistosArchiveCutover(clean.env, { migrationId: MIGRATION_ID, expectedRevision: checked.revision, now: QUIET }));
+  clean.env.VISTOS_PAYMENT_WRITE_ENABLED = 'false';
+  const ready = await approveVistosArchiveCutover(clean.env, { migrationId: MIGRATION_ID, expectedRevision: checked.revision, now: QUIET });
+  assert.equal(ready.phase, 'ready');
+});
+
+test('isolated reads require the exact ready marker and mixed archive batches cannot cross bindings', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const checked = await verified(f, await begin(f));
+  await approveVistosArchiveCutover(f.env, { migrationId: MIGRATION_ID, expectedRevision: checked.revision, now: QUIET });
+  const env = { ...f.env, VISTOS_STORAGE_MODE: 'isolated', VISTOS_ARCHIVE_MIGRATION_ID: MIGRATION_ID };
+  const integration = createVistosIntegrationDatabase(env);
+  f.source.calls.length = 0;
+  assert.equal((await integration.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').first()).n, 5);
+  assert.equal(f.source.calls.length, 0);
+  const wrong = createVistosIntegrationDatabase({ ...env, VISTOS_ARCHIVE_MIGRATION_ID: 'wrong-migration-id' });
+  await assert.rejects(() => wrong.prepare('SELECT * FROM vistos_source_records').all());
+  await assert.rejects(() => integration.batch([
+    integration.prepare('SELECT * FROM vistos_source_records'),
+    integration.prepare('SELECT * FROM vehicle_tracking_gps_points')
+  ]), error => error instanceof CrossDatabaseQueryError || /cross|database|domain|binding/.test(error.code || ''));
+  assert.equal(f.source.calls.length, 0, 'mixed batch must be rejected before either database executes it');
+});
+
+test('corrupt migration checkpoints cannot widen table scope or authorize an incomplete manifest', async t => {
+  const outside = fixture(); t.after(() => outside.close());
+  const started = await begin(outside);
+  const corruptTables = structuredClone(started.tables);
+  corruptTables[0] = { ...corruptTables[0], name: 'ccs_observations', columns: ['id', 'payload'], keys: ['id'] };
+  outside.target.sqlite.prepare('UPDATE vistos_archive_migration_state SET tables_json=?').run(JSON.stringify(corruptTables));
+  outside.source.calls.length = 0;
+  await assert.rejects(() => advance(outside, started, 'copy'), codeMatches(/checkpoint|manifest|scope|schema/));
+  assert.ok(outside.source.calls.every(call => !/ccs_observations/i.test(call.sql)), 'unexpected checkpoint table must never be read');
+
+  const incomplete = fixture(); t.after(() => incomplete.close());
+  const checked = await verified(incomplete, await begin(incomplete));
+  incomplete.target.sqlite.prepare('UPDATE vistos_archive_migration_state SET tables_json=?').run(JSON.stringify(checked.tables.slice(1)));
+  await assert.rejects(() => approveVistosArchiveCutover(incomplete.env, { migrationId: MIGRATION_ID, expectedRevision: checked.revision, now: QUIET }));
+  assert.notEqual(incomplete.target.sqlite.prepare('SELECT phase FROM vistos_archive_migration_state').get().phase, 'ready');
+  await assert.rejects(() => getVistosArchiveMigrationStatus(incomplete.env), codeMatches(/checkpoint|manifest/));
+
+  const forged = fixture(); t.after(() => forged.close());
+  const verifiedState = await verified(forged, await begin(forged));
+  await approveVistosArchiveCutover(forged.env, { migrationId: MIGRATION_ID, expectedRevision: verifiedState.revision, now: QUIET });
+  forged.target.sqlite.prepare('UPDATE vistos_archive_migration_state SET manifest_hash=?').run('0'.repeat(64));
+  const isolated = createVistosIntegrationDatabase({ ...forged.env, VISTOS_STORAGE_MODE: 'isolated', VISTOS_ARCHIVE_MIGRATION_ID: MIGRATION_ID });
+  await assert.rejects(() => isolated.prepare('SELECT * FROM vistos_source_records').all());
+});
+
+test('first isolated write marks the new archive authoritative and blocks a stale-source rollback', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const original = snapshot(f.source), checked = await verified(f, await begin(f));
+  await approveVistosArchiveCutover(f.env, { migrationId: MIGRATION_ID, expectedRevision: checked.revision, now: QUIET });
+  const isolatedEnv = { ...f.env, VISTOS_STORAGE_MODE: 'isolated', VISTOS_ARCHIVE_MIGRATION_ID: MIGRATION_ID };
+  const integration = createVistosIntegrationDatabase(isolatedEnv);
+  await integration.prepare("UPDATE vistos_source_records SET fingerprint='isolated-update' WHERE id='record-1'").run();
+  assert.equal(f.target.sqlite.prepare("SELECT fingerprint FROM vistos_source_records WHERE id='record-1'").get().fingerprint, 'isolated-update');
+  assert.deepEqual(snapshot(f.source), original);
+  assert.ok((await getVistosArchiveMigrationStatus(f.env)).writesStartedAt);
+  const old = createVistosIntegrationDatabase({ ...isolatedEnv, VISTOS_STORAGE_MODE: 'shared' });
+  await assert.rejects(() => old.prepare('SELECT * FROM vistos_source_records').all(), codeMatches(/rollback|reconciliation|authoritative/));
+});
+
+test('a 100-statement isolated write batch validates its marker only once', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const state = await verified(f, await begin(f));
+  await approveVistosArchiveCutover(f.env, { migrationId: MIGRATION_ID, expectedRevision: state.revision, now: QUIET });
+  const db = createVistosIntegrationDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'isolated', VISTOS_ARCHIVE_MIGRATION_ID: MIGRATION_ID });
+  f.target.calls.length = 0; f.source.calls.length = 0;
+  await db.batch(Array.from({ length: 100 }, (_, index) => db.prepare('UPDATE vistos_source_records SET fingerprint=? WHERE id=?').bind(`batch-${index}`, 'record-1')));
+  const markerReads = f.target.calls.filter(call => /^SELECT\b.*\bFROM\s+vistos_archive_migration_state\b/is.test(call.sql));
+  assert.equal(markerReads.length, 1, 'readiness validation must not add one D1 query per business statement');
+  assert.equal(f.target.calls.filter(call => /UPDATE\s+vistos_archive_migration_state\s+SET\s+writes_started_at/i.test(call.sql)).length, 1);
+  assert.equal(f.target.sqlite.prepare("SELECT fingerprint FROM vistos_source_records WHERE id='record-1'").get().fingerprint, 'batch-99');
+  assert.equal(f.source.calls.length, 0);
+});
+
+test('migration API bounds page count and stops multi-page work after its server time budget', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const insert = f.source.sqlite.prepare(`INSERT INTO vistos_source_records
+    (id,installation,entity,source_id,fields_json,fingerprint,received_at,mapping_version)
+    VALUES (?,'test','ServiceList',?,'{}','small','2026-01-01','fixture-v1')`);
+  for (let index = 0; index < 30; index++) insert.run(`api-${String(index).padStart(3, '0')}`, `api-${index}`);
+  let state = await beginVistosArchiveMigration(f.env, { migrationId: MIGRATION_ID, now: '2000-01-01T00:00:00.000Z' });
+  const request = body => {
+    const request = new Request('https://smart-odpady.ai/api/integrations/vistos/archive-migration', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://smart-odpady.ai' }, body: JSON.stringify(body)
+    });
+    bindSmartConnectorActor(request, { userId: 'storage-admin', scopes: ['smart:read', 'smart:write'] });
+    return request;
+  };
+  const post = input => onRequestPost({ env: f.env, request: request({ action: 'copy-page', migrationId: MIGRATION_ID, expectedRevision: state.revision, limit: 1, ...input }) });
+  const response = await post({ maxPages: 25 });
+  assert.equal(response.status, 200);
+  state = await response.json();
+  assert.equal(state.revision, 25);
+  assert.equal(state.tables.find(table => table.name === 'vistos_source_records').copiedRows, 25);
+  assert.equal((await post({ maxPages: 26 })).status, 400);
+  assert.equal((await post({ limit: 1001 })).status, 400);
+  assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision, state.revision);
+  let ticks = 0;
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-05T20:00:00.000Z') + ticks++ * 8000);
+  const bounded = await post({ maxPages: 25 });
+  assert.equal(bounded.status, 200);
+  const next = await bounded.json();
+  assert.equal(next.revision, state.revision + 1, 'elapsed server time must stop the loop after its current atomic page');
+});
+
+test('migration API authorizes before database work and cannot bypass quiescence through client-supplied time', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const request = (method, body, authenticated = true) => {
+    const request = new Request('https://smart-odpady.ai/api/integrations/vistos/archive-migration', {
+      method, headers: { 'Content-Type': 'application/json', Origin: 'https://smart-odpady.ai' },
+      ...(method === 'POST' ? { body: JSON.stringify(body) } : {})
+    });
+    if (authenticated) bindSmartConnectorActor(request, { userId: 'storage-admin', scopes: ['smart:read', 'smart:write'] });
+    return request;
+  };
+  assert.equal((await onRequestGet({ env: f.env, request: request('GET', null, false) })).status, 401);
+  f.core.sqlite.exec("UPDATE users SET role='readonly'");
+  assert.equal((await onRequestPost({ env: f.env, request: request('POST', { action: 'start', migrationId: MIGRATION_ID }) })).status, 403);
+  assert.equal(f.target.calls.length, 0);
+  assert.equal(f.source.calls.length, 0);
+  f.core.sqlite.exec("UPDATE users SET role='admin'");
+  const startedResponse = await onRequestPost({ env: f.env, request: request('POST', { action: 'start', migrationId: MIGRATION_ID }) });
+  assert.equal(startedResponse.ok, true);
+  const state = await getVistosArchiveMigrationStatus(f.env);
+  const tooEarly = await onRequestPost({ env: f.env, request: request('POST', { action: 'copy-page', migrationId: MIGRATION_ID, expectedRevision: state.revision, limit: 2, now: '2999-01-01T00:00:00Z' }) });
+  assert.equal(tooEarly.ok, false);
+  assert.equal(snapshot(f.target).vistos_source_records.length, 0);
+});

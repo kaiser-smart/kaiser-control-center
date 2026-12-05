@@ -13,7 +13,9 @@ VISTOS_INSTALLATION_ID = "kaiserservis.myvistos.com"
 VISTOS_SHARED_REQUESTS_PER_MINUTE = "60"
 VISTOS_READ_SYNC_ENABLED = "true"
 VISTOS_JOBS_BULK_IMPORT_APPROVED = "true"
-VISTOS_JOBS_RUNNER_ENABLED = "true"
+VISTOS_JOBS_RUNNER_ENABLED = "false"
+VISTOS_STORAGE_MODE = "copying"
+VISTOS_ARCHIVE_MIGRATION_ID = "vistos-archive-20261205-v1"
 VISTOS_PAYMENT_WRITE_ENABLED = "false"
 VISTOS_JOB_EXECUTION_ENABLED = "false"
 D1_CAPACITY_BLOCK_BULK_WRITES = "true"
@@ -50,6 +52,11 @@ database_name = "SMART_ODPADY_AUDIT"
 database_id = "b10566be-ebb1-414c-beab-eac03f1a909b"
 binding = "DB_ARCHIVE"
 database_name = "SMART_ODPADY_ARCHIVE"
+
+[[env.production.d1_databases]]
+database_id = "756d7ab4-515a-48ce-a9d7-e77614be4b04"
+binding = "DB_VISTOS_ARCHIVE"
+database_name = "smart-odpady-vistos-archive"
 
 [[env.production.d1_databases]]
 database_id = "66abaa86-4d34-4f04-9d12-515c365d43fb"

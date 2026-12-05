@@ -1,6 +1,7 @@
 import {json,requireAdmin} from '../../../_lib/auth.js';
 import {integrationDb,loadIntegrationContract} from '../../../_lib/vistos-integration-store.js';
-import {getCoreDatabase,getArchiveDatabase,getAuditDatabase} from '../../../_lib/databases.js';
+import {getCoreDatabase,getAuditDatabase} from '../../../_lib/databases.js';
+import {getVistosArchiveDatabase} from '../../../_lib/vistos-archive-storage.js';
 import {jobsCapacityAllowance} from '../../../_lib/vistos-import-capacity.js';
 
 // Reuse the import's allowance calculation, but report every domain so a full
@@ -31,11 +32,11 @@ export async function onRequestGet({request,env}) {
   const auth=await requireAdmin(env,request);if(auth.response)return auth.response;
   try {
     const db=integrationDb(env),capacity={};
-    for(const [domain,get] of [['core',getCoreDatabase],['archive',getArchiveDatabase],['audit',getAuditDatabase]]) {
+    for(const [domain,get] of [['core',getCoreDatabase],['archive',getVistosArchiveDatabase],['audit',getAuditDatabase]]) {
       const r=await get(env).prepare('SELECT 1 AS capacity_probe').all();capacity[domain]={sizeBytes:r.meta?.size_after||null};
     }
     const {results:contracts=[]}=await db.prepare('SELECT installation,revision,approved_at FROM vistos_integration_contracts').all();
-    const names=['VISTOS_INSTALLATION_ID','VISTOS_SHARED_REQUESTS_PER_MINUTE','VISTOS_JOBS_BULK_IMPORT_APPROVED','VISTOS_READ_SYNC_ENABLED','VISTOS_JOBS_RUNNER_ENABLED','VISTOS_JOB_EXECUTION_ENABLED','VISTOS_PAYMENT_WRITE_ENABLED','D1_CAPACITY_BLOCK_BULK_WRITES'];
+    const names=['VISTOS_INSTALLATION_ID','VISTOS_SHARED_REQUESTS_PER_MINUTE','VISTOS_JOBS_BULK_IMPORT_APPROVED','VISTOS_READ_SYNC_ENABLED','VISTOS_JOBS_RUNNER_ENABLED','VISTOS_JOB_EXECUTION_ENABLED','VISTOS_PAYMENT_WRITE_ENABLED','D1_CAPACITY_BLOCK_BULK_WRITES','VISTOS_STORAGE_MODE','VISTOS_ARCHIVE_MIGRATION_ID'];
     const configuration=Object.fromEntries(names.map(n=>[n,env[n]??null]));
     if(new URL(request.url).searchParams.get('view')==='capacity') {
       const plans=[];
