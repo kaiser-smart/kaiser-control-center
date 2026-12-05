@@ -2,7 +2,15 @@ import { json, requireUserPermission, requireAdmin } from '../../_lib/auth.js';
 import { ccsStatus, enqueueCcs, runCcsQueue, ccsError } from '../../_lib/ccs-store.js';
 import { ccsReport, ccsDetail, ccsOptions, ccsCsv, resolveCcsObservation, saveCcsCardAssignment } from '../../_lib/ccs-report.js';
 const safeErrors = new Set(['ccs_invalid_query','ccs_not_found','ccs_resolution_evidence_required','ccs_resolution_conflict','ccs_vehicle_not_found','ccs_driver_not_found','ccs_duplicate_target_invalid','ccs_assignment_overlap','ccs_invalid_interval','ccs_export_limit','ccs_sum_overflow']);
-function failure(error) { const code = safeErrors.has(error.code) ? error.code : 'ccs_storage_unavailable'; return json({ error: code === 'ccs_storage_unavailable' ? 'Úložiště CCS není připravené nebo dostupné.' : 'Požadavek CCS nelze dokončit. Obnovte údaje a zkontrolujte zadání.', code }, code === 'ccs_not_found' ? 404 : code === 'ccs_storage_unavailable' ? 503 : 409); }
+function failure(error) {
+  // An unconfigured account is an integration prerequisite, not evidence that
+  // D1 is unavailable. Preserve the same reason exposed by the status view.
+  if (error.code === 'ccs_account_not_configured') {
+    return json({ error: 'Účet CCS není nakonfigurovaný. Dokončete připojení účtu CCS.', code: error.code, storageReady: false, setupReason: error.code }, 409);
+  }
+  const code = safeErrors.has(error.code) ? error.code : 'ccs_storage_unavailable';
+  return json({ error: code === 'ccs_storage_unavailable' ? 'Úložiště CCS není připravené nebo dostupné.' : 'Požadavek CCS nelze dokončit. Obnovte údaje a zkontrolujte zadání.', code }, code === 'ccs_not_found' ? 404 : code === 'ccs_storage_unavailable' ? 503 : 409);
+}
 export async function onRequestGet({ request, env }) {
   const params = new URL(request.url).searchParams, view = params.get('view') || 'report';
   const { response } = await requireUserPermission(env, request, 'ccs-fuel', view === 'csv' ? 'export' : 'view');

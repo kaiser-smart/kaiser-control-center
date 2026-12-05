@@ -8,6 +8,7 @@ import { readCcsXlsx } from '../functions/_lib/ccs-xlsx.js';
 import { CCS_SCHEMA, CCS_CRON, CCS_BLOCKER, ccsWindow, nextCcsRun, enqueueCcs, runCcsQueue, ccsStatus, ccsScheduled, ingestCcsExport } from '../functions/_lib/ccs-store.js';
 import { ccsReport, ccsDetail, resolveCcsObservation, saveCcsCardAssignment, ccsCsvCell } from '../functions/_lib/ccs-report.js';
 import { onRequestGet, onRequestPost } from '../functions/api/ccs/index.js';
+import { bindSmartConnectorActor } from '../functions/_lib/smart-connector-actor.js';
 const CCS_ACCOUNT = 'D000001';
 class D1 {
   constructor() { this.db = new DatabaseSync(':memory:'); }
@@ -74,4 +75,30 @@ test('manual review preserves both observations, only accepted costs count',asyn
 test('filter SQL is parameterized and spreadsheet export escapes formulas',async()=>{const e=env();await importOne(e);assert.equal((await ccsReport(e,new URLSearchParams({plate:"' OR 1=1 --"}))).total,0);assert.equal(ccsCsvCell('=HYPERLINK("bad")'),'"\'=HYPERLINK(""bad"")"');});
 test('scheduled handler persists heartbeat but does not claim source connection',async()=>{const e=env(),n=clock();await ccsScheduled({cron:CCS_CRON,scheduledTime:n},e);const s=await ccsStatus(e,n);assert.equal(s.scheduler.verifiedRecent,true);assert.equal(s.sourceConnected,false);assert.equal(s.lastSuccess,null);});
 test('API denies anonymous reads and writes before touching storage',async()=>{for(const fn of [onRequestGet,onRequestPost]){const r=await fn({request:new Request('https://smart-odpady.ai/api/ccs'),env:{APP_ENV:'production'}});assert.equal(r.status,401);assert.equal(r.headers.get('Cache-Control'),'no-store');}});
+test('authenticated report and write preserve the unconfigured-account reason without accessing storage', async () => {
+  const user = { id: 'ccs-admin-test', name: 'CCS test administrator', role: 'admin', active: true, status: 'active' };
+  const e = { AUTH_USERS_JSON: JSON.stringify([user]), get DB_ARCHIVE() { throw new Error('archive must not be accessed without an account'); } };
+  for (const [handler, method] of [[onRequestGet, 'GET'], [onRequestPost, 'POST']]) {
+    const request = new Request('https://smart-odpady.ai/api/ccs', { method, ...(method === 'POST' ? { headers: { Origin: 'https://smart-odpady.ai', 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'sync' }) } : {}) });
+    bindSmartConnectorActor(request, { userId: user.id, scopes: ['smart:read', 'smart:write'] });
+    const response = await handler({ request, env: e, waitUntil() { throw new Error('must not start a sync'); } });
+    const body = await response.json();
+    assert.equal(response.status, 409);
+    assert.equal(body.code, 'ccs_account_not_configured');
+    assert.equal(body.setupReason, 'ccs_account_not_configured');
+    assert.equal(body.storageReady, false);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  }
+});
+test('configured account still reports a genuine storage failure without exposing the cause', async () => {
+  const user = { id: 'ccs-admin-test', name: 'CCS test administrator', role: 'admin', active: true, status: 'active' };
+  const e = { CCS_ACCOUNT_ID: CCS_ACCOUNT, AUTH_USERS_JSON: JSON.stringify([user]), DB_ARCHIVE: { prepare() { throw new Error('private database details must not leave the server'); } } };
+  const request = new Request('https://smart-odpady.ai/api/ccs');
+  bindSmartConnectorActor(request, { userId: user.id, scopes: ['smart:read'] });
+  const response = await onRequestGet({ request, env: e });
+  const body = await response.json();
+  assert.equal(response.status, 503);
+  assert.equal(body.code, 'ccs_storage_unavailable');
+  assert.ok(!JSON.stringify(body).includes('private database details'));
+});
 if (process.env.CCS_TEST_XLSX && process.env.CCS_TEST_EXPECTED_JSON) test('private historical export matches supplied control totals; repeat is idempotent',async()=>{const e=env(),bytes=new Uint8Array(readFileSync(process.env.CCS_TEST_XLSX)),expected=JSON.parse(readFileSync(process.env.CCS_TEST_EXPECTED_JSON)),n=clock();const matrix=await readCcsXlsx(bytes);e.CCS_ACCOUNT_ID=expected.account;assert.equal(matrix.length,expected.rows+1);assert.equal(new Set(matrix.slice(1).map(r=>r[6])).size,expected.cards);const result=await importOne(e,bytes,n);assert.equal(result.inserted,expected.rows);const r=await ccsReport(e,new URLSearchParams());assert.equal(r.totals[0].grossMinor,expected.grossMinor);assert.equal(r.totals[0].netMinor,expected.netMinor);assert.equal(r.totals[0].vatMinor,expected.vatMinor);e.DB_ARCHIVE.db.exec('UPDATE ccs_state SET last_backfill=NULL');assert.equal((await importOne(e,bytes,n+60001)).inserted,0);});

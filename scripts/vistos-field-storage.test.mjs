@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mergeSourceFields,encodeSourceFields,decodeSourceFields,normalizeSourceRecord,discloseFields,fieldValues} from '../functions/_lib/vistos-source-model.js';
 import {publicSourceRecord} from '../functions/_lib/vistos-integration-store.js';
+import {capacityContractStatus,onRequestGet as capacityReadiness} from '../functions/api/integrations/vistos/readiness.js';
+import {bindSmartConnectorActor} from '../functions/_lib/smart-connector-actor.js';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
 
 test('compact storage preserves all values, missing values and per-field provenance across list/detail reads',async()=>{
   let fields=mergeSourceFields({}, {Id:1,Number:'Z-1',Description:'<b>text</b>',PriceWithTax:'123456789012345.678901',CustomUnknown:{Id:27,nested:[null,'',0,false]},DateStart:'2026-10-25T02:30:00'}, {entity:'ServiceList',kind:'detail',observedAt:'2026-10-25T10:00:00Z',verifiedFields:['Number']});
@@ -65,4 +69,50 @@ test('capacity recovery resumes the 806-job incident within explicit hard ceilin
  await assert.rejects(checkJobsImportCapacity(env,contract,{entity:'Payment'}),e=>e.code==='d1_bulk_capacity_blocked');
  evidence.autoRecovery.maxSizeBytes.archive=8000000000;
  await assert.rejects(checkJobsImportCapacity(env,contract,{entity:'ServiceList'}),e=>e.code==='vistos_capacity_plan_unverified');
+});
+
+test('capacity diagnostics identify every exhausted approved budget without relaxing the import gate',async()=>{
+ const {checkJobsImportCapacity}=await import('../functions/_lib/vistos-import-capacity.js');
+ const evidence={approvedAt:'2026-10-26',estimateEvidenceId:'pilot',domains:{core:{maxSizeBytes:300000000},archive:{maxSizeBytes:2400000000},audit:{maxSizeBytes:1270000000}},
+   autoRecovery:{approvedAt:'2026-10-27',evidenceId:'incident-806',maxSizeBytes:{core:500000000,archive:7000000000,audit:3000000000}}};
+ const contract={capacityEvidence:evidence},before=JSON.stringify(contract);
+ const capacity={core:{sizeBytes:499500000},archive:{sizeBytes:6999500000},audit:{sizeBytes:1500000000}};
+ const status=capacityContractStatus(contract,capacity);
+ assert.equal(status.allowed,false);
+ assert.deepEqual(Object.values(status.domains).map(row=>row.code),['vistos_target_capacity_exceeded','vistos_target_capacity_exceeded',null]);
+ assert.equal(status.domains.core.headroomBytes,-500000);
+ assert.equal(status.domains.archive.maxSizeBytes,7000000000);
+ const binding=domain=>({prepare:()=>({all:async()=>({meta:{size_after:capacity[domain].sizeBytes}})})});
+ await assert.rejects(checkJobsImportCapacity({DB_CORE:binding('core'),DB_ARCHIVE:binding('archive'),DB_AUDIT:binding('audit')},contract,{entity:'ServiceList'}),error=>error.code==='vistos_target_capacity_exceeded');
+ assert.equal(JSON.stringify(contract),before);
+ assert.equal(capacityContractStatus({capacityEvidence:{}},capacity).domains.core.code,'vistos_capacity_plan_unverified');
+ assert.equal(capacityContractStatus(contract,{...capacity,core:{sizeBytes:null}}).domains.core.code,'vistos_capacity_measurement_unavailable');
+});
+
+test('compact capacity readiness reads no per-parent checkpoints and retains admin authorization',async()=>{
+ const sqlite=new DatabaseSync(':memory:');
+ for(const migration of ['0001_create_users.sql','0002_add_user_manager.sql'])sqlite.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
+ sqlite.exec('CREATE TABLE vistos_integration_contracts (installation TEXT PRIMARY KEY,revision TEXT,approved_at TEXT,contract_json TEXT)');
+ sqlite.prepare("INSERT INTO users (id,name,role,status,active,created_at,updated_at) VALUES ('capacity-admin','Capacity test','admin','active',1,'2026-01-01','2026-01-01')").run();
+ const contract={capacityEvidence:{approvedAt:'2026-10-26',estimateEvidenceId:'sample',domains:Object.fromEntries(['core','archive','audit'].map(domain=>[domain,{maxSizeBytes:10000000}]))}};
+ sqlite.prepare('INSERT INTO vistos_integration_contracts VALUES (?,?,?,?)').run('example.invalid','test-v1','2026-10-26',JSON.stringify(contract));
+ const queries=[];
+ const database=size=>({prepare(sql){const statement=(values=[])=>({bind:(...args)=>statement(args),
+   async all(){queries.push(sql);return {results:sqlite.prepare(sql).all(...values),meta:{size_after:size}};},
+   async first(){queries.push(sql);return sqlite.prepare(sql).get(...values)||null;}});return statement();}});
+ const env={APP_ENV:'production',DB_CORE:database(2000000),DB_ARCHIVE:database(9500000),DB_AUDIT:database(1000000)};
+ const request=()=>{const req=new Request('https://smart-odpady.ai/api/integrations/vistos/readiness?view=capacity');bindSmartConnectorActor(req,{userId:'capacity-admin',scopes:['smart:read']});return req;};
+ const response=await capacityReadiness({request:request(),env});
+ assert.equal(response.status,200);
+ const body=await response.json();
+ assert.equal(body.view,'capacity');assert.equal(body.readOnly,true);
+ assert.equal(body.capacity.archive.sizeBytes,9500000);
+ assert.equal(body.contracts[0].capacity.domains.archive.code,'vistos_target_capacity_exceeded');
+ assert.equal(body.contracts[0].revision,'test-v1');
+ assert.ok(JSON.stringify(body).length<5000);
+ assert.ok(queries.every(sql=>!/(vistos_sync_checkpoints|vistos_source_records|vistos_sync_runs)/i.test(sql)));
+ assert.ok(queries.every(sql=>/^SELECT\b/i.test(sql.trim())));
+ sqlite.prepare("UPDATE users SET role='readonly' WHERE id='capacity-admin'").run();
+ const denied=await capacityReadiness({request:request(),env});assert.equal(denied.status,403);
+ sqlite.close();
 });

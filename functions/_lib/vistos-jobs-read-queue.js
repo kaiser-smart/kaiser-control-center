@@ -31,7 +31,10 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
     const pending=`(c.status IS NULL OR c.status<>'compared' OR COALESCE(json_extract(c.comparison_json,'$.parentFingerprint'),'')<>r.fingerprint)`;
     const join=`FROM vistos_source_records r LEFT JOIN vistos_sync_checkpoints c ON c.installation=r.installation AND c.entity='ServiceListItem' AND c.mode='parent:'||r.source_id
       WHERE r.installation=? AND r.entity='ServiceList' AND r.company_id IN (${scope})`;
-    const backlog=parentReads?await db.prepare(`SELECT COUNT(*) AS count ${join} AND ${pending}`).bind(installation,...companies).first():null;
+    // Only the threshold controls whether another header page may be added.
+    // Stop reading once that threshold is reached; the UI still calculates the
+    // exact pending count independently for its progress display.
+    const backlog=parentReads?await db.prepare(`SELECT COUNT(*) AS count FROM (SELECT 1 ${join} AND ${pending} LIMIT ${ITEM_BACKLOG_LIMIT})`).bind(installation,...companies).first():null;
     // Stop adding headers when their items fall behind; resume automatically once
     // the queue drains. This bounds the visible gap instead of growing it forever.
     if(contract.entities?.ServiceList?.readVerified&&Number(backlog?.count||0)<ITEM_BACKLOG_LIMIT&&canStart()) {

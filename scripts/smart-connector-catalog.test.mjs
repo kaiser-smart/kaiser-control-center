@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { buildCatalog, generateCatalog, listApiFiles } from './generate-smart-connector-catalog.mjs';
 import { SMART_OPERATIONS, SMART_EXCLUDED_ROUTES, SMART_API_SOURCE_FILE_COUNT } from '../functions/_lib/smart-connector-catalog.generated.js';
+import { ccsQuery } from '../functions/_lib/ccs-report.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const byId = new Map(SMART_OPERATIONS.map(operation => [operation.id, operation]));
@@ -66,6 +67,7 @@ test('message sends, mixed destructive commands and capability-creating GET requ
     'POST /api/data-box-plus/messages/{id}/reply', 'POST /api/data-box-plus/messages/{id}/email',
     'POST /api/data-box-plus/messages/{id}/instruction', 'POST /api/data-box-plus/drafts/{id}/send',
     'POST /api/data-box-plus/daily-digest-resend', 'POST /api/forpsi/brain', 'POST /api/forpsi/send',
+    'POST /api/rcs/messages',
     'POST /api/driver-reports', 'POST /api/feedback-cases/{id}/codex',
     'POST /api/receivables/vistos/payment-transfers/submit', 'POST /api/absence-requests'
   ]) assert.equal(byId.get(id)?.action, 'send', id);
@@ -89,7 +91,7 @@ test('metadata preserves route parameters, upload encodings and application-owne
   assert.ok(jobs.queryParams.includes('pageSize'));
   assert.ok(jobs.permissions.some(permission => permission.module === 'jobs' && permission.action === 'view'));
   assert.equal(jobs.permissionsMode, 'handler-enforced');
-  assert.match(jobs.metadataNote, /explicit finance/);
+  assert.match(jobs.metadataNote, /effective finance/);
   assert.ok(byId.get('POST /api/forpsi/brain').commandValues.operation.includes('message_send'));
 });
 
@@ -104,6 +106,17 @@ test('delegated handlers preserve their original denial of unauthenticated reque
     const response = await operation.handler({ request, env: {}, params: { id: 'catalog-denied-test' }, waitUntil() { throw new Error('Unauthenticated operation must not enqueue work.'); } });
     assert.equal(response.status, 401, id);
   }
+});
+
+test('CCS discovery includes every filter read by the delegated query builder', () => {
+  const queried = new Set(), params = new URLSearchParams();
+  const get = params.get.bind(params);
+  params.get = name => { queried.add(name); return get(name); };
+  ccsQuery(params, 'D000001');
+  const operation = byId.get('GET /api/ccs');
+  for (const name of queried) assert.ok(operation.queryParams.includes(name), `missing delegated CCS query: ${name}`);
+  assert.ok(operation.queryParams.includes('view'));
+  assert.ok(operation.queryParams.includes('id'));
 });
 
 test('new API methods make --check stale and unreviewed generic handlers fail closed', async () => {

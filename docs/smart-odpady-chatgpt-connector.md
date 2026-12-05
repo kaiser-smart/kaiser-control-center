@@ -24,7 +24,9 @@ CSP `form-action` dovoluje vlastní origin a přesně `https://chatgpt.com`, pro
 
 Katalog generovaný ze skutečných Pages API handlerů zahrnuje uživatelské operace celé aplikace. V době prvního vydání obsahuje 366 operací. Zahrnuje i reexportované routy a polymorfní příkazy pošty/datových schránek. `smart_odpady_list_operations` vrací aktuální přehled; `smart_odpady_get_operation` poskytuje skutečnou metodu, cestu, parametry, názvy vstupních polí, příkazy a původ v kódu. Zjištěné názvy polí nejsou úplným validačním schématem: povinnosti, typy a obchodní pravidla nadále určuje původní handler.
 
-Konektor nepřiděluje další aplikační práva. Čtení i zápis běží pod identitou připojeného uživatele; specializované granty, firemní scope, existující potvrzení a provozní přepínače zůstávají platné. Například samostatná oprávnění Vistos nelze obejít obecným OAuth scope.
+Čtení i zápis běží pod identitou připojeného uživatele a používají stejná aplikační oprávnění jako prohlížeč. Aktivní role `admin` má plná práva také v Zakázkách, Integracích a při práci s finančními a osobními údaji; u ostatních rolí zůstávají samostatné granty Vistos. Firemní scope, existující potvrzení a provozní přepínače nadále vynucuje původní API. OAuth scope nemění roli ani tyto podmínky.
+
+`smart_odpady_status.effectivePermissions` vrací skutečná aktuální oprávnění po vyhodnocení role. Naproti tomu `user.permissions` obsahuje pouze uložené individuální granty, takže krátký seznam u administrátora neznamená omezený přístup. Výpis zahrnuje moduly katalogu i aplikační oprávnění; dostupnost konkrétní obchodní akce stále závisí na jejím handleru a provozních přepínačích.
 
 Hranice současné aplikace: moduly **Servis vozidel** (`service-maintenance`) a **Odběrové trasy** (`sampling-routes`) jsou připravené frontendové obrazovky bez provozního backendu. Část vozového parku rovněž popisuje jen plánované API kontrakty, které server neimplementuje (například vytvoření/mazání vozidla, závady, servisní záznamy a dokumenty vozidla). Konektor zpřístupňuje existující skutečné operace; tyto chybějící produktové funkce nevydává za funkční CRUD.
 
