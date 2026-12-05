@@ -4,6 +4,7 @@ on:
     paths:
       - 'functions/**'
       - 'scripts/smart-connector-*.mjs'
+      - 'scripts/module-rules-store.test.mjs'
       - 'scripts/generate-smart-connector-catalog.mjs'
       - 'scripts/deploy-pages-production.mjs'
       - 'integrations/chatgpt-plugin/**'
@@ -23,6 +24,8 @@ jobs:
           node-version: 24
       - name: Catalog, OAuth and real API integration
         run: npm run test:smart-connector
+      - name: Rule writes and durable audit delivery
+        run: npm run test:module-rules
       - name: Existing login and Forpsi OAuth routing
         run: node scripts/auth-session.test.mjs && node --test scripts/forpsi-oauth-pages.test.mjs
       - name: Syntax and application build

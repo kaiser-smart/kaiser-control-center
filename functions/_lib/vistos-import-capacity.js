@@ -1,4 +1,5 @@
-import {getCoreDatabase,getArchiveDatabase,getAuditDatabase} from './databases.js';
+import {getCoreDatabase,getAuditDatabase} from './databases.js';
+import {getVistosArchiveDatabase} from './vistos-archive-storage.js';
 import {DEFAULT_D1_MAX_BYTES,CAPACITY_THRESHOLDS} from './database-capacity.js';
 
 const fail=code=>{throw Object.assign(new Error(code),{code,status:503});};
@@ -27,7 +28,7 @@ export async function checkJobsImportCapacity(env,contract,{entity,reserveBytes=
   const measured={};
   if(!Number.isFinite(reserveBytes)||reserveBytes<0)fail('vistos_capacity_plan_unverified');
   const reserve=Math.max(1000000,Math.ceil(reserveBytes));
-  for(const [domain,get] of [['core',getCoreDatabase],['archive',getArchiveDatabase],['audit',getAuditDatabase]]) {
+  for(const [domain,get] of [['core',getCoreDatabase],['archive',getVistosArchiveDatabase],['audit',getAuditDatabase]]) {
     const result=await get(env).prepare('SELECT 1 AS capacity_probe').all(),size=Number(result.meta?.size_after);
     if(!Number.isSafeInteger(size)||size<=0)fail('vistos_capacity_measurement_unavailable');
     const maximum=jobsCapacityAllowance(evidence,domain,size,reserve);

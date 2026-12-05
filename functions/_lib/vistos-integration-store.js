@@ -1,12 +1,12 @@
 import {jobAuditFilter} from './vistos-read-audit.js';
 import {checkJobsImportCapacity} from './vistos-import-capacity.js';
-import { getModuleDatabase } from './databases.js';
+import { createVistosIntegrationDatabase } from './vistos-archive-storage.js';
 import { hasPermission } from '../../src/permissions.js';
 import { decodeSourceFields, normalizeSourceRecord, discloseFields, fieldValues } from './vistos-source-model.js';
 import { numericId, sourceTime, referenceIds } from './vistos-values.js';
 import { getVistosPage, getVistosById, loginVistosExecute } from './vistos-execute-client.js';
 
-export function integrationDb(env) { return getModuleDatabase(env,{moduleName:'vistos-jobs-payments',allowedDomains:['core','archive','audit'],defaultDomain:'archive'}); }
+export function integrationDb(env) { return createVistosIntegrationDatabase(env); }
 export function integrationError(code,status=409) { return Object.assign(new Error(code),{code,status}); }
 export async function loadIntegrationContract(db, installation) {
   const row=await db.prepare('SELECT * FROM vistos_integration_contracts WHERE installation=?').bind(installation).first();
