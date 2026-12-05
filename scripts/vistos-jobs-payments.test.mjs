@@ -84,15 +84,16 @@ test('J01-J05/J12: >100 pages, restart atomicity, repeat without business events
  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM vistos_sync_checkpoints WHERE mode='delta'").get().n,0);
  db.sqlite.close();
 });
-test('S01: explicit permissions, finance denial and company isolation',async()=>{
+test('S01: full admin permissions, explicit grants for other roles and company isolation',async()=>{
  const db=fixtureDb(),env=environment(db);
  for(const role of ['admin','management']) {
   const admin={id:'u',role,permissions:[]};
   assert.equal(hasPermission(admin,'jobs','view'),true);
-  for(const action of ['view_finance','view_personal','manage'])assert.equal(hasPermission(admin,'jobs',action),false);
-  assert.equal(hasPermission(admin,'integrations','manage'),false);
-  assert.equal(hasPermission(admin,'receivables','vistos_write'),false);
-  assert.equal(hasPermission({...admin,permissions:[{moduleId:'jobs',action:'view',allowed:false}]},'jobs','view'),false);
+  const isAdmin=role==='admin';
+  for(const action of ['view_finance','view_personal','manage'])assert.equal(hasPermission(admin,'jobs',action),isAdmin);
+  assert.equal(hasPermission(admin,'integrations','manage'),isAdmin);
+  assert.equal(hasPermission(admin,'receivables','vistos_write'),isAdmin);
+  assert.equal(hasPermission({...admin,permissions:[{moduleId:'jobs',action:'view',allowed:false}]},'jobs','view'),isAdmin);
   assert.equal(hasPermission({...admin,active:false},'jobs','view'),false);
   await assert.rejects(authorizedIntegrationScope(env,admin),e=>e.status===403);
  }
@@ -101,6 +102,9 @@ test('S01: explicit permissions, finance denial and company isolation',async()=>
  await assert.rejects(authorizedIntegrationScope(env,{id:'u'}),e=>e.status===403);
  db.sqlite.prepare('INSERT INTO vistos_company_access VALUES(?,?,?)').run('u','test','1');
  await assert.rejects(authorizedIntegrationScope(env,{id:'u'},{companyId:'2'}),e=>e.status===403);
+ await assert.rejects(authorizedIntegrationScope(env,{id:'u',role:'admin'},{companyId:'2'}),e=>e.status===403);
+ const adminScope=await authorizedIntegrationScope(env,{id:'u',role:'admin'});
+ assert.deepEqual(adminScope.companies,['1']);assert.equal(adminScope.rights.finance,true);assert.equal(adminScope.rights.personal,true);assert.equal(adminScope.rights.manage,true);
  const scope=await authorizedIntegrationScope(env,{id:'u',role:'dispecer',permissions:[]});assert.equal(scope.rights.finance,false);
  const data=await listJobs(scope,new URL('https://test/api/jobs?period=all'));assert.equal(data.stats.total,0);assert.deepEqual(data.rows,[]);db.sqlite.close();
 });
@@ -261,7 +265,7 @@ test('P04: worker losing its lease during preflight cannot send',async()=>{
 
 test('J10/S01: authenticated backend paging/history and forbidden finance/company',async()=>{
  const db=fixtureDb(),env={...environment(db),AUTH_MODE:'mock'};
- const user={id:'fixture-user',email:'fixture@example.invalid',role:'admin',permissions:[{moduleId:'jobs',action:'view',allowed:true}]};env.AUTH_USERS_JSON=JSON.stringify([user]);
+ const user={id:'fixture-user',email:'fixture@example.invalid',role:'management',permissions:[{moduleId:'jobs',action:'view',allowed:true}]};env.AUTH_USERS_JSON=JSON.stringify([user]);
  db.sqlite.prepare('INSERT INTO vistos_company_access VALUES(?,?,?)').run(user.id,'test','1');
  const cookie=(await createSessionCookie(env,user)).split(';')[0];
  const call=(action,path,params={})=>handleVistosRequest({env,request:new Request('https://fixture.invalid'+path,{headers:{Cookie:cookie}}),params},action);
@@ -402,10 +406,42 @@ test('jobs progress remains visible with empty filters and cannot include anothe
  assert.deepEqual({...data.importProgress},{total:3,lastReceivedAt:'2026-10-26T01:00:00Z',itemsPending:3});db.sqlite.close();
 });
 
+test('jobs runner stops backlog counting at the header gate without weakening it',async()=>{
+ const {db,contract}=queueFixture(120),prepare=db.prepare.bind(db),counts=[];
+ db.prepare=sql=>{const statement=prepare(sql),first=statement.first.bind(statement);statement.first=async()=>{const result=await first();if(sql.startsWith('SELECT COUNT(*) AS count FROM (SELECT 1'))counts.push(result.count);return result;};return statement;};
+ const calls=[];
+ await runJobsReadQueue({},db,contract,{maxBatches:3,syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}});
+ assert.deepEqual(counts,[80]);
+ assert.equal(calls.length,3);assert.ok(calls.every(call=>call.entity==='ServiceListItem'));
+ assert.equal(db.sqlite.prepare("SELECT COUNT(*) count FROM vistos_source_records WHERE company_id='1'").get().count,120);
+ db.sqlite.close();
+});
+
+test('parent queue covering index preserves pending/stale selection and exact scoped UI counts',async()=>{
+ const {db,contract}=queueFixture(6),now='2026-12-05T18:00:00Z';environment(db,contract);
+ const insert=db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,last_success_at,comparison_json,updated_at) VALUES(?,'test','ServiceListItem',?,?,?,?,?)");
+ for(const [id,status,fp,at]of [[1,'compared','fp1',now],[2,'compared','changed',now],[3,'compared','fp3','2026-12-01T18:00:00Z'],[4,'partial','fp4',now],[6,'compared',null,now]])
+   insert.run('cp'+id,'parent:'+id,status,at,JSON.stringify({parentFingerprint:fp}),now);
+ const prepare=db.prepare.bind(db),queries=[];
+ db.prepare=sql=>{const statement=prepare(sql),bind=statement.bind.bind(statement);statement.bind=(...values)=>{if(sql.includes('LEFT JOIN vistos_sync_checkpoints c'))queries.push({sql,values});return bind(...values);};return statement;};
+ const selection=async()=>{const calls=[];await runJobsReadQueue({},db,contract,{deadline:Date.parse(now)+80000,clock:()=>Date.parse(now),syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}});return calls;};
+ const before=await selection();
+ db.sqlite.exec(readFileSync(new URL('../migrations/modular/archive/20261205_vistos_job_parent_queue_cover.sql',import.meta.url),'utf8'));
+ queries.length=0;const after=await selection();
+ assert.deepEqual(after,before);
+ assert.deepEqual(after.filter(call=>call.entity==='ServiceListItem').map(call=>call.mode).sort(),['parent:2','parent:3','parent:4','parent:5','parent:6']);
+ const data=await listJobs({db,installation:'test',companies:['1'],rights:{}},new URL('https://test/api/jobs?period=all'));
+ assert.equal(data.importProgress.total,6);assert.equal(data.importProgress.itemsPending,4);
+ assert.ok(queries.length>=3);
+ for(const query of queries){const plan=db.sqlite.prepare('EXPLAIN QUERY PLAN '+query.sql).all(...query.values);assert.ok(plan.some(row=>row.detail.includes('COVERING INDEX idx_vistos_job_parent_queue_cover')),JSON.stringify(plan));}
+ assert.equal(db.sqlite.prepare("SELECT COUNT(*) count FROM vistos_source_records").get().count,7);
+ db.sqlite.close();
+});
+
 
 test('Job items: paging beyond 100, company isolation and explicit scoped refresh permission',async()=>{
  const db=fixtureDb(),env={...environment(db),AUTH_MODE:'mock'};
- const user={id:'items-user',role:'admin',permissions:[]};env.AUTH_USERS_JSON=JSON.stringify([user]);
+ const user={id:'items-user',role:'management',permissions:[]};env.AUTH_USERS_JSON=JSON.stringify([user]);
  db.sqlite.prepare('INSERT INTO vistos_company_access VALUES(?,?,?)').run(user.id,'test','1');
  const cookie=(await createSessionCookie(env,user)).split(';')[0];
  const call=(action,id='parent',query='',method='GET',body={})=>handleVistosRequest({env,params:{id},request:new Request('https://fixture.invalid/api/jobs/'+id+query,{method,headers:{Cookie:cookie},...(method==='POST'?{body:JSON.stringify(body)}:{})})},action);

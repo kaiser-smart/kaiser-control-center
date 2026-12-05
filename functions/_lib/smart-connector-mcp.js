@@ -2,6 +2,7 @@ import { currentUser, json, publicUser } from './auth.js';
 import { bindSmartConnectorActor } from './smart-connector-actor.js';
 import { authenticateSmartConnectorRequest, SMART_CONNECTOR_RESOURCE } from './smart-connector-oauth.js';
 import { SMART_OPERATIONS } from './smart-connector-catalog.generated.js';
+import { ACTIONS, PERMISSION_MODULES, hasPermission } from '../../src/permissions.js';
 
 const VERSION = '1.0.0';
 const ORIGIN = 'https://smart-odpady.ai';
@@ -249,8 +250,12 @@ export async function executeSmartTool(name, args, actor, context) {
   const user = await currentUser(context.env, identityRequest, { strict: true });
   if (!user) throw failure('Účet není aktivní.', 'UNAUTHENTICATED', 401);
   if (name === 'smart_odpady_status') {
+    const modules = [...new Set(SMART_OPERATIONS.map(item => item.module))].sort();
+    const permissionModules = [...new Set([...PERMISSION_MODULES, ...modules,
+      ...SMART_OPERATIONS.flatMap(item => item.permissions.map(permission => permission.module)).filter(module => module !== '*')])].sort();
     return result({ application: 'Smart-odpady', version: VERSION, user: publicUser(user), scopes: actor.scopes,
-      operationCount: SMART_OPERATIONS.length, modules: [...new Set(SMART_OPERATIONS.map(item => item.module))].sort(),
+      effectivePermissions: permissionModules.map(moduleId => ({ moduleId, actions: ACTIONS.filter(action => hasPermission(user, moduleId, action)) })),
+      operationCount: SMART_OPERATIONS.length, modules,
       coverage: 'All existing interactive user API operations. Planned frontend-only modules and unimplemented API contracts do not become writable through this connector.',
       permissions: 'Every operation enforces the current application permissions, company scope and existing approval/feature gates.' });
   }

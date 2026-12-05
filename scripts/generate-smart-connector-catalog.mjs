@@ -49,6 +49,7 @@ const SEND_PATTERNS = [
   /^\/api\/driver-reports$/,
   /^\/api\/ai\/elevenlabs\/sarlota-voice-write-test$/,
   /^\/api\/rcs-sms-autopilot\/\{id\}\/review-send$/,
+  /^\/api\/rcs\/messages$/,
   /^\/api\/data-box(?:-plus)?\/messages\/\{id\}\/(?:reply|email|instruction)$/,
   /^\/api\/data-box-plus\/drafts\/\{id\}\/send$/,
   /^\/api\/data-box-plus\/daily-digest-resend$/,
@@ -77,6 +78,13 @@ const MODULE_NAMES = {
 const VISTOS_QUERIES = {
   'jobs-list': ['q', 'period', 'from', 'to', 'status', 'driver', 'customer', 'vehicle', 'quality', 'pageSize', 'page', 'sort'],
   'job-detail': ['itemsPage'], 'job-history': ['before'], 'transfer-list': ['status', 'page']
+};
+// Reviewed delegated filters that the shallow source scanner cannot infer:
+// ccsReport/ccsCsv pass URLSearchParams to ccsQuery in ccs-report.js, including
+// loop-selected field names. These are discoverability hints, never a runtime
+// allowlist; the original handler retains query validation and filtering.
+const DELEGATED_QUERY_HINTS = {
+  'GET /api/ccs': ['from', 'to', 'plate', 'product', 'driver', 'card', 'state', 'offset']
 };
 const VISTOS_BODIES = {
   'integration-sync': ['entity', 'mode'], 'preferences': ['columns'],
@@ -271,7 +279,7 @@ export async function buildCatalog(root = ROOT) {
       const helpers = await importedHelperHints(root, metadataSource, metadataText, section, sourceCache);
       const permissions = permissionHints(section);
       if (!permissions.length) permissions.push(...permissionHints(metadataText), ...permissionHints(helpers.text));
-      const queryParams = unique([...queryHints(metadataText), ...queryHints(helpers.text)]);
+      const queryParams = unique([...queryHints(metadataText), ...queryHints(helpers.text), ...(DELEGATED_QUERY_HINTS[id] || [])]);
       const bodyFields = ['GET', 'HEAD'].includes(method) ? [] : unique([...bodyHints(metadataText), ...bodyHints(helpers.text)]);
       const formFields = ['GET', 'HEAD'].includes(method) ? [] : formHints(metadataText);
       const notes = ['Field names are source-derived hints, not a complete schema. Required fields, types and all authorization remain enforced by the original handler.'];
@@ -283,7 +291,7 @@ export async function buildCatalog(root = ROOT) {
         const module = vistos.startsWith('transfer') || vistos === 'allocation-confirm' ? 'receivables' : vistos.startsWith('integration') ? 'integrations' : 'jobs';
         const action = vistos === 'allocation-confirm' || module === 'integrations' || vistos === 'execution-confirm' ? 'manage' : ['transfer-preview', 'transfer-submit'].includes(vistos) || vistos.startsWith('transfer-correction') ? 'vistos_write' : 'view';
         permissions.push({ module, action });
-        notes.push('Delegates to functions/_lib/vistos-jobs-api.js; company scope and explicit finance, personal-data and Vistos-write grants are checked there.');
+        notes.push('Delegates to functions/_lib/vistos-jobs-api.js; company scope and effective finance, personal-data and Vistos-write permissions are checked there.');
       }
       if (/require(?:\w+)\(/.test(section) && !permissions.length) notes.push('Authorization is delegated to the application helper; absence of permission hints is not an unrestricted grant.');
       const commands = ['GET', 'HEAD'].includes(method) ? {} : commandHints(metadataText + '\n' + helpers.text);

@@ -265,8 +265,15 @@ export function hasPermission(user, moduleId, action = "view") {
   const normalizedAction = String(action || "view").trim();
   const role = normalizeRole(user?.role);
 
-  // Full-access roles may open the operational workspace; company scope still gates every API read.
-  // Finance, personal data, integration management and writes require separate explicit grants.
+  // An active administrator has the same full application permissions in the
+  // browser and the connector. Company scope, feature gates and confirmations
+  // are still enforced by the original API handlers.
+  if (role === "admin") {
+    return true;
+  }
+
+  // Other roles still need explicit grants for sensitive Vistos capabilities;
+  // the management test-mode wildcard must not broaden these permissions.
   if (normalizedModuleId === 'jobs' || normalizedModuleId === 'integrations' || (normalizedModuleId === 'receivables' && normalizedAction === 'vistos_write')) {
     const grant = explicitPermission(user, normalizedModuleId, normalizedAction);
     if (normalizedModuleId === 'jobs' && normalizedAction === 'view' && !grant && isFullAccessRole(user)) return true;

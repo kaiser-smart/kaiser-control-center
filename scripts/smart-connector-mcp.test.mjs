@@ -7,6 +7,8 @@ import { SMART_OPERATIONS } from '../functions/_lib/smart-connector-catalog.gene
 import { SMART_CONNECTOR_SCHEMA, SMART_CONNECTOR_RESOURCE } from '../functions/_lib/smart-connector-oauth.js';
 import { currentUser, createSessionCookie } from '../functions/_lib/auth.js';
 import { bindSmartConnectorActor } from '../functions/_lib/smart-connector-actor.js';
+import { ACTIONS, PERMISSION_MODULES } from '../src/permissions.js';
+import { CCS_SCHEMA } from '../functions/_lib/ccs-store.js';
 
 const origin = 'https://smart-odpady.ai';
 function fixture() {
@@ -78,6 +80,29 @@ test('OAuth bearer -> real API handler -> persistent write and readback', async 
   assert.equal(audit.http_status, 200);
   assert.equal(audit.fingerprint.length, 64);
   assert.equal(Object.keys(audit).includes('body'), false);
+});
+
+test('active admin has full effective rights in status and the real identity API; other roles retain explicit grants', async () => {
+  const f = fixture();
+  const overrides = [{ moduleId: 'integrations', action: 'manage', allowed: true }];
+  f.sqlite.prepare('UPDATE users SET permissions_json=? WHERE id=?').run(JSON.stringify(overrides), f.actor.userId);
+  const status = (await executeSmartTool('smart_odpady_status', {}, f.actor, f.context)).structuredContent;
+  assert.deepEqual(status.user.permissions, overrides, 'stored overrides are not the effective permissions');
+  for (const moduleId of new Set([...PERMISSION_MODULES, ...SMART_OPERATIONS.map(operation => operation.module)])) {
+    assert.deepEqual(status.effectivePermissions.find(item => item.moduleId === moduleId)?.actions, ACTIONS, moduleId);
+  }
+  const identity = (await executeSmartTool('smart_odpady_read', { operationId: 'GET /api/ai/user/me' }, f.actor, f.context)).structuredContent;
+  assert.equal(identity.httpStatus, 200);
+  for (const permission of identity.data.permissions) assert.deepEqual(permission.actions, ACTIONS, permission.moduleId);
+
+  // The same live OAuth actor immediately sees a role downgrade. Management's
+  // test-mode wildcard does not unlock finance, personal data or Vistos writes.
+  f.sqlite.prepare('UPDATE users SET role=? WHERE id=?').run('management', f.actor.userId);
+  const limited = (await executeSmartTool('smart_odpady_status', {}, f.actor, f.context)).structuredContent;
+  assert.deepEqual(limited.effectivePermissions.find(item => item.moduleId === 'jobs').actions, ['view']);
+  assert.deepEqual(limited.effectivePermissions.find(item => item.moduleId === 'integrations').actions, ['manage']);
+  assert.equal(limited.effectivePermissions.find(item => item.moduleId === 'receivables').actions.includes('vistos_write'), false);
+  f.sqlite.close();
 });
 
 test('idempotency handles simultaneous requests and conflicting reuse without duplicate writes', async () => {
@@ -161,6 +186,31 @@ test('operation discovery paginates exact routes and retains classified side eff
   await assert.rejects(() => executeSmartTool('smart_odpady_read', { operationId: 'PATCH /api/theme-settings' }, f.actor, f.context), /smart_odpady_write/);
   const send = SMART_OPERATIONS.find(item => item.action === 'send');
   await assert.rejects(() => executeSmartTool('smart_odpady_write', { operationId: send.id, requestId: 'wrong-tool-1' }, f.actor, f.context), /smart_odpady_send/);
+});
+
+test('MCP forwards delegated CCS filters to real SQL and retains account isolation and pagination', async () => {
+  const f = fixture();
+  f.env.DB_ARCHIVE = f.env.DB_CORE;
+  f.env.CCS_ACCOUNT_ID = 'D000001';
+  for (const sql of CCS_SCHEMA) f.sqlite.exec(sql);
+  f.sqlite.prepare('INSERT INTO ccs_exports VALUES (?,?,?,?,?,?,?,?)').run('filter-test', 'D000001', 'fixture', '2026-10-01', 4, '{}', '2026-10-01', '2026-10-31');
+  const payload = JSON.stringify({ time: { local: '2026-10-15 12:00', timezoneVerified: false }, netMinor: 100, vatMinor: 21 });
+  const insert = f.sqlite.prepare(`INSERT INTO ccs_observations (id,account,export_hash,source_row,day,card,plate,product,driver_id,currency,gross_minor,payload_json,state,reason,updated_at)
+    VALUES (?,?,'filter-test',?,'2026-10-15','1234567890123456789',?,'NAFTA','test-driver','CZK',121,?,'accepted','fixture','2026-10-15')`);
+  insert.run('match-1', 'D000001', 1, 'TEST123', payload);
+  insert.run('match-2', 'D000001', 2, 'TEST123', payload);
+  insert.run('other-plate', 'D000001', 3, 'OTHER99', payload);
+  insert.run('other-account', 'D000002', 4, 'TEST123', payload);
+  const query = { view: 'report', from: '2026-10-01', to: '2026-10-31', plate: 'TEST123', product: 'NAFTA', driver: 'test-driver', card: '6789', state: 'accepted', offset: 1 };
+  const report = (await executeSmartTool('smart_odpady_read', { operationId: 'GET /api/ccs', query }, f.actor, f.context)).structuredContent;
+  assert.equal(report.httpStatus, 200);
+  assert.equal(report.data.total, 2);
+  assert.deepEqual(report.data.rows.map(row => row.id), ['match-2']);
+  assert.equal(report.data.totals[0].grossMinor, 242);
+  const empty = (await executeSmartTool('smart_odpady_read', { operationId: 'GET /api/ccs', query: { ...query, from: '2026-10-16' } }, f.actor, f.context)).structuredContent;
+  assert.equal(empty.httpStatus, 200);
+  assert.equal(empty.data.total, 0);
+  f.sqlite.close();
 });
 
 test('invalid methods, origins, RPC, operation IDs and path injection cannot call an application handler', async () => {
