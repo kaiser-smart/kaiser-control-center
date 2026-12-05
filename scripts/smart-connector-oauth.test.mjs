@@ -6,7 +6,8 @@ import { createSessionCookie } from '../functions/_lib/auth.js';
 import {
   SMART_CONNECTOR_ISSUER, SMART_CONNECTOR_RESOURCE, handleSmartRegister,
   handleSmartAuthorize, handleSmartToken, handleSmartRevoke, authenticateSmartConnectorRequest,
-  smartAuthorizationMetadata, smartProtectedResourceMetadata, isSmartConnectorRedirect
+  smartAuthorizationMetadata, smartProtectedResourceMetadata, isSmartConnectorRedirect,
+  handleSmartAuthorizationMetadata, handleSmartProtectedResourceMetadata
 } from '../functions/_lib/smart-connector-oauth.js';
 
 const origin = 'https://smart-odpady.ai';
@@ -87,7 +88,7 @@ async function consent(ctx, clientId, override = {}) {
   const handle = /name="handle" value="([A-Za-z0-9_-]+)"/.exec(html)?.[1];
   assert.ok(handle, html);
   const browserCookie = response.headers.get('set-cookie').split(';')[0];
-  return { handle, browserCookie, html };
+  return { handle, browserCookie, html, headers: response.headers };
 }
 async function approve(ctx, pending, decision = 'approve') {
   return handleSmartAuthorize(req('authorize', { handle: pending.handle, decision }, {
@@ -170,7 +171,13 @@ test('consent is single-use, session-bound, browser-bound and rejects cross-orig
   const pending = await consent(ctx, clientId);
   const request = (headers = {}) => req('authorize', { handle: pending.handle, decision: 'approve' }, { origin,
     cookie: `${ctx.cookie}; ${pending.browserCookie}`, ...headers });
-  assert.equal((await handleSmartAuthorize(request({ origin: 'https://evil.test' }), ctx.env)).status, 403);
+  for (const headers of [{ origin: 'null' }, { origin: 'https://evil.test' }, { origin: 'https://chatgpt.com' },
+    { 'sec-fetch-site': 'cross-site' }]) {
+    assert.equal((await handleSmartAuthorize(request(headers), ctx.env)).status, 403);
+    assert.equal(ctx.sqlite.prepare('SELECT COUNT(*) AS n FROM smart_connector_codes').get().n, 0);
+    assert.equal(ctx.sqlite.prepare('SELECT COUNT(*) AS n FROM smart_connector_grants').get().n, 0);
+    assert.equal(ctx.sqlite.prepare('SELECT used_at FROM smart_connector_consents').get().used_at, null);
+  }
   assert.equal((await handleSmartAuthorize(request({ cookie: ctx.cookie }), ctx.env)).status, 403);
   assert.equal((await handleSmartAuthorize(request({ cookie: pending.browserCookie }), ctx.env)).status, 401);
   const otherUser = { ...ctx.user, id: 'other-smart-test-owner', email: 'other@example.test' };
@@ -179,6 +186,31 @@ test('consent is single-use, session-bound, browser-bound and rejects cross-orig
   assert.equal((await handleSmartAuthorize(request({ cookie: `${otherCookie}; ${pending.browserCookie}` }), ctx.env)).status, 403);
   assert.equal((await handleSmartAuthorize(request(), ctx.env)).status, 302);
   assert.equal((await handleSmartAuthorize(request(), ctx.env)).status, 403);
+});
+
+test('consent HTML preserves same-origin form Origin while OAuth JSON, redirects and tokens use no-referrer', async t => {
+  const ctx = await setup(t);
+  const clientId = await register(ctx);
+  const anonymous = await handleSmartAuthorize(new Request(authorizationUrl(clientId)), ctx.env);
+  assert.equal(anonymous.headers.get('referrer-policy'), 'same-origin');
+  const pending = await consent(ctx, clientId);
+  assert.equal(pending.headers.get('referrer-policy'), 'same-origin');
+  const formAction = pending.headers.get('content-security-policy').split(';')
+    .map(directive => directive.trim()).filter(directive => directive.startsWith('form-action '));
+  assert.deepEqual(formAction, ["form-action 'self' https://chatgpt.com"],
+    'Allow only the app and exact ChatGPT HTTPS origin, including the OAuth redirect');
+  const approved = await approve(ctx, pending);
+  assert.equal(approved.status, 302);
+  assert.equal(approved.headers.get('referrer-policy'), 'no-referrer');
+  const authorizationCode = new URL(approved.headers.get('location')).searchParams.get('code');
+  const tokens = await exchange(ctx, clientId, authorizationCode);
+  assert.equal(tokens.status, 200);
+  assert.equal(tokens.headers.get('referrer-policy'), 'no-referrer');
+  const metadataRequest = new Request(`${origin}/.well-known/oauth-authorization-server/smart-oauth`);
+  assert.equal((await handleSmartAuthorizationMetadata(metadataRequest)).headers.get('referrer-policy'), 'no-referrer');
+  assert.equal((await handleSmartProtectedResourceMetadata(metadataRequest)).headers.get('referrer-policy'), 'no-referrer');
+  const denied = await approve(ctx, await consent(ctx, clientId), 'deny');
+  assert.equal(denied.headers.get('referrer-policy'), 'no-referrer');
 });
 
 test('denial includes exact issuer and state and creates no authorization code', async t => {

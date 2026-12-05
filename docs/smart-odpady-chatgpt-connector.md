@@ -16,6 +16,10 @@ Pro přímé použití v cloudovém chatu vytvořte v administraci ChatGPT **Plu
 
 ChatGPT může spojit základní, výchozí a nástrojové scopes bez odstranění duplicit. OAuth proto opakované známé scopes normalizuje na jedinečný seznam. Neznámé scopes ani požadavek bez `smart:read` nepřijímá.
 
+HTML formulář souhlasu používá `Referrer-Policy: same-origin`, aby prohlížeč při stejnodoménovém POST zachoval správný `Origin`. Cizí a neprůhledné (`null`) původy se nadále odmítají; jednorázový souhlas zůstává svázaný s uživatelem a zabezpečenou cookie. JSON, tokenové odpovědi a přesměrování používají `no-referrer`.
+
+CSP `form-action` dovoluje vlastní origin a přesně `https://chatgpt.com`, protože prohlížeč kontroluje i následné přesměrování formuláře. Bez tohoto povolení by zablokoval úspěšný OAuth callback. Server samostatně vyžaduje přesnou registrovanou callback URL z pevného seznamu podporovaných cest ChatGPT.
+
 ## Rozsah
 
 Katalog generovaný ze skutečných Pages API handlerů zahrnuje uživatelské operace celé aplikace. V době prvního vydání obsahuje 366 operací. Zahrnuje i reexportované routy a polymorfní příkazy pošty/datových schránek. `smart_odpady_list_operations` vrací aktuální přehled; `smart_odpady_get_operation` poskytuje skutečnou metodu, cestu, parametry, názvy vstupních polí, příkazy a původ v kódu. Zjištěné názvy polí nejsou úplným validačním schématem: povinnosti, typy a obchodní pravidla nadále určuje původní handler.
