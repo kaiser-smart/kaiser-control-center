@@ -108,10 +108,64 @@ that point keep the dedicated database authoritative, or freeze writers again
 and perform a separately verified reverse reconciliation. Never switch to the
 stale original copy or delete either database as a routine rollback.
 
+### Abandon an incomplete copy before restoring shared writes
+
+An incomplete copy may be left in place when the original archive remains
+authoritative and `writes_started_at` is NULL. Mark that copy terminal **before**
+resuming source writes; merely switching the environment to `shared` would leave
+an old checkpoint that a later `copying` deployment could otherwise resume.
+Abandonment preserves all copied rows, counts, cursors and hashes. It does not
+approve the target or delete either copy.
+
+1. Stop submitting migration pages. Keep `copying` mode, the three writer flags
+   paused, and `jobs-vistos-read` inactive. Read fresh migration status and confirm
+   the expected migration ID, `phase=copying`, revision, `writes_started_at=NULL`,
+   and both lease fields NULL. If a page owns the lease, wait for its outcome and
+   read back the checkpoint before proceeding.
+2. Execute this single compare-and-swap statement **only on `DB_VISTOS_ARCHIVE`**.
+   Bind the current server UTC timestamp, the exact migration ID, and the revision
+   obtained in step 1. Do not clear a lease or change the copied table manifest.
+
+   ```sql
+   UPDATE vistos_archive_migration_state
+   SET phase='abandoned', revision=revision+1, updated_at=?
+   WHERE id='active' AND migration_id=? AND phase='copying' AND revision=?
+     AND writes_started_at IS NULL
+     AND lease_owner IS NULL AND lease_until IS NULL;
+   ```
+
+3. Require exactly one changed row and read the state back. Confirm `abandoned`,
+   revision increased by exactly one, unchanged `tables_json`, unchanged NULL
+   write/lease markers, and preserved target data. Zero changes means a guard no
+   longer matches; investigate the fresh state instead of widening the predicate.
+   An uncertain acknowledgement also requires a fresh read before any retry.
+4. Configure and read back a measured fixed import capacity plan for the shared
+   databases before restoring the runner. The recovery plan uses CORE
+   500,000,000 bytes, ARCHIVE 8,000,000,000 bytes, and AUDIT 4,000,000,000 bytes,
+   without an `autoRecovery` override. The existing per-database hard-limit and
+   per-batch reserve checks still apply; an 8 GB archive plan remains below the
+   fixed-plan 8.5 GB safety ceiling. Check current usage and remaining headroom.
+5. Deploy `VISTOS_STORAGE_MODE=shared` and `VISTOS_JOBS_RUNNER_ENABLED=true` while
+   the jobs rule is still inactive. Keep read sync and the existing approved jobs
+   import enabled; keep financial and execution writer flags false. Read back
+   jobs and `/api/integrations/vistos/readiness?view=capacity` from the original
+   archive, then reactivate only `jobs-vistos-read`. Confirm a new successful run
+   and checkpoint progress.
+
+The existing migration API reports `abandoned` on an idempotent `start` with the
+same ID; it cannot reset the manifest. A different ID is rejected while that
+control row exists. Copy, verification, approval and isolated routing reject the
+abandoned state, including after an accidental later deployment of `copying`
+mode. A future isolation attempt needs a deliberately prepared new migration
+with an empty target and a new stable source snapshot; do not reuse this stale
+partial copy or remove its terminal marker as a shortcut.
+
 ## Validation
 
 `npm run test:vistos-archive` exercises the real SQLite schemas, keyset resume,
 atomic failed pages, all-column content verification, altered checkpoint rejection,
 write fencing, missing bindings, scoped routing, mixed-database batches and admin
-API authorization. `npm run test:vistos-jobs-payments` also includes existing
+API authorization. It also checks guarded abandonment, preservation of partial
+copy evidence, rejection of stale migration work, and shared-source resumption
+before any isolated write. `npm run test:vistos-jobs-payments` also includes existing
 jobs/payment safety and the covering-index query-plan tests.

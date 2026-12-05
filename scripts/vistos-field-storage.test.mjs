@@ -48,6 +48,48 @@ test('job bulk opt-in requires measured capacity in every domain and does not en
  await assert.rejects(checkJobsImportCapacity(approved,{capacityEvidence:{approvedAt:'x'}},{entity:'ServiceList'}),e=>e.code==='vistos_capacity_plan_unverified');
 });
 
+test('fixed mixed-domain approval keeps readiness and live import reserves bounded without recovery or finance writes',async()=>{
+ const {checkJobsImportCapacity}=await import('../functions/_lib/vistos-import-capacity.js');
+ const limits={core:500000000,archive:8000000000,audit:4000000000};
+ const contract={revision:'mapping-unchanged',capacityEvidence:{approvedAt:'2026-12-05T19:00:00Z',estimateEvidenceId:'fixture-fixed-capacity',
+   domains:Object.fromEntries(Object.entries(limits).map(([domain,maxSizeBytes])=>[domain,{maxSizeBytes}]))}};
+ const before=JSON.stringify(contract),sizes={core:350000000,archive:7100000000,audit:3200000000},probes=[];
+ const binding=domain=>({prepare:()=>({all:async()=>{probes.push(domain);return {meta:{size_after:sizes[domain]}};}})});
+ const env={VISTOS_STORAGE_MODE:'shared',D1_CAPACITY_BLOCK_BULK_WRITES:'true',VISTOS_JOBS_BULK_IMPORT_APPROVED:'true',
+   DB_CORE:binding('core'),DB_ARCHIVE:binding('archive'),DB_AUDIT:binding('audit'),
+   DB_VISTOS_ARCHIVE:{prepare(){throw Error('Shared capacity must not measure the partial migration target');}}};
+ const readiness=(plan=contract)=>capacityContractStatus(plan,Object.fromEntries(Object.entries(sizes).map(([domain,sizeBytes])=>[domain,{sizeBytes}])));
+ const status=readiness(),measured=await checkJobsImportCapacity(env,contract,{entity:'ServiceList'});
+ assert.equal(status.allowed,true);assert.equal(Object.hasOwn(contract.capacityEvidence,'autoRecovery'),false);
+ assert.equal(status.autoRecoveryApprovedAt,null);assert.equal(status.autoRecoveryEvidenceId,null);
+ assert.deepEqual(probes,['core','archive','audit']);
+ for(const [domain,limit]of Object.entries(limits)){
+   assert.equal(status.domains[domain].recoveryMaxSizeBytes,null);
+   assert.equal(status.domains[domain].maxSizeBytes,limit);
+   assert.equal(measured[domain].maxSizeBytes,limit);
+   assert.equal(status.domains[domain].headroomBytes,limit-sizes[domain]-1000000);
+   const original=sizes[domain];
+   sizes[domain]=limit-1000001;
+   assert.equal(readiness().allowed,true);
+   await checkJobsImportCapacity(env,contract,{entity:'ServiceListItem'});
+   sizes[domain]=limit-1000000;
+   assert.equal(readiness().domains[domain].code,'vistos_target_capacity_exceeded');
+   await assert.rejects(checkJobsImportCapacity(env,contract,{entity:'ServiceListItem'}),e=>e.code==='vistos_target_capacity_exceeded',domain);
+   sizes[domain]=original;
+ }
+ // Readiness uses a 1 MB minimum; a concrete pending write must reserve its
+ // larger measured size and recheck the same fixed ceiling before committing.
+ sizes.archive=limits.archive-5000000;
+ assert.equal(readiness().allowed,true);
+ await checkJobsImportCapacity(env,contract,{entity:'ServiceList',reserveBytes:4999999});
+ await assert.rejects(checkJobsImportCapacity(env,contract,{entity:'ServiceList',reserveBytes:5000000}),e=>e.code==='vistos_target_capacity_exceeded');
+ const tooLarge=structuredClone(contract);tooLarge.capacityEvidence.domains.archive.maxSizeBytes=9000000000;
+ assert.equal(readiness(tooLarge).domains.archive.code,'vistos_capacity_plan_unverified');
+ await assert.rejects(checkJobsImportCapacity(env,tooLarge,{entity:'ServiceList'}),e=>e.code==='vistos_capacity_plan_unverified');
+ await assert.rejects(checkJobsImportCapacity(env,contract,{entity:'Payment'}),e=>e.code==='d1_bulk_capacity_blocked');
+ assert.equal(JSON.stringify(contract),before,'Capacity checks must not rewrite the approval or mapping revision');
+});
+
 test('capacity recovery resumes the 806-job incident within explicit hard ceilings',async()=>{
  const {checkJobsImportCapacity}=await import('../functions/_lib/vistos-import-capacity.js');
  const binding=size=>({prepare:()=>({all:async()=>({meta:{size_after:size}})})});

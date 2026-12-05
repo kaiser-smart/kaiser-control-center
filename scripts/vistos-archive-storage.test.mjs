@@ -599,6 +599,56 @@ test('first isolated write marks the new archive authoritative and blocks a stal
   await assert.rejects(() => old.prepare('SELECT * FROM vistos_source_records').all(), codeMatches(/rollback|reconciliation|authoritative/));
 });
 
+test('abandoning an incomplete copy preserves its evidence and safely restores the unchanged source authority', async t => {
+  const f = fixture(); t.after(() => f.close());
+  const original = snapshot(f.source);
+  const partial = await advance(f, await begin(f), 'copy');
+  assert.equal(partial.tables[0].copiedRows, 2);
+  assert.notEqual(partial.tables[0].copyHash, partial.tables[0].verifyHash);
+  const copiedData = snapshot(f.target);
+  const before = { ...f.target.sqlite.prepare("SELECT * FROM vistos_archive_migration_state WHERE id='active'").get() };
+  assert.equal(before.writes_started_at, null);
+  const abandon = f.target.sqlite.prepare(`UPDATE vistos_archive_migration_state
+    SET phase='abandoned',revision=revision+1,updated_at=?
+    WHERE id='active' AND migration_id=? AND phase='copying' AND revision=?
+      AND writes_started_at IS NULL AND lease_owner IS NULL AND lease_until IS NULL`);
+  const abandonedAt = '2026-12-05T19:04:00.000Z';
+  assert.equal(abandon.run(abandonedAt, MIGRATION_ID, before.revision - 1).changes, 0, 'a stale operator read cannot abandon a newer page');
+  f.target.sqlite.prepare("UPDATE vistos_archive_migration_state SET lease_owner='running-copy',lease_until=?").run('2026-12-05T19:05:00.000Z');
+  assert.equal(abandon.run(abandonedAt, MIGRATION_ID, before.revision).changes, 0, 'an active copy page must finish before abandonment');
+  f.target.sqlite.exec('UPDATE vistos_archive_migration_state SET lease_owner=NULL,lease_until=NULL');
+  assert.equal(abandon.run(abandonedAt, MIGRATION_ID, before.revision).changes, 1);
+  const abandoned = await getVistosArchiveMigrationStatus(f.env);
+  assert.equal(abandoned.phase, 'abandoned');
+  assert.equal(abandoned.revision, partial.revision + 1);
+  assert.deepEqual(abandoned.tables, partial.tables, 'all copied counts, cursors and content hashes remain intact');
+  assert.deepEqual({ ...f.target.sqlite.prepare("SELECT * FROM vistos_archive_migration_state WHERE id='active'").get() }, {
+    ...before, phase: 'abandoned', revision: before.revision + 1, updated_at: abandonedAt
+  });
+  assert.deepEqual(snapshot(f.source), original);
+  assert.deepEqual(snapshot(f.target), copiedData);
+
+  // Even an accidental later return to copying mode cannot resume this stale
+  // snapshot. An idempotent start only reports the terminal state.
+  assert.deepEqual(await begin(f), abandoned);
+  await assert.rejects(() => beginVistosArchiveMigration(f.env, { migrationId: `${MIGRATION_ID}-new`, now: QUIET }), codeMatches(/migration_exists/));
+  for (const phase of ['copy', 'verify']) await assert.rejects(() => advance(f, abandoned, phase), codeMatches(/phase_conflict/));
+  await assert.rejects(() => approveVistosArchiveCutover(f.env, {
+    migrationId: MIGRATION_ID, expectedRevision: abandoned.revision, now: QUIET
+  }), codeMatches(/cutover_not_verified/));
+  const isolated = createVistosIntegrationDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'isolated', VISTOS_ARCHIVE_MIGRATION_ID: MIGRATION_ID });
+  await assert.rejects(() => isolated.prepare('SELECT * FROM vistos_source_records').all(), codeMatches(/cutover_not_verified/));
+  await assert.rejects(() => isolated.prepare("UPDATE vistos_source_records SET fingerprint='forbidden-target-write'").run(), codeMatches(/cutover_not_verified/));
+
+  const shared = createVistosIntegrationDatabase({ ...f.env, VISTOS_STORAGE_MODE: 'shared', VISTOS_JOBS_RUNNER_ENABLED: 'true' });
+  assert.equal((await shared.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').first()).n, 5);
+  f.source.readOnly = false;
+  await shared.prepare("UPDATE vistos_source_records SET fields_json=? WHERE id='record-1'").bind('{"resumed":"source"}').run();
+  assert.equal((await shared.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").first()).fields_json, '{"resumed":"source"}');
+  assert.deepEqual(snapshot(f.target), copiedData, 'resumed source writes never alter the non-authoritative partial target');
+  assert.deepEqual(await getVistosArchiveMigrationStatus(f.env), abandoned, 'source resumption cannot rewrite or reset the abandoned checkpoint');
+});
+
 test('a 100-statement isolated write batch validates its marker only once', async t => {
   const f = fixture(); t.after(() => f.close());
   const state = await verified(f, await begin(f));
