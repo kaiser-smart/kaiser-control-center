@@ -82,7 +82,10 @@ function html(request, title, body, extraHeaders = {}) {
   // Keep the real origin for this same-origin consent POST without sending
   // referrers to other origins. Token, JSON and redirect responses stay private.
   headers.set('Referrer-Policy', 'same-origin');
-  headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  // Chromium also checks form-action after the consent POST redirects. Allow
+  // only ChatGPT's exact HTTPS origin; registered redirect URIs remain exact-
+  // matched on the server before consent and again during code exchange.
+  headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self' https://chatgpt.com; base-uri 'none'; frame-ancestors 'none'");
   for (const [key, value] of Object.entries(extraHeaders)) headers.set(key, value);
   return new Response(`<!doctype html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><link rel="icon" type="image/png" href="/icons/icon-192.png"><style>body{font:16px system-ui;max-width:42rem;margin:3rem auto;padding:1.2rem;line-height:1.6;color:#18232c}button{font:inherit;padding:.8rem 1.2rem;margin:.5rem .5rem .5rem 0;border:1px solid #b8c2c9;border-radius:.5rem;cursor:pointer}button[value=approve]{background:#a3ca30;color:#152000;border-color:#a3ca30}a{color:#345c06}img{max-width:16rem;max-height:5rem;object-fit:contain}</style></head><body><img src="/smart-odpady-logo.png" alt="Smart-odpady"><h1>${escape(title)}</h1>${body}</body></html>`, { status: 200, headers });
 }

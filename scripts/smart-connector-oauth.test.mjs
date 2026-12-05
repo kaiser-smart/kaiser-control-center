@@ -195,7 +195,10 @@ test('consent HTML preserves same-origin form Origin while OAuth JSON, redirects
   assert.equal(anonymous.headers.get('referrer-policy'), 'same-origin');
   const pending = await consent(ctx, clientId);
   assert.equal(pending.headers.get('referrer-policy'), 'same-origin');
-  assert.match(pending.headers.get('content-security-policy'), /form-action 'self'/);
+  const formAction = pending.headers.get('content-security-policy').split(';')
+    .map(directive => directive.trim()).filter(directive => directive.startsWith('form-action '));
+  assert.deepEqual(formAction, ["form-action 'self' https://chatgpt.com"],
+    'Allow only the app and exact ChatGPT HTTPS origin, including the OAuth redirect');
   const approved = await approve(ctx, pending);
   assert.equal(approved.status, 302);
   assert.equal(approved.headers.get('referrer-policy'), 'no-referrer');
