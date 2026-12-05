@@ -29,8 +29,8 @@ export async function onRequestPost({ request, env }) {
     if (body.action === 'approve-cutover') return json(await approveVistosArchiveCutover(env, { migrationId, expectedRevision }));
     if (!['copy-page', 'verify-page'].includes(body.action)) return json({ code: 'vistos_archive_action_invalid' }, 400);
     const limit = body.limit ?? 1000, maxPages = body.maxPages ?? 1;
-    // At most 12 SQL statements per page, including first-page COUNT and empty
-    // table transitions: 50 * 12 + 200 auth/connector/error reserve = 800 < 900.
+    // At most 13 SQL statements per page, including two data INSERTs, first-page
+    // COUNT and empty transitions: 50 * 13 + 200 auth/connector/error reserve = 850 < 900.
     if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 50) return json({ code: 'vistos_archive_page_size_invalid' }, 400);
     const phase = body.action === 'copy-page' ? 'copy' : 'verify', started = Date.now();
     let revision = expectedRevision, state;
