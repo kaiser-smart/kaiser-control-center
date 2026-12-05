@@ -39,12 +39,15 @@ archive, with the existing approved limits unchanged.
    statements or apply this file to the shared source.
 2. Read back the target schema and confirm that all nine business tables are empty.
    Keep the shared source authoritative until the verified cutover below.
-3. Set the `jobs-vistos-read` rule to `inactive`. Deploy the new code and binding
+3. Deploy the new code and binding
    with `VISTOS_STORAGE_MODE=copying`,
    `VISTOS_ARCHIVE_MIGRATION_ID=vistos-archive-20261205-v1`,
    and explicitly set `VISTOS_JOBS_RUNNER_ENABLED`, `VISTOS_PAYMENT_WRITE_ENABLED`,
    and `VISTOS_JOB_EXECUTION_ENABLED` to `false`. The archive wrapper also freezes
-   manual/detail/verification writes, not just cron imports.
+   manual/detail/verification writes, not just cron imports. Verify the production
+   deployment, set `jobs-vistos-read` to `inactive`, and read back its saved status
+   before starting the migration. The rule may also be paused before deployment
+   when its write endpoint is already available.
 4. As an administrator, POST `/api/integrations/vistos/archive-migration`:
    `{"action":"start","migrationId":"vistos-archive-20261205-v1"}`.
    The server requires the paused flags, inactive rule, distinct target, matching
