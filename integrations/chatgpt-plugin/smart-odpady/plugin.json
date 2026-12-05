@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "smart-odpady",
+  "version": "1.0.0",
+  "description": "Přístup k celé aplikaci Smart-odpady: čtení, zápis, mazání a odesílání v mezích aktuálních oprávnění přihlášeného uživatele.",
+  "author": {
+    "name": "Kaiser servis"
+  },
+  "homepage": "https://smart-odpady.ai",
+  "repository": "https://github.com/kaiser-smart/kaiser-control-center",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Smart-odpady",
+        "shortDescription": "Celá aplikace: čtení a zápis",
+        "longDescription": "Propojení celé aplikace Smart-odpady s ChatGPT. Katalog skutečných operací pokrývá zaměstnance, uživatele, vozidla, svozové trasy, zakázky, pohledávky, datové schránky, poštu, dokumenty, docházku, pneumatiky, reporty, automatizace a nastavení. Každá operace používá existující oprávnění a pravidla aplikace. Podporuje čtení, zápis, mazání, přílohy i výslovně zadané odesílání. Přihlášení probíhá přes účet Smart-odpady.",
+        "developerName": "Kaiser servis",
+        "category": "Business & Operations",
+        "capabilities": [],
+        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/favicon.png",
+        "defaultPrompt": "Zkontroluj můj přístup do Smart-odpady a ukaž dostupné moduly."
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "name": "smart-odpady",
-  "version": "0.1.902",
+  "version": "0.1.903",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,7 @@
     "test:theme-settings": "node --test scripts/theme-settings.test.mjs",
     "test:auth-session": "node scripts/auth-session.test.mjs",
     "dev": "node scripts/serve.mjs",
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/generate-smart-connector-catalog.mjs --check && node scripts/build.mjs",
     "build:sites": "node scripts/build.mjs && node scripts/build-sites.mjs",
     "deploy:pages:production": "node scripts/deploy-pages-production.mjs",
     "deploy:pages:production:check": "node scripts/deploy-pages-production.mjs --check-only",
@@ -57,7 +57,8 @@
     "test:vehicle-map:icons:browser": "node scripts/vehicle-map/icon-assignment.browser.test.mjs",
     "test:vehicle-map:markers": "node scripts/vehicle-map/marker-visibility.test.mjs && node scripts/vehicle-map/speed-label.test.mjs",
     "test:vehicle-map:markers:browser": "node scripts/vehicle-map/marker-visibility.browser.test.mjs",
-    "test:vistos-jobs:browser": "node scripts/vistos-jobs-browser.test.mjs && node scripts/vistos-job-detail-browser.test.mjs"
+    "test:vistos-jobs:browser": "node scripts/vistos-jobs-browser.test.mjs && node scripts/vistos-job-detail-browser.test.mjs",
+    "test:smart-connector": "node scripts/generate-smart-connector-catalog.mjs --check && node --test scripts/smart-connector-*.test.mjs"
   },
   "engines": {
     "node": ">=18"

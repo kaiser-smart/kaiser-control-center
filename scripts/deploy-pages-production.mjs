@@ -159,6 +159,7 @@ const version = packageVersion();
 const backupDate = localRelease?.buildDate || buildDate();
 
 runVisible("node", ["scripts/check-syntax.mjs"]);
+runVisible("npm", ["run", "test:smart-connector"]);
 runVisible("node", ["--test", "scripts/theme-settings.test.mjs"]);
 runVisible("node", ["scripts/global-search.test.mjs"]);
 runVisible("node", ["scripts/version-module-imports.test.mjs"]);
