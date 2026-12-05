@@ -16,7 +16,10 @@ for(const role of ['admin','management','kancelar','garazmistr','dispecer','ridi
 }
 assert.ok(searchNavigation(admin,'vozidla').some(i=>i.route==='/vozovy-park'));
 assert.ok(searchNavigation(admin,'zakazky').some(i=>i.route==='/zakazky'));
-assert.equal(searchNavigation({...admin,permissions:[{moduleId:'jobs',action:'view',allowed:false}]},'zakazky').length,0);
+const deniedJobs={...admin,permissions:[{moduleId:'jobs',action:'view',allowed:false}]};
+assert.ok(searchNavigation(deniedJobs,'zakazky').some(i=>i.route==='/zakazky'),'active admin retains full module access');
+assert.equal(searchNavigation({...deniedJobs,role:'management'},'zakazky').length,0,'explicit denial remains effective for non-admin roles');
+assert.equal(searchNavigation({...deniedJobs,active:false},'zakazky').length,0,'disabled admin has no navigation access');
 assert.ok(searchNavigation(admin,'nepritomnost').length);
 assert.ok(searchNavigation(admin,'kalendar nepritomnosti').length);
 assert.equal(searchNavigation(reader,'ke schvaleni').length,0);
