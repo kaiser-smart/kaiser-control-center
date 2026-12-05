@@ -12,6 +12,10 @@
 
 Připojení používá existující přihlášení Smart-odpady a stránku souhlasu. Nevyžaduje nový účet u externího poskytovatele ani kopírování hesla/API klíče do chatu. Plugin přebírá současné ikony aplikace: velké logo a menší ikonu pro composer. Autorizační stránka obsahuje plné logo Smart-odpady a favicon.
 
+Pro přímé použití v cloudovém chatu vytvořte v administraci ChatGPT **Plugins → Add → Create MCP plugin** nad uvedeným MCP URL, zvolte OAuth a Dynamic Client Registration (DCR). Ověřte automaticky zjištěný issuer a všechny tři OAuth endpointy. Pro úplný přístup nastavte rozsahy `smart:read smart:write offline_access`; stále platí aktuální aplikační oprávnění uživatele. Jako ikonu lze nahrát `integrations/chatgpt-plugin/smart-odpady/assets/logo.png`. Samotné uložení přenosného ZIP balíčku nemusí vytvořit cloudové připojení a může být v katalogu označeno pouze pro desktopovou aplikaci.
+
+ChatGPT může spojit základní, výchozí a nástrojové scopes bez odstranění duplicit. OAuth proto opakované známé scopes normalizuje na jedinečný seznam. Neznámé scopes ani požadavek bez `smart:read` nepřijímá.
+
 ## Rozsah
 
 Katalog generovaný ze skutečných Pages API handlerů zahrnuje uživatelské operace celé aplikace. V době prvního vydání obsahuje 366 operací. Zahrnuje i reexportované routy a polymorfní příkazy pošty/datových schránek. `smart_odpady_list_operations` vrací aktuální přehled; `smart_odpady_get_operation` poskytuje skutečnou metodu, cestu, parametry, názvy vstupních polí, příkazy a původ v kódu. Zjištěné názvy polí nejsou úplným validačním schématem: povinnosti, typy a obchodní pravidla nadále určuje původní handler.

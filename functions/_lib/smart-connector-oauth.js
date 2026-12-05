@@ -157,9 +157,11 @@ async function activeUser(env, id) {
   return isUserActive(user) ? user : null;
 }
 function scopes(value) {
-  const values = String(value).split(' ').filter(Boolean);
+  // OAuth scopes form a set. ChatGPT can concatenate base, default and tool
+  // scopes, so normalize repeats while still rejecting every unknown scope.
+  const values = [...new Set(String(value).split(' ').filter(Boolean))];
   requireValue(values.length > 0 && values.length <= SMART_CONNECTOR_SCOPES.length &&
-    values.includes('smart:read') && new Set(values).size === values.length &&
+    values.includes('smart:read') &&
     values.every(scope => SMART_CONNECTOR_SCOPES.includes(scope)), 'invalid_scope');
   return values.join(' ');
 }
