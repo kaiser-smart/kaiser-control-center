@@ -73,19 +73,28 @@ archive, with the existing approved limits unchanged.
    Financial and execution writer flags retain their previous settings. Confirm
    a new successful job run, checkpoint progress, and target capacity readback.
 
-Each page is bounded to 1,000 rows and an actual 2 MB UTF-8 JSON payload, including
-escapes and array framing. A larger page is shortened by bytes as needed. SQLite
+Each page is bounded to 1,000 rows and a total of 4 MB of raw column data and
+serialized UTF-8 payloads. It uses at most two JSON parameters, each at most
+2,000,000 bytes including escapes, commas and its own array framing. Individual
+raw and serialized rows also retain the 2 MB bound. A larger page is shortened
+to an ordered prefix; rows are never reordered to fill a parameter. SQLite
 integers outside the exactly representable JavaScript range are rejected before
-reading their numeric values. A single `json_each` insert preserves column values;
-the copy never parses text JSON fields into objects. At most 50 pages are accepted
+reading their numeric values. Each `json_each` insert preserves column values;
+the copy never parses text JSON fields into objects. One or two INSERTs and the
+checkpoint share the same target transaction. Verification independently bounds
+the target mirror as well as the source page. At most 50 pages are accepted
 in one request, with a 15-second loop deadline. A target transaction commits the copied rows and
 cursor together and releases its owner lease atomically, protected by the same
 revision and owner comparison. The response is the acknowledged committed state;
 an uncertain commit still requires a fresh status read before retrying. Independent
 freeze reads and source/target schema reads run concurrently on every page.
-Each page executes at most 12 SQL statements, including first-page counts and
+Each page executes at most 13 SQL statements, including two data INSERTs, first-page counts and
 empty-table transitions. Fifty pages plus a 200-statement reserve for authentication,
-connector bookkeeping and error cleanup stay within 800 statements per request.
+connector bookkeeping and error cleanup stay within 850 statements per request.
+Cloudflare's [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+allow a 50 MB aggregate query result while retaining the 2 MB string/row limit.
+Raw source and mirror fetches remain bounded to 4 MB of column data; transport
+JSON escaping and field names add overhead below that aggregate result ceiling.
 The migration has a 7 GB target ceiling with a measured reserve. It never deletes or
 updates a source row. Do not perform out-of-band source SQL writes during the
 frozen interval; such changes invalidate the verified snapshot.
