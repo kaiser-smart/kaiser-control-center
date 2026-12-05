@@ -234,6 +234,40 @@ test('a failed target page rolls back its rows and checkpoint and can safely res
   assert.deepEqual(snapshot(f.target), snapshot(f.source));
 });
 
+test('actual migration metadata queries walk each table primary key without sorting CASE aliases', async t => {
+  const f = fixture(); t.after(() => f.close());
+  // Every table needs a nonempty page and a resumed keyset query. This expired
+  // source lease is data to preserve and cannot permit an active source writer.
+  f.source.sqlite.prepare('INSERT INTO vistos_sync_entity_locks VALUES (?,?,?)')
+    .run('finished-plan-fixture', 'finished-writer', '2026-12-01T00:00:00.000Z');
+  const original = snapshot(f.source);
+  const state = await copied(f, await begin(f));
+  const queries = f.source.calls.filter(call => call.sql.includes('AS _migration_bytes'));
+  for (const table of state.tables) {
+    const tableQueries = queries.filter(call => call.sql.includes(`FROM "${table.name}" `));
+    assert.ok(tableQueries.some(call => !call.sql.includes(' WHERE (')), `${table.name}: initial page is exercised`);
+    assert.ok(tableQueries.some(call => call.sql.includes(' WHERE (')), `${table.name}: resumed keyset page is exercised`);
+    for (const call of tableQueries) {
+      assert.match(call.sql, /CASE WHEN .*THEN NULL ELSE/s, 'unsafe integer protection must remain in the actual query');
+      const plan = f.source.sqlite.prepare(`EXPLAIN QUERY PLAN ${call.sql}`).all(...call.values).map(row => row.detail).join('\n');
+      assert.doesNotMatch(plan, /TEMP B-TREE/i, `${table.name}: LIMIT must not require sorting all remaining source rows`);
+      assert.match(plan, /USING (?:COVERING )?INDEX sqlite_autoindex_/i, `${table.name}: metadata must follow its primary-key index`);
+      // Reproduce the production regression using this exact emitted query:
+      // unqualified ORDER BY resolves to the safety CASE aliases, losing order.
+      const oldSql = call.sql.replaceAll(`"${table.name}".`, '');
+      const oldPlan = f.source.sqlite.prepare(`EXPLAIN QUERY PLAN ${oldSql}`).all(...call.values).map(row => row.detail).join('\n');
+      assert.match(oldPlan, /TEMP B-TREE/i, `${table.name}: the fixture must detect the original full-sort regression`);
+      assert.deepEqual(f.source.sqlite.prepare(call.sql).all(...call.values), f.source.sqlite.prepare(oldSql).all(...call.values),
+        `${table.name}: qualifying the order must preserve candidates and existing cursor/hash order`);
+    }
+  }
+  assert.equal(new Set(state.tables.map(table => table.name)).size, 9);
+  assert.deepEqual(snapshot(f.target), original);
+  const checked = await verified(f, state);
+  assert.equal(checked.phase, 'verified');
+  assert.deepEqual(snapshot(f.source), original);
+});
+
 test('a bulk page copies 1000 rows with one data insert and preserves exact JSON text and SQL types', async t => {
   const f = fixture(); t.after(() => f.close());
   const exactJson = '{ "integer":9007199254740993123456789, "decimal":1.2300000000000000000000001, "negative":-0, "escaped":"\\\\u0041", "null":null }';
