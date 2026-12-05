@@ -2,6 +2,7 @@ import { DEFAULT_USERS } from "./default-users.js";
 import { CONTACT_USERS } from "./contact-users.js";
 import { listStoredUsers } from "./users-store.js";
 import { hasPermission, isUserActive } from "../../src/permissions.js";
+import { smartConnectorActor } from "./smart-connector-actor.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -324,12 +325,15 @@ export async function verifySession(env, request) {
 }
 
 export async function currentUser(env, request, options = {}) {
-  const session = await verifySession(env, request);
+  const connectorIdentity = smartConnectorActor(request);
+  const session = connectorIdentity || await verifySession(env, request);
   if (!session) {
     return null;
   }
 
-  const users = await getUsers(env, options);
+  // Connector requests always re-read the live directory and fail closed. A role
+  // change or disabled user applies immediately, even while the OAuth token lives.
+  const users = await getUsers(env, connectorIdentity ? { ...options, strict: true } : options);
   const user = users.find((item) => item.id === session.sub);
 
   if (!isUserActive(user)) {

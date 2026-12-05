@@ -1,0 +1,338 @@
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const OUTPUT = 'functions/_lib/smart-connector-catalog.generated.js';
+const METHOD_NAMES = { Get: 'GET', Post: 'POST', Put: 'PUT', Patch: 'PATCH', Delete: 'DELETE', Head: 'HEAD', Options: 'OPTIONS' };
+
+// onRequest handlers need an explicit method contract; new generic handlers fail
+// generation until someone reviews their dispatch and authentication.
+const GENERIC_METHODS = {
+  '/api/data-box-plus/internal-daily-digest': ['POST'],
+  '/api/data-box-plus/daily-digest-resend': ['GET', 'POST'],
+  '/api/data-box-plus/digest-links/revoke': ['POST'],
+  '/api/forpsi/oauth/access': ['GET', 'POST']
+};
+
+// These are transport/automation entrypoints, not user operations. Never mint
+// internal service credentials or turn a connector actor into a webhook sender.
+const EXCLUDED_EXACT = {
+  '/api/me': 'Browser-cookie session status; connector identity is provided by smart_odpady_status and /api/ai/user/me.',
+  '/api/forpsi/analysis': 'Server-to-server OpenAI analysis proxy; requires a separate service credential.',
+  '/api/repair/runner': 'Automation runner; requires a separate service credential.',
+  '/api/vehicle-tracking/driver-rating-evidence': 'Automation evidence collector; requires a separate service credential.',
+  '/api/receivables/kb/oauth/callback': 'Browser OAuth callback, not an interactive API operation.',
+  '/api/receivables/kb/oauth/registration-back': 'Browser bank-registration callback, not an interactive API operation.'
+};
+const REJECTED_METHODS = new Map([
+  ...['analysis', 'brain', 'mail', 'personal-settings', 'send', 'setup'].map(name =>
+    [`GET /api/forpsi/${name}`, 'The exported GET handler always returns HTTP 405.']),
+  ['GET /api/receivables/kb/oauth/state', 'The exported GET handler always returns HTTP 405.']
+]);
+
+// Credentials/session creation and read endpoints that intentionally persist
+// business state must never enter the read-only MCP tool merely because of GET.
+const READ_WITH_EFFECTS = new Map([
+  ['GET /api/ai/elevenlabs/signed-url', 'Creates an ElevenLabs conversation capability and records an AI action.']
+]);
+
+// Mixed command endpoints are conservatively classified by their strongest
+// supported effect. The original handler still validates the selected command.
+const SEND_PATTERNS = [
+  /^\/api\/(?:ai\/)?absence(?:-requests)?(?:\/|$)/,
+  /^\/api\/employee-medical-exams\/send-reminders$/,
+  /^\/api\/employees\/\{id\}\/medical-exam-request$/,
+  /^\/api\/customer-messages$/,
+  /^\/api\/version-news\/notify$/,
+  /^\/api\/forpsi\/(?:send|brain)$/,
+  /^\/api\/driver-reports$/,
+  /^\/api\/ai\/elevenlabs\/sarlota-voice-write-test$/,
+  /^\/api\/rcs-sms-autopilot\/\{id\}\/review-send$/,
+  /^\/api\/data-box(?:-plus)?\/messages\/\{id\}\/(?:reply|email|instruction)$/,
+  /^\/api\/data-box-plus\/drafts\/\{id\}\/send$/,
+  /^\/api\/data-box-plus\/daily-digest-resend$/,
+  /^\/api\/data-box\/actions\/\{id\}\/confirm$/,
+  /^\/api\/data-box-plus\/recommendations\/\{id\}\/confirm$/,
+  /^\/api\/ds\/rules\/run$/,
+  /^\/api\/modules\/\{moduleKey\}\/rules\/run$/,
+  /^\/api\/collection-routes\/test-notifications(?:\/\{jobId\}\/(?:process|retry-failures))?$/,
+  /^\/api\/collection-routes\/(?:test-incidents\/\{incidentId\}\/(?:workflow|reply)|incidents\/\{incidentId\}\/actions)$/,
+  /^\/api\/feedback-cases\/\{id\}\/(?:reply|codex)$/,
+  /^\/api\/driver-reports\/\{id\}\/(?:handoff-patrik|schedule-service)$/,
+  /^\/api\/receivables\/vistos\/payment-transfers\/(?:submit|\{id\}\/correction-submit)$/
+];
+
+const MODULE_NAMES = {
+  'absence': 'Zaměstnanci a absence', 'ai': 'Šarlota a AI', 'ccs-fuel': 'Tankování CCS',
+  'collection-routes': 'Trasy svozu', 'customer-messages': 'Zákaznické zprávy',
+  'data-box': 'Datové schránky', 'data-box-plus': 'Datové schránky Plus',
+  'driver-reports': 'Hlášení řidičů', 'feedback': 'Připomínky', 'fleet': 'Vozový park',
+  'forpsi': 'Firemní pošta', 'integrations': 'Integrace', 'jobs': 'Zakázky',
+  'modules': 'Pravidla modulů', 'notifications': 'Oznámení', 'receivables': 'Pohledávky',
+  'rcs-sms-autopilot': 'RCS a SMS', 'self-repair': 'Samoopravy', 'settings': 'Nastavení',
+  'tyres': 'Pneumatiky', 'users': 'Uživatelé', 'vehicle-tracking': 'Sledování vozidel'
+};
+
+const VISTOS_QUERIES = {
+  'jobs-list': ['q', 'period', 'from', 'to', 'status', 'driver', 'customer', 'vehicle', 'quality', 'pageSize', 'page', 'sort'],
+  'job-detail': ['itemsPage'], 'job-history': ['before'], 'transfer-list': ['status', 'page']
+};
+const VISTOS_BODIES = {
+  'integration-sync': ['entity', 'mode'], 'preferences': ['columns'],
+  'transfer-preview': ['ids'], 'transfer-submit': ['ids', 'fingerprint'],
+  'transfer-correction-preview': ['operation', 'amount', 'invoiceSourceId', 'reason'],
+  'transfer-correction-submit': ['operation', 'amount', 'invoiceSourceId', 'reason', 'fingerprint'],
+  'allocation-confirm': ['allocationId', 'invoiceSourceId', 'companyId', 'currencyId', 'amount', 'bankAccount', 'revision'],
+  'execution-confirm': []
+};
+
+const normalize = path => path.split(sep).join('/');
+const unique = values => [...new Set(values)].sort();
+
+export async function listApiFiles(root = ROOT) {
+  const found = [];
+  async function visit(directory) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory()) await visit(path);
+      else if (entry.isFile() && entry.name.endsWith('.js')) found.push(normalize(relative(root, path)));
+    }
+  }
+  await visit(resolve(root, 'functions/api'));
+  return found.sort();
+}
+
+export function routePath(source) {
+  return '/' + source.replace(/^functions\//, '').replace(/\.js$/, '')
+    .replace(/\/index$/, '').replace(/\[\[([^\]]+)\]\]/g, '{$1*}').replace(/\[([^\]]+)\]/g, '{$1}');
+}
+
+export function exclusionReason(source, path) {
+  if (source.split('/').some(part => part.startsWith('_'))) return 'Cloudflare helper file; not an HTTP endpoint.';
+  if (/^\/api\/(?:smart-connector|smart-mcp)(?:\/|$)/.test(path)) return 'Connector transport must not recursively invoke itself.';
+  if (/^\/api\/auth(?:\/|$)/.test(path)) return 'Interactive login/logout transport; the connector uses its own OAuth flow.';
+  if (/^\/api\/(?:public|voice|twilio)(?:\/|$)/.test(path) || /^\/api\/communication\/(?:inbound-email|twilio)(?:\/|$)/.test(path))
+    return 'Public/provider webhook transport; not an authenticated user operation.';
+  if (path.split('/').some(part => part === 'internal' || part.startsWith('internal-') || part.endsWith('-internal')))
+    return 'Internal cron/service endpoint; user-facing alternatives retain their own authorization.';
+  return EXCLUDED_EXACT[path] || null;
+}
+
+export function exportedMethods(sourceText, path) {
+  const names = new Set();
+  for (const match of sourceText.matchAll(/\bexport\s+(?:async\s+)?(?:function|const|let)\s+(onRequest(?:Get|Post|Put|Patch|Delete|Head|Options)?)\b/g)) names.add(match[1]);
+  for (const match of sourceText.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+    for (const item of match[1].split(',')) {
+      const exported = item.trim().split(/\s+as\s+/).at(-1);
+      if (/^onRequest(?:Get|Post|Put|Patch|Delete|Head|Options)?$/.test(exported)) names.add(exported);
+    }
+  }
+  const result = [];
+  for (const name of names) {
+    if (name === 'onRequest') {
+      if (!GENERIC_METHODS[path]) throw new Error(`Review HTTP methods for new generic handler ${path} before exposing it through the connector.`);
+      result.push(...GENERIC_METHODS[path].map(method => ({ method, exportName: name })));
+    } else result.push({ method: METHOD_NAMES[name.slice('onRequest'.length)], exportName: name });
+  }
+  return result.sort((a, b) => a.method.localeCompare(b.method));
+}
+
+function methodSection(text, exportName) {
+  const starts = [...text.matchAll(/\bexport\s+(?:async\s+)?(?:function|const|let)\s+(onRequest\w*)\b/g)];
+  const match = starts.find(item => item[1] === exportName);
+  if (!match) return text;
+  const next = starts.find(item => item.index > match.index);
+  const section = text.slice(match.index, next?.index ?? text.length);
+  // An exported alias delegates to a named function declared earlier.
+  const alias = section.match(/^export\s+const\s+onRequest\w*\s*=\s*(\w+)\s*;/);
+  if (alias) {
+    const fn = new RegExp(`(?:async\\s+)?function\\s+${alias[1]}\\s*\\(`).exec(text);
+    if (fn) return text.slice(fn.index, match.index) + section;
+  }
+  return section;
+}
+
+function queryHints(text) {
+  const names = [];
+  for (const match of text.matchAll(/\.searchParams\.(?:get|getAll|has)\(\s*['"]([^'"]+)['"]/g)) names.push(match[1]);
+  const aliases = [...text.matchAll(/\b(\w+)\s*=\s*(?:new URL\([^;\n]+?\)|\w+)\.searchParams\b/g)].map(match => match[1]);
+  for (const alias of aliases) {
+    const pattern = new RegExp(`\\b${alias}\\.(?:get|getAll|has)\\(\\s*['"]([^'"]+)['"]`, 'g');
+    for (const match of text.matchAll(pattern)) names.push(match[1]);
+  }
+  return unique(names);
+}
+
+function bodyHints(text) {
+  const fields = [];
+  for (const match of text.matchAll(/\b(?:payload|body|input|command|rawPayload)\s*(?:\?\.|\.)(\w+)/g)) {
+    if (match[1] && !['length', 'getReader'].includes(match[1])) fields.push(match[1]);
+  }
+  // Presence checks and direct destructuring are additional verifiable hints.
+  for (const match of text.matchAll(/Object\.(?:hasOwn|prototype\.hasOwnProperty\.call)\(\s*(?:payload|body|input|command)\s*,\s*['"]([^'"]+)['"]/g)) fields.push(match[1]);
+  return unique(fields.filter(field => /^[A-Za-z_$][\w$]*$/.test(field)));
+}
+
+function formHints(text) {
+  return unique([...text.matchAll(/\b(?:form|formData)\.(?:get|getAll|has)\(\s*['"]([^'"]+)['"]/g)].map(match => match[1]));
+}
+
+function permissionHints(text) {
+  const hints = [];
+  for (const match of text.matchAll(/(?:requireUserPermission\(\s*env\s*,\s*request|hasPermission\(\s*(?:user|actor|auth\.user))\s*,\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/g))
+    hints.push({ module: match[1], action: match[2] });
+  if (/requireAdmin\(\s*env\s*,\s*request\s*\)/.test(text)) hints.push({ module: '*', action: '*' });
+  return [...new Map(hints.map(hint => [`${hint.module}:${hint.action}`, hint])).values()];
+}
+
+function commandHints(text) {
+  const result = {};
+  const add = (field, values) => { result[field] = unique([...(result[field] || []), ...values]); };
+  for (const match of text.matchAll(/\b(?:(?:payload|body|input|command)\??\.)?(action|operation|mode)\s*===?\s*['"]([^'"]+)['"]/g)) add(match[1], [match[2]]);
+  for (const match of text.matchAll(/\[([^\]]+)\]\.includes\(\s*(?:(?:payload|body|input|command)\??\.)?(action|operation|mode)\s*\)/g)) {
+    const values = [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map(item => item[1]);
+    if (values.length) add(match[2], values);
+  }
+  // Forpsi Brain validates command.operation against this exact Set.
+  const set = text.match(/const\s+allowed\s*=\s*new Set\(\[([^\]]+)\]\)/);
+  if (set && /allowed\.has\(command\.operation\)/.test(text)) add('operation', [...set[1].matchAll(/['"]([^'"]+)['"]/g)].map(item => item[1]));
+  return result;
+}
+
+function functionSection(text, name) {
+  const declarations = [...text.matchAll(/^(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/gm)];
+  const declaration = declarations.find(item => item[1] === name);
+  if (!declaration) return '';
+  return text.slice(declaration.index, declarations.find(item => item.index > declaration.index)?.index ?? text.length);
+}
+
+async function importedHelperHints(root, source, text, section, cache) {
+  const chunks = [], sources = [];
+  for (const match of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)) {
+    if (!match[2].startsWith('.')) continue;
+    const helperPath = resolve(root, dirname(source), match[2]);
+    if (!helperPath.startsWith(resolve(root, 'functions/_lib') + sep)) continue;
+    if (helperPath.endsWith(`${sep}auth.js`)) continue;
+    const called = match[1].split(',').map(value => value.trim().split(/\s+as\s+/))
+      .filter(parts => new RegExp(`\\b${parts.at(-1)}\\s*\\(`).test(section));
+    if (!called.length) continue;
+    if (!cache.has(helperPath)) cache.set(helperPath, await readFile(helperPath, 'utf8'));
+    const helperText = cache.get(helperPath);
+    for (const [name] of called) {
+      const body = functionSection(helperText, name);
+      if (body) { chunks.push(body); sources.push(normalize(relative(root, helperPath))); }
+    }
+  }
+  return { text: chunks.join('\n'), sources: unique(sources) };
+}
+
+function operationModule(path, permissions) {
+  const first = path.split('/')[2];
+  const aliases = { employees: 'absence', 'employee-medical-exams': 'absence', 'absence-requests': 'absence', 'absence-settings': 'absence', vehicles: 'fleet', ccs: 'ccs-fuel', ds: 'data-box', 'feedback-cases': 'feedback', 'feedback-case-notifications': 'feedback', 'module-feedback': 'feedback', repair: 'self-repair', 'theme-settings': 'settings', 'system-check': 'settings', 'version-news': 'settings', me: 'users', rcs: 'rcs-sms-autopilot', 'sarlota-promo': 'ai' };
+  if (first === 'ai' || first === 'forpsi' || first === 'modules') return first;
+  return aliases[first] || first || permissions.find(item => item.module !== '*')?.module || 'settings';
+}
+
+function classify(method, path, text, commands = {}) {
+  const id = `${method} ${path}`;
+  if (READ_WITH_EFFECTS.has(id)) return { action: 'write', effectNote: READ_WITH_EFFECTS.get(id) };
+  if (method === 'GET' || method === 'HEAD') return { action: 'read' };
+  if (method === 'DELETE' || /\/sarlota-smart-2-delete$/.test(path)) return { action: 'delete' };
+  if (SEND_PATTERNS.some(pattern => pattern.test(path)) || /\b(?:send(?:Absence|MedicalExam|Customer|DataBox|Feedback|Version)|dispatch[A-Z]\w*Notification)\w*\(/.test(text))
+    return { action: 'send', effectNote: 'This endpoint can send a message, notification or external submission; command-specific checks remain in the application.' };
+  if (Object.values(commands).flat().some(command => /^(?:delete|remove|discard|revoke|reset|clear|replace_draft)(?:_|$)/.test(command)) || path.endsWith('/digest-links/revoke'))
+    return { action: 'delete', effectNote: 'This mixed endpoint includes deletion, revocation, discard or replacement; treat the entire operation conservatively.' };
+  return { action: 'write' };
+}
+
+export async function buildCatalog(root = ROOT) {
+  const files = await listApiFiles(root), operations = [], exclusions = [];
+  const sourceCache = new Map();
+  for (const source of files) {
+    const text = await readFile(resolve(root, source), 'utf8'), path = routePath(source);
+    const reason = exclusionReason(source, path);
+    if (reason) { exclusions.push({ source, path, reason }); continue; }
+    const methods = exportedMethods(text, path);
+    if (!methods.length) throw new Error(`Unclassified API file has no reviewed handler: ${source}`);
+    let metadataText = text, metadataSource = source;
+    const reexport = text.match(/export\s*\{[^}]*onRequest[^}]*\}\s*from\s*['"]([^'"]+)['"]/);
+    if (reexport) {
+      metadataSource = normalize(relative(root, resolve(root, dirname(source), reexport[1])));
+      metadataText = await readFile(resolve(root, metadataSource), 'utf8');
+    }
+    for (const { method, exportName } of methods) {
+      const id = `${method} ${path}`;
+      if (REJECTED_METHODS.has(id) || method === 'OPTIONS') {
+        exclusions.push({ source, path, method, reason: REJECTED_METHODS.get(id) || 'CORS transport handler, not a user operation.' });
+        continue;
+      }
+      const section = methodSection(metadataText, exportName);
+      const helpers = await importedHelperHints(root, metadataSource, metadataText, section, sourceCache);
+      const permissions = permissionHints(section);
+      if (!permissions.length) permissions.push(...permissionHints(metadataText), ...permissionHints(helpers.text));
+      const queryParams = unique([...queryHints(metadataText), ...queryHints(helpers.text)]);
+      const bodyFields = ['GET', 'HEAD'].includes(method) ? [] : unique([...bodyHints(metadataText), ...bodyHints(helpers.text)]);
+      const formFields = ['GET', 'HEAD'].includes(method) ? [] : formHints(metadataText);
+      const notes = ['Field names are source-derived hints, not a complete schema. Required fields, types and all authorization remain enforced by the original handler.'];
+      if (helpers.sources.length) notes.push('Helper field names may describe conditional branches; do not treat them as required fields.');
+      const vistos = metadataText.match(/handleVistosRequest\(context,\s*['"]([^'"]+)['"]\)/)?.[1];
+      if (vistos) {
+        queryParams.push('company', 'installation', ...(VISTOS_QUERIES[vistos] || []));
+        if (method !== 'GET') bodyFields.push(...(VISTOS_BODIES[vistos] || []));
+        const module = vistos.startsWith('transfer') || vistos === 'allocation-confirm' ? 'receivables' : vistos.startsWith('integration') ? 'integrations' : 'jobs';
+        const action = vistos === 'allocation-confirm' || module === 'integrations' || vistos === 'execution-confirm' ? 'manage' : ['transfer-preview', 'transfer-submit'].includes(vistos) || vistos.startsWith('transfer-correction') ? 'vistos_write' : 'view';
+        permissions.push({ module, action });
+        notes.push('Delegates to functions/_lib/vistos-jobs-api.js; company scope and explicit finance, personal-data and Vistos-write grants are checked there.');
+      }
+      if (/require(?:\w+)\(/.test(section) && !permissions.length) notes.push('Authorization is delegated to the application helper; absence of permission hints is not an unrestricted grant.');
+      const commands = ['GET', 'HEAD'].includes(method) ? {} : commandHints(metadataText + '\n' + helpers.text);
+      const module = operationModule(path, permissions), effect = classify(method, path, section, commands);
+      const bodyEncoding = ['GET', 'HEAD'].includes(method) ? 'none' : /\.formData\(|boundedForm\(/.test(metadataText) ? (/readJson\(|request\.json\(|JSON\.parse\(/.test(metadataText) ? 'json-or-multipart' : 'multipart') : 'json';
+      const verbs = { read: 'Čtení', write: 'Zápis', delete: 'Smazání', send: 'Odeslání nebo změna s oznámením' };
+      operations.push({
+        id, method, path, module, summary: `${verbs[effect.action]} · ${MODULE_NAMES[module] || module} · ${path}`,
+        source, pathParams: [...path.matchAll(/\{([^}]+)\}/g)].map(match => match[1]),
+        queryParams: unique(queryParams), bodyFields: unique(bodyFields), bodyEncoding,
+        ...(formFields.length ? { formFields } : {}), permissions, permissionsMode: 'handler-enforced',
+        ...(helpers.sources.length ? { helperSources: helpers.sources } : {}),
+        ...(Object.keys(commands).length ? { commandValues: commands } : {}),
+        metadataNote: notes.join(' '), ...effect, exportName
+      });
+    }
+  }
+  operations.sort((a, b) => a.id.localeCompare(b.id));
+  const ids = operations.map(item => item.id);
+  if (new Set(ids).size !== ids.length) throw new Error('Duplicate method/path in the Smart connector catalog.');
+  return { operations, exclusions: exclusions.sort((a, b) => `${a.source} ${a.method || ''}`.localeCompare(`${b.source} ${b.method || ''}`)), sourceFileCount: files.length };
+}
+
+export function renderCatalog({ operations, exclusions, sourceFileCount }) {
+  const sources = unique(operations.map(item => item.source));
+  const imports = sources.map((source, index) => `import * as route${index} from ${JSON.stringify('../' + source.slice('functions/'.length))};`);
+  const rows = operations.map(({ exportName, ...item }) => `  Object.freeze({ ...${JSON.stringify(item)}, handler: route${sources.indexOf(item.source)}.${exportName} })`);
+  return [
+    '// Generated by scripts/generate-smart-connector-catalog.mjs. Do not edit by hand.',
+    '// Static imports preserve Cloudflare bundling and the application\'s actual authorization/validation.',
+    ...imports, '', `export const SMART_API_SOURCE_FILE_COUNT = ${sourceFileCount};`,
+    `export const SMART_EXCLUDED_ROUTES = Object.freeze(${JSON.stringify(exclusions, null, 2)});`,
+    '', 'export const SMART_OPERATIONS = Object.freeze([', rows.join(',\n'), ']);', ''
+  ].join('\n');
+}
+
+export async function generateCatalog({ root = ROOT, check = false } = {}) {
+  const catalog = await buildCatalog(root), rendered = renderCatalog(catalog), output = resolve(root, OUTPUT);
+  if (check) {
+    let existing;
+    try { existing = await readFile(output, 'utf8'); } catch { existing = ''; }
+    if (existing !== rendered) throw new Error('Smart connector catalog is stale. Run node scripts/generate-smart-connector-catalog.mjs and review the changed operations.');
+  } else await writeFile(output, rendered);
+  return catalog;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args.some(arg => arg !== '--check')) throw new Error('Usage: node scripts/generate-smart-connector-catalog.mjs [--check]');
+  const catalog = await generateCatalog({ check: args.includes('--check') });
+  console.log(`Smart connector catalog ${args.includes('--check') ? 'verified' : 'generated'}: ${catalog.operations.length} operations from ${catalog.sourceFileCount} API files; ${catalog.exclusions.length} documented exclusions.`);
+}

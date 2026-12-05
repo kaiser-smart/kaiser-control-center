@@ -1,0 +1,65 @@
+# Smart-odpady: konektor celé aplikace pro ChatGPT
+
+## Připojení
+
+- MCP: `https://smart-odpady.ai/smart-mcp`, Streamable HTTP, JSON-RPC POST.
+- OAuth issuer: `https://smart-odpady.ai/smart-oauth`.
+- Resource metadata: `https://smart-odpady.ai/.well-known/oauth-protected-resource/smart-mcp`.
+- Authorization metadata: `https://smart-odpady.ai/.well-known/oauth-authorization-server/smart-oauth`.
+- OAuth klient: DCR, PKCE S256, `token_endpoint_auth_method=none`.
+- Rozsah připojení: `smart:read smart:write offline_access`.
+- Balíček pluginu: `integrations/chatgpt-plugin/smart-odpady`.
+
+Připojení používá existující přihlášení Smart-odpady a stránku souhlasu. Nevyžaduje nový účet u externího poskytovatele ani kopírování hesla/API klíče do chatu. Plugin přebírá současné ikony aplikace: velké logo a menší ikonu pro composer. Autorizační stránka obsahuje plné logo Smart-odpady a favicon.
+
+## Rozsah
+
+Katalog generovaný ze skutečných Pages API handlerů zahrnuje uživatelské operace celé aplikace. V době prvního vydání obsahuje 366 operací. Zahrnuje i reexportované routy a polymorfní příkazy pošty/datových schránek. `smart_odpady_list_operations` vrací aktuální přehled; `smart_odpady_get_operation` poskytuje skutečnou metodu, cestu, parametry, názvy vstupních polí, příkazy a původ v kódu. Zjištěné názvy polí nejsou úplným validačním schématem: povinnosti, typy a obchodní pravidla nadále určuje původní handler.
+
+Konektor nepřiděluje další aplikační práva. Čtení i zápis běží pod identitou připojeného uživatele; specializované granty, firemní scope, existující potvrzení a provozní přepínače zůstávají platné. Například samostatná oprávnění Vistos nelze obejít obecným OAuth scope.
+
+Hranice současné aplikace: moduly **Servis vozidel** (`service-maintenance`) a **Odběrové trasy** (`sampling-routes`) jsou připravené frontendové obrazovky bez provozního backendu. Část vozového parku rovněž popisuje jen plánované API kontrakty, které server neimplementuje (například vytvoření/mazání vozidla, závady, servisní záznamy a dokumenty vozidla). Konektor zpřístupňuje existující skutečné operace; tyto chybějící produktové funkce nevydává za funkční CRUD.
+
+Z katalogu jsou důvodově vyřazeny pouze infrastrukturní endpointy (přihlášení prohlížeče, webhooks, callbacky, cron a interní služby), pomocné soubory a metody vracející vždy 405. `/api/me` vyžaduje webovou session; stejnou identitu konektor poskytuje přes `smart_odpady_status`. Úplný seznam výjimek je v generovaném katalogu. Nevytváří se přístup k interním servisním tajemstvím.
+
+## Nástroje
+
+| Nástroj | Účel |
+| --- | --- |
+| `smart_odpady_status` | Připojený účet, aktuální práva, scopes a rozsah katalogu |
+| `smart_odpady_list_operations` | Vyhledání operací podle modulu, účinku a textu, stránkování |
+| `smart_odpady_get_operation` | Podrobnosti skutečné operace a vstupů |
+| `smart_odpady_read` | Čtení aplikačních dat a příloh |
+| `smart_odpady_write` | Změny dat, nastavení, přístupů a synchronizace |
+| `smart_odpady_delete` | Mazání a smíšené operace obsahující odstranění |
+| `smart_odpady_send` | Odeslání a změny s oznámením nebo jiným vnějším podáním |
+
+Smíšené endpointy jsou označené podle nejsilnějšího možného účinku. Proto například editace konceptu přes společný poštovní endpoint může patřit pod `delete`, pokud daný endpoint podporuje nahrazení původního konceptu. Každý zápis má konzervativní MCP anotaci `destructiveHint=true`; skutečné odesílání vyžaduje výslovné zadání příjemce a obsahu uživatelem.
+
+Přílohy lze předávat jako multipart textová pole a base64 soubory do celkové velikosti 4 MiB. Jedna odpověď MCP je omezená na 2 MiB. Binární přílohy lze číst po rozsazích `byteRange`; velké seznamy se čtou pomocí parametrů stránkování původního API. Hlavičky oprávnění ani URL cílového serveru nejsou uživatelským vstupem.
+
+## Zápisy, audit a opakování
+
+Každý zápis vyžaduje `requestId`. Konektor před voláním atomicky rezervuje dvojici uživatel + requestId v `DB_CORE`. Opakování stejného pokusu nevolá handler znovu; odlišná data se stejným ID jsou odmítnuta. Ukládají se pouze identifikátory, hash požadavku, čas, HTTP stav a výsledek. Těla zpráv, soubory, tokeny ani obsah požadavku se do této evidence neukládají.
+
+Výpadek po spuštění handleru nebo nejasná odpověď poskytovatele se označí `uncertain`. Stejný pokus se neopakuje; nejdříve se ověří cílový záznam čtením. Také opakované volání po potvrzeném zápisu vyžaduje readback, protože audit neuchovává osobní obsah odpovědi. Vlastní idempotence a schvalování původních modulů zůstávají v platnosti.
+
+HTTP 202 znamená pouze přijetí operace (`accepted`), nikoli její dokončení. Vrací se `readbackRequired: true`; konečný výsledek se zjistí stavovým API příslušného modulu.
+
+OAuth ukládá jen SHA-256 hashe náhodných neprůhledných tokenů. Access token trvá hodinu; grant/refresh nejvýše 30 dní. Refresh se rotuje a opakované použití zruší celý grant. Uživatel, jeho aktivita a oprávnění se načítají z aktuálního adresáře. Selhání adresáře přístup zamítne. Pro odebrání připojení je implementovaný OAuth revocation endpoint.
+
+## Nasazení a kontrola
+
+Vše běží v existující cloudové aplikaci. Není potřeba nový secret ani binding. Idempotentní inicializace vytváří pouze vlastní tabulky `smart_connector_*` v existujícím `DB_CORE`; nepřevádí obchodní data ani nemění práva uživatelů. Původní `/mcp`, `/authorize`, `/oauth/token` a globální metadata patří Forpsi a zůstávají zachována.
+
+```sh
+npm run test:smart-connector
+node scripts/auth-session.test.mjs
+node --test scripts/forpsi-oauth-pages.test.mjs
+npm run lint
+npm run build
+```
+
+Generovaný katalog je součástí repozitáře. Při změně API spusťte `node scripts/generate-smart-connector-catalog.mjs`. CI a build používají `--check`, takže nový endpoint nelze tiše vynechat. Všechny konektorové testy běží i ve stávajícím produkčním deploy guardu. Nasazení probíhá přes existující Cloudflare Git integration z aktuální čisté větve `main` a `scripts/pages-cloud-build.mjs`; guard se neobchází.
+
+Po nasazení ověřte metadata, MCP initialize/tools/list, odmítnutí neoprávněného tools/call a skutečné OAuth připojení. Úspěšný build sám o sobě nedokazuje přihlášení konkrétního uživatele. Integrační testy zápisu používají izolovanou SQLite databázi, nikoli produkční obchodní záznamy.

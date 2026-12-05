@@ -1,0 +1,29 @@
+name: Smart-odpady full application connector
+on:
+  pull_request:
+    paths:
+      - 'functions/**'
+      - 'scripts/smart-connector-*.mjs'
+      - 'scripts/generate-smart-connector-catalog.mjs'
+      - 'scripts/deploy-pages-production.mjs'
+      - 'integrations/chatgpt-plugin/**'
+      - 'src/permissions.js'
+      - 'package.json'
+      - '.github/workflows/smart-connector-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Catalog, OAuth and real API integration
+        run: npm run test:smart-connector
+      - name: Existing login and Forpsi OAuth routing
+        run: node scripts/auth-session.test.mjs && node --test scripts/forpsi-oauth-pages.test.mjs
+      - name: Syntax and application build
+        run: npm run lint && npm run build
