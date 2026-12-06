@@ -67,7 +67,7 @@ function expectedInvoice(row = {}, referenceOptions = {}) {
     invoice,
     invoiceId,
     companyId,
-    customerId: companyId ? `receivable-customer:${companyId}` : "",
+    customerId: companyId ? referenceOptions.customerIdByCompanyId?.[companyId] || `receivable-customer:${companyId}` : "",
     invoiceNumber: clean(invoice.invoiceNumber || invoiceId),
     variableSymbol: clean(invoice.variableSymbol),
     issueDate: clean(invoice.issueDate),
@@ -103,6 +103,7 @@ function addChange(changes, key, label, before, after, category) {
 
 export function buildReceivablesIncrementalDiffRow(stagingRow = {}, ledgerRow = null, referenceOptions = {}) {
   const expected = expectedInvoice(stagingRow, referenceOptions);
+  if (ledgerRow?.source_company_id && clean(ledgerRow.source_company_id) === expected.companyId) expected.customerId = clean(ledgerRow.customer_id);
   const publication = parseJson(ledgerRow?.raw_payload, {})._ledgerPublication || {};
   const holds = new Set(["disputed", "legal_handoff", "insolvency_hold"]);
   const retainedManualStatus = holds.has(clean(publication.manualStatus)) ? clean(publication.manualStatus)
@@ -159,6 +160,7 @@ export function buildReceivablesIncrementalDiffRow(stagingRow = {}, ledgerRow = 
     openAmount: expected.openAmount,
     status: expected.status,
     currency: expected.currency,
+    previousCurrency: clean(ledgerRow?.currency) || "UNKNOWN",
     quality: expected.quality,
     amountBasis: expected.amountBasis,
     sourcePaymentStatus, retainedManualStatus,
@@ -189,11 +191,12 @@ async function ledgerRowsByInvoiceIds(db, invoiceIds) {
     const chunk = invoiceIds.slice(index, index + 100);
     const placeholders = chunk.map(() => "?").join(", ");
     const result = await db.prepare(`
-      SELECT visto_invoice_id, invoice_number, variable_symbol, customer_id, issue_date, due_date,
-             total_amount, paid_amount, open_amount, currency, status, visto_branch_id,
-             customer_manager_id, customer_manager_name, data_quality_flags_json, raw_payload, updated_at
-      FROM receivable_invoices
-      WHERE visto_invoice_id IN (${placeholders})
+      SELECT i.visto_invoice_id, i.invoice_number, i.variable_symbol, i.customer_id, i.issue_date, i.due_date,
+             i.total_amount, i.paid_amount, i.open_amount, i.currency, i.status, i.visto_branch_id,
+             i.customer_manager_id, i.customer_manager_name, i.data_quality_flags_json, i.raw_payload, i.updated_at,
+             c.visto_company_id AS source_company_id
+      FROM receivable_invoices i LEFT JOIN receivable_customers c ON c.id = i.customer_id
+      WHERE i.visto_invoice_id IN (${placeholders})
     `).bind(...chunk).all();
     rows.push(...(result.results || []));
   }
@@ -237,6 +240,14 @@ export async function getReceivablesIncrementalLedgerDiff(env, options = {}) {
   ]);
   const referenceOptions = await getReceivablesFinanceReferenceOptions(env);
   const allStagingRows = allRowsResult.results || [];
+  const companyIds = [...new Set(allStagingRows.map((row) => expectedInvoice(row, referenceOptions).companyId).filter(Boolean))];
+  referenceOptions.customerIdByCompanyId = {};
+  for (let start = 0; start < companyIds.length; start += 90) {
+    const chunk = companyIds.slice(start, start + 90);
+    const customers = await db.prepare(`SELECT id, visto_company_id FROM receivable_customers
+      WHERE visto_company_id IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).all();
+    for (const customer of customers.results || []) referenceOptions.customerIdByCompanyId[clean(customer.visto_company_id)] = clean(customer.id);
+  }
   const invoiceIds = [...new Set(allStagingRows.map((row) => expectedInvoice(row, referenceOptions).invoiceId).filter(Boolean))];
   const ledgerRows = await ledgerRowsByInvoiceIds(db, invoiceIds);
   const ledgerByInvoiceId = new Map(ledgerRows.map((row) => [clean(row.visto_invoice_id), row]));

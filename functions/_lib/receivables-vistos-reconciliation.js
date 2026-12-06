@@ -10,6 +10,8 @@ const PREFIX = 'receivable-vistos-reconciliation-';
 const ORDER = [{ ColumnName: 'Id', Direction: 'asc' }];
 const OPEN_FILTER = { IsPaid: false };
 const CORE_OPEN = "(open_amount > 0 OR status NOT IN ('paid','overpaid','cancelled'))";
+const DATABASE_PHASES = new Set(['master_checks', 'core_checks', 'compare', 'merge', 'verify_core_checks']);
+const DATABASE_RUN_BUDGET_MS = 20000;
 const FIELDS = ['Id', 'InvoiceNumber', 'BankReference2', 'Customer_FK', 'CustomerBranch_FK', 'CustomerManager_FK', 'CustomerName',
   'CustomerRegNumber', 'CustomerVatNumber', 'IssuedDate', 'DueDate', 'PriceWithTax', 'AmountPaid', 'RemainToPay', 'IsPaid',
   'Currency_FK', 'Status_FK', 'Type_FK', 'Created', 'Modified'];
@@ -74,7 +76,7 @@ export function normalizeInvoiceDictionary(field, reference, rows, observedAt = 
 async function dictionary(env, session, column, field) {
   const enumType = clean(column?.EnumType), entityName = clean(column?.EntityNameType_FK);
   const reference = enumType ? { kind: 'enumeration', name: enumType } : entityName ? { kind: 'entity', name: entityName } : null;
-  if (!reference || !/^[A-Za-z][A-Za-z0-9_]{0,99}$/.test(reference.name)) return { field, status: 'unverified', reason: 'schema_reference_missing' };
+  if (!reference || !/^[A-Za-z][A-Za-z0-9_]{0,99}$/.test(reference.name)) return { field, reference: null, schemaReferenceObserved: true, status: 'unverified', reason: 'schema_reference_missing' };
   try {
     let rows;
     if (reference.kind === 'enumeration') {
@@ -371,11 +373,17 @@ export function invoiceMinorUnits(value) {
 }
 function decimal(cents) { const value = cents < 0n ? -cents : cents; return `${cents < 0n ? '-' : ''}${value / 100n}.${String(value % 100n).padStart(2, '0')}`; }
 function addMoney(left, right) { return decimal((invoiceMinorUnits(left) || 0n) + (invoiceMinorUnits(right) || 0n)); }
+function dateIdentity(value) {
+  const match = clean(value).match(/^\d{4}-\d{2}-\d{2}/);
+  if (!match) return null;
+  const parsed = new Date(`${match[0]}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === match[0] ? match[0] : null;
+}
 export function reconciliationInvoiceComparable(invoice) {
   const quality = invoice.quality || {};
   return quality.amountsKnown === true && !quality.contradictory && invoice.currencyVerified === true
     && quality.status !== 'review' && !quality.blockingFlags?.length && !invoice.sourceDetailUnavailable
-    && Boolean(clean(invoice.customerCompanyId || invoice.customerFk));
+    && Boolean(clean(invoice.customerCompanyId || invoice.customerFk)) && dateIdentity(invoice.dueDate) !== null;
 }
 function retainedManualHold(core) {
   const status = clean(core?.status), previous = parse(core?.raw_payload)?._ledgerPublication || {};
@@ -384,7 +392,7 @@ function retainedManualHold(core) {
 }
 function emptyComparison(state) {
   return { comparedRows: 0, verifiedRows: 0, reviewRows: 0, unverifiedCurrencyRows: 0, missingInCore: 0, changedInCore: 0, retainedManualHolds: 0,
-    sourceOpenCount: 0, byCurrency: {}, coreRowsWithoutSourceId: state.coreRowsWithoutSourceId || 0, masterRowsWithoutSourceId: state.masterRowsWithoutSourceId || 0,
+    sourceOpenCount: 0, byCurrency: {}, fieldDifferences: {}, coreRowsWithoutSourceId: state.coreRowsWithoutSourceId || 0, masterRowsWithoutSourceId: state.masterRowsWithoutSourceId || 0,
     extraCoreOpen: 0, coreCoverageComplete: false, verifiedRowsMatch: false, requiresReview: false, complete: false };
 }
 
@@ -392,7 +400,9 @@ async function comparePage(env, db, lease, batch, state) {
   const rows = rowsOf(await db.prepare('SELECT * FROM receivable_import_rows WHERE batch_id=? AND row_number>? ORDER BY row_number LIMIT 80').bind(batch.id, state.compareCursor).all());
   const invoices = rows.map(row => parse(row.normalized_json)), valid = invoices.map(invoice => sourceId(invoice.vistoInvoiceId)).filter(Boolean);
   const core = getCoreDatabase(env);
-  const present = valid.length ? rowsOf(await core.prepare(`SELECT * FROM receivable_invoices WHERE visto_invoice_id IN(${valid.map(() => '?').join(',')})`).bind(...valid).all()) : [];
+  const present = valid.length ? rowsOf(await core.prepare(`SELECT i.*,c.visto_company_id AS reconciliation_company_source_id
+    FROM receivable_invoices i LEFT JOIN receivable_customers c ON c.id=i.customer_id
+    WHERE i.visto_invoice_id IN(${valid.map(() => '?').join(',')})`).bind(...valid).all()) : [];
   const byId = new Map(present.map(row => [clean(row.visto_invoice_id), row]));
   const comparison = state.comparison || emptyComparison(state);
   for (const invoice of invoices) {
@@ -407,10 +417,25 @@ async function comparePage(env, db, lease, batch, state) {
     if (current.currency === invoice.currency) group.matchedCoreOpenAmount = addMoney(group.matchedCoreOpenAmount, current.open_amount);
     const manual = retainedManualHold(current);
     if (manual) comparison.retainedManualHolds++;
-    const mismatch = current.currency !== invoice.currency || invoiceMinorUnits(current.total_amount) !== invoiceMinorUnits(invoice.totalAmount)
-      || invoiceMinorUnits(current.paid_amount) !== invoiceMinorUnits(invoice.paidAmount) || invoiceMinorUnits(current.open_amount) !== invoiceMinorUnits(invoice.openAmount)
-      || current.status !== (manual || invoiceStatus(invoice));
-    if (mismatch) { comparison.changedInCore++; group.changedInCore++; }
+    const storedPayload = parse(current.raw_payload);
+    const storedSourceId = clean(storedPayload.vistoInvoiceId || storedPayload.invoiceId || storedPayload.raw?.Id || storedPayload.Id);
+    const differences = {
+      sourceInvoiceId: clean(current.visto_invoice_id) !== clean(invoice.vistoInvoiceId) || Boolean(storedSourceId && storedSourceId !== clean(invoice.vistoInvoiceId)),
+      invoiceNumber: clean(current.invoice_number) !== clean(invoice.invoiceNumber),
+      variableSymbol: clean(current.variable_symbol) !== clean(invoice.variableSymbol),
+      issueDate: (dateIdentity(current.issue_date) || clean(current.issue_date)) !== (dateIdentity(invoice.issueDate) || clean(invoice.issueDate)),
+      dueDate: dateIdentity(current.due_date) !== dateIdentity(invoice.dueDate),
+      customerCompanyId: clean(current.reconciliation_company_source_id) !== clean(invoice.customerCompanyId || invoice.customerFk),
+      customerBranchId: clean(current.visto_branch_id) !== clean(invoice.customerBranchId),
+      currency: current.currency !== invoice.currency,
+      totalAmount: invoiceMinorUnits(current.total_amount) !== invoiceMinorUnits(invoice.totalAmount),
+      paidAmount: invoiceMinorUnits(current.paid_amount) !== invoiceMinorUnits(invoice.paidAmount),
+      openAmount: invoiceMinorUnits(current.open_amount) !== invoiceMinorUnits(invoice.openAmount),
+      status: current.status !== (manual || invoiceStatus(invoice))
+    };
+    const fields = Object.keys(differences).filter(key => differences[key]);
+    for (const field of fields) comparison.fieldDifferences[field] = (comparison.fieldDifferences[field] || 0) + 1;
+    if (fields.length) { comparison.changedInCore++; group.changedInCore++; }
   }
   state.compareCursor = rows.at(-1)?.row_number || state.compareCursor;
   state.comparison = comparison;
@@ -525,6 +550,22 @@ async function advanceReconciliation(env, db, lease, batch, state, options) {
   return special ? { ...summary(batch, state), ...special } : summary(batch, state);
 }
 
+async function advanceRun(env, db, lease, batch, state, options) {
+  const maximum = bounded(options.stepsPerRun, 1, 1, 10), deadline = Date.now() + DATABASE_RUN_BUDGET_MS;
+  let result = summary(batch, state), stepsCompleted = 0;
+  if (state.restartRequired || state.phase === 'complete') return { ...result, stepsCompleted };
+  do {
+    const phase = state.phase;
+    result = await advanceReconciliation(env, db, lease, batch, state, options);
+    stepsCompleted++;
+    // Only already-bounded database phases may share an invocation. Source reads
+    // keep their original single-page/detail budget, including at phase boundaries.
+    if (result.complete || result.syncBusy || result.restartRequired || result.apiStatus === 'waiting'
+        || !DATABASE_PHASES.has(phase) || !DATABASE_PHASES.has(state.phase)) break;
+  } while (stepsCompleted < maximum && Date.now() < deadline);
+  return { ...result, stepsCompleted };
+}
+
 export async function getReceivablesVistosReconciliation(env, options = {}) {
   if (options.section === 'probe') return probeReceivablesVistosReconciliation(env);
   if (options.section && options.section !== 'status') fail('receivables_reconciliation_section_invalid', 'Neznámá část odsouhlasení.', false, 400);
@@ -552,7 +593,7 @@ export async function runReceivablesVistosReconciliation(env, options = {}) {
         await commit(db, lease, batch.id, state);
         return summary(batch, state);
       }
-      return await advanceReconciliation(env, db, lease, batch, state, options);
+      return await advanceRun(env, db, lease, batch, state, options);
     } catch (error) {
       // Never persist an in-memory cursor after a failed transaction. Reload the
       // last committed state before recording an error and retrying that page.

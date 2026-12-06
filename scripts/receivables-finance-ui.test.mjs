@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-const source = readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
+import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from './receivables-ui-source.mjs';
+const source = materializeReceivablesUiSource(
+  readFileSync(new URL('../src/app.js',import.meta.url),'utf8'),
+  readFileSync(RECEIVABLES_UI_PATCH_URL,'utf8')
+);
 function block(from,to){return source.slice(source.indexOf(`function ${from}(`),source.indexOf(`function ${to}(`));}
 const context=vm.createContext({Intl,Date});
-vm.runInContext(block('formatReceivableMoney','receivablesStatusTone')+block('receivablesDisplayedRatingMetrics','receivablesRatingFlags'),context);
+vm.runInContext(block('formatReceivableMoney','receivablesStatusTone')+block('receivablesDisplayedRatingMetrics','receivablesRatingFlags')+block('receivablesIncrementalDiffChangeText','receivablesIncrementalDiffPaginationControls'),context);
 const normalized=(value)=>String(value).replace(/[\u00a0\u202f]/g,' ');
 test('unknown money remains unknown, exact cents and source currency labels retained',()=>{
   for(const value of [null,undefined,'',NaN,Infinity]) assert.equal(context.formatReceivableMoney(value,'CZK'),'Neověřeno');
@@ -32,4 +36,8 @@ test('source times use Prague and legacy database timestamps are UTC',()=>{
 test('a review-only customer is shown as unknown, not debt-free',()=>{
   assert.match(context.formatReceivableCurrencyTotals({byCurrency:[],reviewInvoiceCount:1},'totalOpen'),/^Neověřeno/);
   assert.match(context.formatReceivableCurrencyTotals({byCurrency:[{currency:'CZK',totalOpen:20}],reviewInvoiceCount:1},'totalOpen'),/^Ověřeno: .*20,00 CZK.*ke kontrole/);
+});
+
+test('a currency correction keeps distinct before and after currency labels',()=>{
+  assert.match(context.receivablesIncrementalDiffChangeText({key:'openAmount',label:'Zůstatek',before:1000,after:100},'EUR','CZK'),/CZK.*EUR/);
 });

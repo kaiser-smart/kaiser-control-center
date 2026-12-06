@@ -173,14 +173,29 @@ const run = (f, options = {}) => publish(f.env, { persist: true, ...options });
   assert.equal((await incremental(f.env)).waitingReason, 'reconciliation_applying');
   assert.equal((await continueIncremental(f.env)).waitingReason, 'reconciliation_applying');
   f.version('merge-complete', { reconciliationApplying: false });
+  f.sqlite.prepare("UPDATE receivable_import_rows SET preview_status='review',issue_code='MISSING_TOTAL_AMOUNT' WHERE batch_id='master'").run();
   const before = f.sqlite.prepare('SELECT total_changes() n').get().n;
   const read = await snapshot(f.env);
   assert.equal(read.rows[0].invoice.openAmount, 120); assert.equal(read.rows[0].invoice.currency, 'VISTOS:970');
+  assert.equal(read.rows[0].previewStatus, 'ready'); assert.equal(read.rows[0].issueCode, '', 'stale saved preview issues are recomputed');
   assert.equal(f.sqlite.prepare('SELECT total_changes() n').get().n, before, 'GET normalization performs no writes');
   f.sqlite.prepare(`INSERT INTO receivable_import_batches(id,source,import_kind,status) VALUES('delta','vistos','vistos_invoice_incremental','incremental_applying')`).run();
   assert.equal((await run(f)).publication.waitingReason, 'source_sync_pending'); f.close();
   const missing = fixture(1, false); const s = await status(missing.env);
   assert.equal(s.stale, true); assert.equal(s.waitingReason, 'publication_migration_missing'); missing.close();
+}
+
+{
+  const f = fixture(21);
+  const result = await run(f, { limit: 1, maxPages: 999 });
+  assert.equal(result.pages, 20); assert.equal(result.done, false); assert.equal(result.publication.processedRows, 20);
+  assert.equal((await run(f)).done, true); f.close();
+  const busy = fixture(1);
+  busy.sqlite.prepare(`INSERT INTO receivable_import_batches(id,source,import_kind,status,raw_payload,updated_at)
+    VALUES('receivables-vistos-full-sync-lease','vistos','vistos_invoice_sync_lease','locked','other',?)`).run(new Date(Date.now() + 60_000).toISOString());
+  const blocked = await run(busy);
+  assert.equal(blocked.publication.waitingReason, 'source_busy');
+  assert.equal(busy.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 0); busy.close();
 }
 
 {

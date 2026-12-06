@@ -98,6 +98,7 @@ export const DATABASE_TABLES = Object.freeze({
     "data_box_plus_send_jobs",
     "feedback_case_notifications",
     "notification_logs",
+    "notification_reviews",
     "rcs_message_dispatches",
     "rcs_sms_action_grants",
     "rcs_sms_conversations",

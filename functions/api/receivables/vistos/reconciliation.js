@@ -22,6 +22,7 @@ export async function onRequestPost({ request, env }) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'Neplatný požadavek.', code: 'invalid_request' }, 400);
   try {
     return json(await runReceivablesVistosReconciliation(env, { action: body.action, batchId: body.batchId, requestId: body.requestId,
-      pageSize: body.pageSize, detailLimit: body.detailLimit, createdByUserId: auth.user?.id, triggeredBy: 'receivables-reconciliation' }));
+      pageSize: body.pageSize, detailLimit: body.detailLimit, stepsPerRun: body.stepsPerRun,
+      createdByUserId: auth.user?.id, triggeredBy: 'receivables-reconciliation' }));
   } catch (error) { return errorResponse(error); }
 }

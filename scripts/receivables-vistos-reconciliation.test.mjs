@@ -19,8 +19,9 @@ const proof = () => ({ financialDictionaries: { currency: currency(), status: st
 function database(archive = false) {
   const sqlite = new DatabaseSync(':memory:');
   if (archive) sqlite.exec(readFileSync(new URL('../migrations/0028_create_receivable_import_preview.sql', import.meta.url), 'utf8'));
-  else sqlite.exec(`CREATE TABLE receivable_invoices(id TEXT PRIMARY KEY,visto_invoice_id TEXT UNIQUE,invoice_number TEXT,variable_symbol TEXT,
-    customer_id TEXT,issue_date TEXT,due_date TEXT,total_amount REAL,paid_amount REAL,open_amount REAL,currency TEXT,status TEXT,raw_payload TEXT DEFAULT '{}');`);
+  else sqlite.exec(`CREATE TABLE receivable_customers(id TEXT PRIMARY KEY,visto_company_id TEXT UNIQUE);
+    CREATE TABLE receivable_invoices(id TEXT PRIMARY KEY,visto_invoice_id TEXT UNIQUE,invoice_number TEXT,variable_symbol TEXT,
+    customer_id TEXT,visto_branch_id TEXT,issue_date TEXT,due_date TEXT,total_amount REAL,paid_amount REAL,open_amount REAL,currency TEXT,status TEXT,raw_payload TEXT DEFAULT '{}');`);
   const db = { sqlite, failBatch: false, prepare(sql) {
     let values = [];
     return { sql, bind(...args) { assert.ok(args.length <= 100, 'D1 binding limit'); values = args; this.values = args; return this; },
@@ -34,7 +35,9 @@ function database(archive = false) {
         results.push(await statement.run());
         if (this.failBatch && /INSERT INTO receivable_import_rows/.test(statement.sql)) { this.failBatch = false; throw Error('Synthetic transaction failure'); }
       }
-      sqlite.exec('COMMIT'); return results;
+      sqlite.exec('COMMIT'); this.batchCount = (this.batchCount || 0) + 1;
+      if (this.afterBatch) await this.afterBatch();
+      return results;
     } catch (error) { sqlite.exec('ROLLBACK'); throw error; }
   } };
   return db;
@@ -57,8 +60,10 @@ async function fixture(action) {
   };
   ctx.ledger = (row, extra = {}) => {
     const item = normalizeReconciliationInvoice(row, proof()).invoice;
-    core.sqlite.prepare(`INSERT OR REPLACE INTO receivable_invoices(id,visto_invoice_id,invoice_number,variable_symbol,customer_id,issue_date,due_date,total_amount,paid_amount,open_amount,currency,status,raw_payload)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(extra.id || `core-${row.Id}`, extra.noSource ? null : String(row.Id), item.invoiceNumber, item.variableSymbol, 'company-11', item.issueDate,
+    const companyId = item.customerCompanyId || '11';
+    core.sqlite.prepare('INSERT OR IGNORE INTO receivable_customers(id,visto_company_id) VALUES(?,?)').run(`company-${companyId}`, companyId);
+    core.sqlite.prepare(`INSERT OR REPLACE INTO receivable_invoices(id,visto_invoice_id,invoice_number,variable_symbol,customer_id,visto_branch_id,issue_date,due_date,total_amount,paid_amount,open_amount,currency,status,raw_payload)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(extra.id || `core-${row.Id}`, extra.noSource ? null : String(row.Id), item.invoiceNumber, item.variableSymbol, `company-${companyId}`, item.customerBranchId || null, item.issueDate,
       item.dueDate, item.totalAmount, item.paidAmount, item.openAmount, item.currency, extra.status || invoiceStatus(item), JSON.stringify(extra.raw || row));
   };
   globalThis.fetch = async (_url, options) => {
@@ -217,6 +222,22 @@ test('blocking metadata stays review while safe derived remainder is comparable 
   assert.equal(normalizeInvoiceDictionary('Currency_FK', 'synthetic', [{ Id: 1, Code: 'CZK' }, { Id: 1, Code: 'EUR' }]).status, 'unverified');
 });
 
+test('verification detects corrupted due date, company link and invoice identity even when all amounts agree', () => fixture(async ctx => {
+  ctx.source = [invoice(1), invoice(2), invoice(3)]; for (const row of ctx.source) ctx.ledger(row);
+  const result = await start(ctx); await until(ctx, result.batchId);
+  ctx.core.sqlite.prepare("UPDATE receivable_invoices SET due_date='2027-01-01' WHERE visto_invoice_id='1'").run();
+  ctx.core.sqlite.prepare("INSERT INTO receivable_customers(id,visto_company_id) VALUES('other-company','22')").run();
+  ctx.core.sqlite.prepare("UPDATE receivable_invoices SET customer_id='other-company' WHERE visto_invoice_id='2'").run();
+  ctx.core.sqlite.prepare("UPDATE receivable_invoices SET invoice_number='WRONG-NUMBER',variable_symbol='999',raw_payload=? WHERE visto_invoice_id='3'").run(JSON.stringify({ vistoInvoiceId: '999' }));
+  await run(ctx.env, { action: 'verify', batchId: result.batchId }); const verified = await until(ctx, result.batchId);
+  assert.equal(verified.comparison.changedInCore, 3); assert.equal(verified.comparison.verifiedRowsMatch, false);
+  assert.deepEqual(verified.comparison.fieldDifferences, { dueDate: 1, customerCompanyId: 1, sourceInvoiceId: 1, invoiceNumber: 1, variableSymbol: 1 });
+  for (const row of ctx.source) ctx.ledger(row);
+  ctx.core.sqlite.prepare("UPDATE receivable_invoices SET due_date='2026-12-01T00:00:00' WHERE visto_invoice_id='1'").run();
+  await run(ctx.env, { action: 'verify', batchId: result.batchId }); const repaired = await until(ctx, result.batchId);
+  assert.equal(repaired.comparison.changedInCore, 0); assert.equal(repaired.comparison.verifiedRowsMatch, true);
+}));
+
 test('a failed dictionary refresh cannot erase verified references, and a held lease blocks source access', () => fixture(async ctx => {
   const saved = await persistReceivablesFinanceReferences(ctx.env, proof().financialDictionaries);
   await persistReceivablesFinanceReferences(ctx.env, { currency: { field: 'Currency_FK', status: 'unverified' } });
@@ -225,9 +246,71 @@ test('a failed dictionary refresh cannot erase verified references, and a held l
   const result = await start(ctx); assert.equal(result.syncBusy, true); assert.equal(ctx.calls.length, 0);
 }));
 
+test('a confirmed changed or removed schema reference revokes the old verified mapping when the new lookup is unavailable', () => fixture(async ctx => {
+  const original = currency(); await persistReceivablesFinanceReferences(ctx.env, { currency: original });
+  const retained = await persistReceivablesFinanceReferences(ctx.env, { currency: { field: 'Currency_FK', reference: original.reference, status: 'unverified', reason: 'vistos_api_unavailable' } });
+  assert.equal(retained.mappingOptions.currencyMappingVerified, true);
+  const changed = await persistReceivablesFinanceReferences(ctx.env, { currency: { field: 'Currency_FK', reference: { kind: 'enumeration', name: 'ChangedCurrencyReference' }, status: 'unverified', reason: 'vistos_api_unavailable' } });
+  assert.equal(changed.mappingOptions.currencyMappingVerified, false); assert.deepEqual(changed.mappingOptions.currencyCodeBySourceId, {});
+  assert.equal(changed.dictionaries.currency.reason, 'schema_reference_changed');
+  assert.equal((await getReceivablesFinanceReferences(ctx.env)).mappingOptions.currencyMappingVerified, false, 'Revocation must persist even when no verified dictionary remains');
+  await persistReceivablesFinanceReferences(ctx.env, { currency: original });
+  const removed = await persistReceivablesFinanceReferences(ctx.env, { currency: { field: 'Currency_FK', reference: null, schemaReferenceObserved: true, status: 'unverified', reason: 'schema_reference_missing' } });
+  assert.equal(removed.mappingOptions.currencyMappingVerified, false);
+}));
+
 test('GET and POST reject unauthenticated requests before any Vistos access', () => fixture(async ctx => {
   const env = { ...ctx.env, AUTH_MODE: 'mock' };
   const get = await onRequestGet({ env, request: new Request('https://app.invalid/api/receivables/vistos/reconciliation?section=probe') });
   const post = await onRequestPost({ env, request: new Request('https://app.invalid/api/receivables/vistos/reconciliation', { method: 'POST', body: JSON.stringify({ action: 'start', requestId: 'synthetic-unauthenticated' }) }) });
   assert.equal(get.status, 401); assert.equal(post.status, 401); assert.equal(ctx.calls.length, 0);
+}));
+
+test('stepsPerRun batches at most ten durable database steps, defaults to one and stops before and after source phases', () => fixture(async ctx => {
+  ctx.source = [];
+  for (let id = 1; id <= 1000; id++) ctx.master(paid(id));
+  const started = await start(ctx); await until(ctx, started.batchId, result => result.phase === 'master_checks');
+  const callsBefore = ctx.calls.length;
+  const bounded = await step(ctx, started.batchId, { stepsPerRun: 1000 });
+  assert.equal(bounded.stepsCompleted, 10); assert.equal(bounded.masterCursor, 800); assert.equal(bounded.masterRowsChecked, 800);
+  assert.equal((await read(ctx.env, { batchId: started.batchId })).masterCursor, 800);
+  const single = await step(ctx, started.batchId); assert.equal(single.stepsCompleted, 1); assert.equal(single.masterCursor, 880);
+  const beforeDetails = await step(ctx, started.batchId, { stepsPerRun: 10 });
+  assert.equal(beforeDetails.stepsCompleted, 3); assert.equal(beforeDetails.phase, 'details'); assert.equal(beforeDetails.masterRowsChecked, 1000);
+  assert.equal(ctx.calls.length, callsBefore, 'Database loops cannot start a Vistos detail request');
+  const afterDetails = await step(ctx, started.batchId, { stepsPerRun: 10 });
+  assert.equal(afterDetails.stepsCompleted, 1); assert.equal(afterDetails.phase, 'compare', 'Stop after the detail phase even when no details were needed');
+  const done = await step(ctx, started.batchId, { stepsPerRun: 10 }); assert.equal(done.stepsCompleted, 2); assert.equal(done.complete, true);
+  assert.equal((await step(ctx, started.batchId, { stepsPerRun: 10 })).stepsCompleted, 0);
+}));
+
+test('stepsPerRun never multiplies source pages and respects the database time budget', () => fixture(async ctx => {
+  ctx.source = [invoice(1), invoice(2), invoice(3)]; const started = await start(ctx), callsBefore = ctx.calls.length;
+  const scanned = await step(ctx, started.batchId, { stepsPerRun: 10, pageSize: 1 });
+  assert.equal(scanned.stepsCompleted, 1); assert.equal(scanned.sourceRowsScanned, 1);
+  assert.equal(ctx.calls.length - callsBefore, 2, 'Exactly one login and one source page');
+  for (let id = 1; id <= 200; id++) ctx.master(paid(id));
+  await until(ctx, started.batchId, result => result.phase === 'master_checks');
+  const originalNow = Date.now, initialNow = originalNow();
+  ctx.archive.afterBatch = () => { ctx.archive.afterBatch = null; Date.now = () => initialNow + 21000; };
+  try {
+    Date.now = () => initialNow;
+    const result = await step(ctx, started.batchId, { stepsPerRun: 10 });
+    assert.equal(result.stepsCompleted, 1); assert.equal(result.masterCursor, 80);
+  } finally { Date.now = originalNow; }
+  assert.equal((await read(ctx.env, { batchId: started.batchId })).masterCursor, 80);
+}));
+
+test('each database step checks lease ownership and keeps the last committed cursor after lease loss', () => fixture(async ctx => {
+  ctx.source = []; for (let id = 1; id <= 200; id++) ctx.master(paid(id));
+  const started = await start(ctx); await until(ctx, started.batchId, result => result.phase === 'master_checks');
+  ctx.archive.afterBatch = () => {
+    ctx.archive.afterBatch = null;
+    ctx.archive.sqlite.prepare("UPDATE receivable_import_batches SET raw_payload='new-owner' WHERE id='receivables-vistos-full-sync-lease'").run();
+  };
+  await assert.rejects(step(ctx, started.batchId, { stepsPerRun: 10 }), error => error.code === 'receivables_snapshot_lease_lost');
+  const saved = await read(ctx.env, { batchId: started.batchId }); assert.equal(saved.masterCursor, 80); assert.equal(saved.masterRowsChecked, 80);
+  assert.equal(ctx.archive.sqlite.prepare("SELECT raw_payload FROM receivable_import_batches WHERE id='receivables-vistos-full-sync-lease'").get().raw_payload, 'new-owner');
+  ctx.archive.sqlite.prepare("UPDATE receivable_import_batches SET updated_at='1970-01-01' WHERE id='receivables-vistos-full-sync-lease'").run();
+  const resumed = await step(ctx, started.batchId, { stepsPerRun: 10 }); assert.equal(resumed.masterRowsChecked, 200); assert.equal(resumed.phase, 'details');
 }));

@@ -235,7 +235,7 @@ function normalizedPublicationRow(row, source) {
     total: amounts.totalAmount, paid: amounts.paidAmount, open: amounts.openAmount,
     currency: amounts.currency, status: review ? "needs_review" : sourcePaymentStatus,
     excluded: excluded ? 1 : 0, review: review ? 1 : 0, flags: uniqueFlags,
-    finance: { ...amounts, quality }, payload: normalized };
+    finance: { ...amounts, quality, companyId: companyId || null, invoiceId: invoiceId || null }, payload: normalized };
 }
 
 async function readPublicationPage(source, cursor, limit) {

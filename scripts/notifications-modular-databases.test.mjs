@@ -132,6 +132,7 @@ const result = await listNotifications({
 
 assert.equal(result.total, 1);
 assert.equal(result.items.length, 1);
+assert.equal(result.items[0].id, "notification-1");
 assert.equal(result.items[0].employeeId, "employee-1");
 assert.equal(result.items[0].employeeName, "Test Employee");
 assert.equal(result.items[0].managerId, "manager-1");

@@ -115,6 +115,38 @@ must finish before an incremental import or publication proceeds.
 
 ## Verification
 
+### Reviewed UI source patch
+
+The receivables UI change is stored as the readable, versioned unified patch
+`patches/receivables-current-finance.patch`. This is a transport bridge for the
+large existing `src/app.js`: the checked-in original remains intact, while
+`scripts/receivables-ui-source.mjs` deterministically materializes exactly the
+already tested application source. It applies every hunk at its exact position
+and verifies the complete input and output with SHA-256:
+
+| Source | SHA-256 |
+| --- | --- |
+| Original | `3d406801bc09e5fda8b2bf33268a477f594921cae0ee62b2c6eec1f271862433` |
+| Tested target | `473c0284aff54739c519516f107f13b0ef2700021a2f7dee1f1c6db4e4978e94` |
+
+The existing build applies this patch only to `dist/src/app.js`, after copying
+sources and before the existing module-import versioning step. The development
+server uses the same helper when serving the original `/src/app.js`; a preview
+of `dist` serves the already built file. There is no browser-side patching,
+evaluation of patch contents or additional access permission.
+
+An already materialized target is accepted unchanged, covering a delayed direct
+source upload. Any other input hash, hunk mismatch or incorrect result stops the
+build; the development server returns an error instead of a partly changed app.
+Future unrelated edits to `src/app.js` require an explicitly reviewed patch
+rebase and new pinned hashes, or integration of the materialized source followed
+by removal of this bridge. Do not weaken the hash checks to accept an unknown
+base.
+
+`scripts/receivables-ui-source.test.mjs` verifies exact target materialization,
+rejection of unrelated input and idempotence on the target. The finance UI tests
+read the same materialized source as build and development serving.
+
 Synthetic SQLite tests in `scripts/receivables-ledger-publication.test.mjs` cover
 bounded cursor resume, raw-over-legacy interpretation, source-version changes,
 atomic rollback, lost committed responses, lease loss, acknowledgement recovery,
@@ -127,3 +159,13 @@ source request, initial activation retries, publication-only resume, same-slot
 deduplication and the existing capacity guard. Source import recovery tests retain
 coverage of interrupted staging, atomic master application and complete invoice
 pagination.
+
+## Release 0.1.913 worker artifact
+
+`docs/releases/0.1.913/receivables-invoice-sync-runner.js` is the versioned, bundled worker for the Cloudflare editor deployment. It contains no credentials; existing ARCHIVE/AUDIT bindings, variables and the runner secret remain configured in Cloudflare. Generate it from this release with:
+
+```sh
+npx --yes esbuild@0.25.0 workers/receivables-invoice-sync-runner.js --bundle --format=esm --minify --outfile=docs/releases/0.1.913/receivables-invoice-sync-runner.js
+```
+
+Deploy only after the matching Pages API is live. Keep the existing `*/15 * * * *` trigger and disabled public URLs. The artifact is a release record, not the source entrypoint for future Wrangler deployments.

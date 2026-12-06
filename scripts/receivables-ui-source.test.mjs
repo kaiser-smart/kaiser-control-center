@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL,
+  RECEIVABLES_UI_BASE_SHA256, RECEIVABLES_UI_TARGET_SHA256
+} from "./receivables-ui-source.mjs";
+
+const original = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+const patch = readFileSync(RECEIVABLES_UI_PATCH_URL, "utf8");
+const hash = value => createHash("sha256").update(value, "utf8").digest("hex");
+
+test("the reviewed unified patch materializes exactly the already tested app", () => {
+  assert.ok([RECEIVABLES_UI_BASE_SHA256, RECEIVABLES_UI_TARGET_SHA256].includes(hash(original)));
+  const target = materializeReceivablesUiSource(original, patch);
+  assert.equal(hash(target), RECEIVABLES_UI_TARGET_SHA256);
+  assert.match(target, /function formatReceivableCurrencyTotals\(/);
+  if (hash(original) === RECEIVABLES_UI_BASE_SHA256) {
+    assert.throws(() => materializeReceivablesUiSource(original, patch.replace('currency = "UNKNOWN"', 'currency = "WRONG"')), /SHA-256 mismatch/);
+  }
+});
+
+test("an unrelated or stale source edit is rejected rather than fuzzily patched", () => {
+  assert.throws(() => materializeReceivablesUiSource(`${original}\n// unrelated change\n`, patch), /unsupported source SHA-256/);
+});
+
+test("an already materialized app is unchanged after a delayed direct source update", () => {
+  const target = materializeReceivablesUiSource(original, patch);
+  assert.equal(materializeReceivablesUiSource(target, patch), target);
+  assert.equal(hash(materializeReceivablesUiSource(target, patch)), RECEIVABLES_UI_TARGET_SHA256);
+});

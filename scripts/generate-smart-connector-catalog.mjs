@@ -66,7 +66,7 @@ const SEND_PATTERNS = [
 
 const MODULE_NAMES = {
   'absence': 'Zaměstnanci a absence', 'ai': 'Šarlota a AI', 'ccs-fuel': 'Tankování CCS',
-  'collection-routes': 'Trasy svozu', 'customer-messages': 'Zákaznické zprávy',
+  'collection-routes': 'Trasy svozu', 'communication': 'Komunikace', 'customer-messages': 'Zákaznické zprávy',
   'data-box': 'Datové schránky', 'data-box-plus': 'Datové schránky Plus',
   'driver-reports': 'Hlášení řidičů', 'feedback': 'Připomínky', 'fleet': 'Vozový park',
   'forpsi': 'Firemní pošta', 'integrations': 'Integrace', 'jobs': 'Zakázky',
@@ -84,7 +84,31 @@ const VISTOS_QUERIES = {
 // loop-selected field names. These are discoverability hints, never a runtime
 // allowlist; the original handler retains query validation and filtering.
 const DELEGATED_QUERY_HINTS = {
-  'GET /api/ccs': ['from', 'to', 'plate', 'product', 'driver', 'card', 'state', 'offset']
+  'GET /api/ccs': ['from', 'to', 'plate', 'product', 'driver', 'card', 'state', 'offset'],
+  'GET /api/communication/unmatched-replies': ['status', 'limit', 'offset'],
+  'GET /api/notifications': ['dateFrom', 'dateTo', 'channel', 'status', 'type', 'employeeId', 'managerId', 'search', 'page', 'pageSize'],
+  'GET /api/notifications/summary': ['dateFrom', 'dateTo']
+};
+// Review validation is delegated to small strict helpers. Keep these reviewed
+// contracts explicit so discovery includes required concurrency fields as well
+// as optional business fields, without widening the original authorization.
+const REVIEW_BODY_HINTS = {
+  'PATCH /api/communication/unmatched-replies/{id}': ['expectedUpdatedAt', 'assignedToUserId', 'status', 'note'],
+  'PATCH /api/notifications/{id}/review': ['expectedRevision', 'reviewed', 'note']
+};
+const REVIEW_PERMISSION_HINTS = {
+  'GET /api/communication/unmatched-replies': [{ module: 'settings', action: 'view' }],
+  'GET /api/communication/unmatched-replies/{id}': [{ module: 'settings', action: 'view' }],
+  'PATCH /api/communication/unmatched-replies/{id}': [{ module: 'settings', action: 'view' }, { module: 'settings', action: 'manage' }],
+  'GET /api/notifications/{id}/review': [{ module: 'reports', action: 'view' }],
+  'PATCH /api/notifications/{id}/review': [{ module: 'reports', action: 'view' }, { module: 'reports', action: 'edit' }]
+};
+const REVIEW_CONTRACT_NOTES = {
+  'GET /api/communication/unmatched-replies': 'Read-only manual-review queue. status is manual_queue (default), reviewed or all; limit 1–100 (default 50), offset 0–100000. No provider raw payload is exposed.',
+  'GET /api/communication/unmatched-replies/{id}': 'Read updatedAt before a change. lastReview exposes only the latest review note and its actor, never provider raw payload.',
+  'PATCH /api/communication/unmatched-replies/{id}': 'Requires expectedUpdatedAt from a fresh read (missing: 428; stale: 409). Optional assignedToUserId must identify an active directory user, or null clears assignment. status accepts manual_queue or reviewed; changing to reviewed requires a nonempty note. note is at most 2000 characters. Stores an atomic audit event and returns item plus auditId. Does not send a message or rewrite the original message or matching reason.',
+  'GET /api/notifications/{id}/review': 'Read-only personal review of an existing notification, scoped to the current user. Missing review returns revision 0 without creating a table or record. Central notifications role restrictions also apply.',
+  'PATCH /api/notifications/{id}/review': 'Requires expectedRevision from a fresh read (0 for a new personal review; stale: 409) and at least reviewed (boolean) or note (string, at most 2000 characters). Saves only the authenticated user\'s review; other users\' reviews are isolated. Central notifications role restrictions also apply. Does not alter delivery status, recipients, attempts or message contents and does not send or retry a notification. Read back the review after an uncertain result.'
 };
 const VISTOS_BODIES = {
   'integration-sync': ['entity', 'mode'], 'preferences': ['columns'],
@@ -277,13 +301,14 @@ export async function buildCatalog(root = ROOT) {
       }
       const section = methodSection(metadataText, exportName);
       const helpers = await importedHelperHints(root, metadataSource, metadataText, section, sourceCache);
-      const permissions = permissionHints(section);
+      const permissions = REVIEW_PERMISSION_HINTS[id] ? [...REVIEW_PERMISSION_HINTS[id]] : permissionHints(section);
       if (!permissions.length) permissions.push(...permissionHints(metadataText), ...permissionHints(helpers.text));
       const queryParams = unique([...queryHints(metadataText), ...queryHints(helpers.text), ...(DELEGATED_QUERY_HINTS[id] || [])]);
-      const bodyFields = ['GET', 'HEAD'].includes(method) ? [] : unique([...bodyHints(metadataText), ...bodyHints(helpers.text)]);
+      const bodyFields = ['GET', 'HEAD'].includes(method) ? [] : unique([...bodyHints(metadataText), ...bodyHints(helpers.text), ...(REVIEW_BODY_HINTS[id] || [])]);
       const formFields = ['GET', 'HEAD'].includes(method) ? [] : formHints(metadataText);
       const notes = ['Field names are source-derived hints, not a complete schema. Required fields, types and all authorization remain enforced by the original handler.'];
       if (helpers.sources.length) notes.push('Helper field names may describe conditional branches; do not treat them as required fields.');
+      if (REVIEW_CONTRACT_NOTES[id]) notes.push(REVIEW_CONTRACT_NOTES[id]);
       const vistos = metadataText.match(/handleVistosRequest\(context,\s*['"]([^'"]+)['"]\)/)?.[1];
       if (vistos) {
         queryParams.push('company', 'installation', ...(VISTOS_QUERIES[vistos] || []));

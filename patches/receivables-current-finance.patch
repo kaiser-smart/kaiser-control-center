@@ -1,0 +1,249 @@
+diff --git a/src/app.js b/src/app.js
+index dd9d17be..80992221 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -38622,10 +38622,29 @@ function scrollToVehicleTrackingSettingsHash() {
+   });
+ }
+ 
+-function formatReceivableMoney(value, currency = "Kč") {
+-  const number = Number(value);
+-  const safe = Number.isFinite(number) ? number : 0;
+-  return `${safe.toLocaleString("cs-CZ", { maximumFractionDigits: 0 })} ${currency}`;
++function formatReceivableMoney(value, currency = "UNKNOWN") {
++  if (value === null || value === undefined || value === "" || !Number.isFinite(Number(value))) return "Neověřeno";
++  const key = String(currency || "UNKNOWN").trim().toUpperCase();
++  const label = /^[A-Z]{3}$/.test(key) ? key : /^(?:VISTOS:)?\d+$/.test(key)
++    ? `měna ID ${key.replace(/^VISTOS:/, "")} (neověřeno)` : "měna neověřena";
++  return `${Number(value).toLocaleString("cs-CZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${label}`;
++}
++
++function formatReceivableCurrencyTotals(totals, key) {
++  if (!totals || !Array.isArray(totals.byCurrency)) return "Neověřeno";
++  const reviewCount = Number(totals.reviewInvoiceCount || 0);
++  if (!totals.byCurrency.length) return reviewCount ? `Neověřeno (${reviewCount} faktur ke kontrole)` : "0,00";
++  const amounts = totals.byCurrency.map((row) => formatReceivableMoney(row[key], row.currency)).join(" · ");
++  return reviewCount ? `Ověřeno: ${amounts} · ${reviewCount} faktur ke kontrole` : amounts;
++}
++
++function receivablesSyncTime(value) {
++  if (!value) return "dosud nezjištěno";
++  const text = String(value);
++  const date = new Date(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text) ? text.replace(" ", "T") + "Z" : text);
++  return Number.isNaN(date.getTime()) ? "dosud nezjištěno" : new Intl.DateTimeFormat("cs-CZ", {
++    dateStyle: "short", timeStyle: "short", timeZone: "Europe/Prague"
++  }).format(date);
+ }
+ 
+ function receivablesStatusTone(status) {
+@@ -38671,9 +38690,10 @@ function receivablesSafeIsirUrl(value) {
+ function receivablesDisplayedRatingMetrics(rating = {}, pack = {}) {
+   const finalRating = rating.ratingMode === "FINAL_RATING";
+   return {
+-    openAmount: finalRating ? rating.openAmountTotal : pack.totalOpenAmount,
+-    overdueAmount: finalRating ? rating.currentOverdueBalance : pack.totalOverdueAmount,
+-    maxDaysOverdue: finalRating ? rating.currentMaxDaysOverdue : pack.maxDaysOverdue,
++    openAmount: pack.totalOpenAmount,
++    overdueAmount: pack.totalOverdueAmount,
++    maxDaysOverdue: pack.maxDaysOverdue,
++    financialTotals: pack.financialTotals,
+     weightedAvgDelay: finalRating ? rating.weightedAvgDelay : null,
+     p90Delay: finalRating ? rating.p90Delay : null
+   };
+@@ -38711,19 +38731,18 @@ function receivablesRatingPenalties(rating = {}) {
+ 
+ function receivablesDashboardKpis() {
+   const kpis = receivablesState.dashboard?.kpis || {};
++  const totals = receivablesState.dashboard?.financialTotals;
+   const cards = [
+-    ["Celkem po splatnosti", formatReceivableMoney(kpis.totalOverdue)],
+-    ["1-15 dní", formatReceivableMoney(kpis.overdue1To15)],
+-    ["16-30 dní", formatReceivableMoney(kpis.overdue16To30)],
+-    ["31-45 dní", formatReceivableMoney(kpis.overdue31To45)],
+-    ["46-60 dní", formatReceivableMoney(kpis.overdue46To60)],
+-    ["Po 60 dnech", formatReceivableMoney(kpis.overdueOver60)],
++    ["Celkem po splatnosti", formatReceivableCurrencyTotals(totals, "totalOverdue")],
++    ["1-15 dní", formatReceivableCurrencyTotals(totals, "overdue1To15")],
++    ["16-30 dní", formatReceivableCurrencyTotals(totals, "overdue16To30")],
++    ["31-45 dní", formatReceivableCurrencyTotals(totals, "overdue31To45")],
++    ["46-60 dní", formatReceivableCurrencyTotals(totals, "overdue46To60")],
++    ["Po 60 dnech", formatReceivableCurrencyTotals(totals, "overdueOver60")],
+     ["Přislíbené úhrady", kpis.promisedPayments || 0],
+     ["Dnes ke kontrole", kpis.todayReview || 0],
++    ["Faktury k ověření", totals?.reviewInvoiceCount ?? "Neověřeno"],
+     ["Insolvenční nálezy", kpis.insolvencyFindings || 0],
+-    ["Predikce 7 dní", formatReceivableMoney(kpis.predicted7d)],
+-    ["Predikce 14 dní", formatReceivableMoney(kpis.predicted14d)],
+-    ["Predikce 30 dní", formatReceivableMoney(kpis.predicted30d)],
+     ["Automatický režim", kpis.automaticCustomers || 0],
+     ["Stop režim", kpis.stoppedCustomers || 0]
+   ];
+@@ -38742,29 +38761,30 @@ function receivablesDashboardKpis() {
+ 
+ function receivablesSourceStatus() {
+   const sourceStatus = receivablesState.dashboard?.sourceStatus || {};
++  const publication = receivablesState.dashboard?.ledgerPublication;
++  const status = !publication ? "Stav nezjištěn" : publication.publishing ? "Promítají se nové údaje"
++    : publication.stale ? "Čeká na promítnutí nových údajů"
++    : publication.status === "published_with_review" ? "Aktualizováno, část faktur vyžaduje kontrolu"
++    : publication.status === "published" ? "Aktualizováno" : "Čeká na ověření";
+   const items = [
+-    ["Vistos InvoiceIssued / Company", sourceStatus.vistos || "čeká na ověření"],
+-    ["KB platby", sourceStatus.bank || "PDF preview"],
++    ["Načteno z Vistosu do", receivablesSyncTime(publication?.sourceSyncedThrough)],
++    ["Promítnuto do přehledu", receivablesSyncTime(publication?.publishedAt)],
++    ["Stav přehledu", status],
++    ["Faktury k ověření", publication?.reviewCount ?? "Neověřeno"],
++    ["KB platby", sourceStatus.bank || "čeká na ověření"],
+     ["Insolvenční kontrola", sourceStatus.insolvency || "nenastaveno"],
+-    ["Outbound kanály", sourceStatus.outbound || "vypnuto"]
++    ["Odesílání zpráv", sourceStatus.outbound === "disabled" ? "vypnuto" : sourceStatus.outbound || "vypnuto"]
+   ];
+   return `
+     <section class="receivables-panel" aria-labelledby="receivables-source-title">
+-      <div class="receivables-panel__head">
+-        <div>
+-          <p class="module-feedback__eyebrow">Datové zdroje</p>
+-          <h2 id="receivables-source-title">Stav napojení</h2>
+-        </div>
+-        ${receivablesPill(receivablesState.apiStatus || "waiting", receivablesState.apiStatus === "ready" ? "ready" : "warning")}
+-      </div>
+-      <div class="receivables-source-grid">
+-        ${items.map(([label, status]) => `
+-          <article>
+-            <span>${escapeHtml(label)}</span>
+-            <strong>${escapeHtml(status)}</strong>
+-          </article>
+-        `).join("")}
+-      </div>
++      <div class="receivables-panel__head"><div>
++        <p class="module-feedback__eyebrow">Datové zdroje</p>
++        <h2 id="receivables-source-title">Stav napojení</h2>
++        <p>Vistos se načítá denně v 6:30, 10:30, 14:30 a 18:30. Dokončený import se automaticky promítá do přehledu; rozpracované promítání se kontroluje každých 15 minut.</p>
++      </div>${receivablesPill(status, publication?.stale || publication?.reviewCount || !publication ? "warning" : "ready")}</div>
++      <div class="receivables-source-grid">${items.map(([label, value]) => `
++        <article><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></article>
++      `).join("")}</div>
+     </section>
+   `;
+ }
+@@ -38885,7 +38905,7 @@ function receivablesCustomersTable() {
+     return `<p class="receivables-empty">Načítám pohledávky...</p>`;
+   }
+   if (!customers.length) {
+-    return `<p class="receivables-empty">Zatím nejsou v ostrém ledgeru žádní zákazníci s otevřeným balíčkem. Aktuální fáze ukazuje read-only Vistos preview a případné staging importy mimo ostrý ledger.</p>`;
++    return `<p class="receivables-empty">Zatím nejsou dostupní zákazníci. Stav načítání z Vistosu najdete v části Stav napojení.</p>`;
+   }
+ 
+   return `
+@@ -38921,8 +38941,8 @@ function receivablesCustomersTable() {
+                 <td data-label="Rating">${receivablesRatingPill(rating.rating || "-")}</td>
+                 <td data-label="Skóre">${escapeHtml(rating.paymentMoralityScore ?? "-")}</td>
+                 <td data-label="Confidence">${receivablesPill(rating.confidence || "NONE", rating.confidence === "HIGH" ? "ready" : "warning")}</td>
+-                <td data-label="Otevřeno celkem">${escapeHtml(formatReceivableMoney(displayed.openAmount))}</td>
+-                <td data-label="Po splatnosti">${escapeHtml(formatReceivableMoney(displayed.overdueAmount))}</td>
++                <td data-label="Otevřeno celkem">${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOpen"))}</td>
++                <td data-label="Po splatnosti">${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOverdue"))}</td>
+                 <td data-label="Max dnů">${escapeHtml(displayed.maxDaysOverdue ?? 0)}</td>
+                 <td data-label="Průměrné zpoždění">${escapeHtml(receivablesRatingMetric(displayed.weightedAvgDelay, " d"))}</td>
+                 <td data-label="P90">${escapeHtml(receivablesRatingMetric(displayed.p90Delay, " d"))}</td>
+@@ -39160,9 +39180,9 @@ function receivablesInvoiceSnapshotRowsTable() {
+                 <td data-label="CustomerBranch_FK">${escapeHtml(invoice.customerBranchFk || invoice.customerBranchId || "-")}</td>
+                 <td data-label="Vystavení">${escapeHtml(invoice.issueDate || "-")}</td>
+                 <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
+-                <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount))}</td>
+-                <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount))}</td>
+-                <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.remainingAmount ?? invoice.openAmount))}</td>
++                <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount, invoice.currency))}</td>
++                <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount, invoice.currency))}</td>
++                <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.remainingAmount ?? invoice.openAmount, invoice.currency))}</td>
+                 <td data-label="Stav">${escapeHtml(invoice.paymentStatus || invoice.status || "-")}</td>
+                 <td data-label="Kontrola">${row.issueCode ? receivablesPill(row.issueCode, "warning") : receivablesPill("ready", "ready")}</td>
+               </tr>
+@@ -39260,10 +39280,10 @@ function receivablesIncrementalDiffClassification(value) {
+   return receivablesPill(labels[value] || value || "-", tones[value] || "warning");
+ }
+ 
+-function receivablesIncrementalDiffChangeText(change = {}) {
++function receivablesIncrementalDiffChangeText(change = {}, currency = "UNKNOWN", previousCurrency = "UNKNOWN") {
+   const moneyKeys = new Set(["totalAmount", "paidAmount", "openAmount"]);
+-  const before = moneyKeys.has(change.key) ? formatReceivableMoney(change.before) : (change.before || "-");
+-  const after = moneyKeys.has(change.key) ? formatReceivableMoney(change.after) : (change.after || "-");
++  const before = moneyKeys.has(change.key) ? formatReceivableMoney(change.before, previousCurrency) : (change.before || "-");
++  const after = moneyKeys.has(change.key) ? formatReceivableMoney(change.after, currency) : (change.after || "-");
+   return `${change.label || change.key}: ${before} → ${after}`;
+ }
+ 
+@@ -39304,7 +39324,7 @@ function receivablesIncrementalLedgerDiffPanel() {
+         <thead><tr><th>Faktura</th><th>Zákazník</th><th>Výsledek</th><th>Změny proti ledgeru</th><th>Úhrada</th><th>Otevřeno</th><th>Rating</th><th>Data quality</th></tr></thead>
+         <tbody>
+           ${rows.map((row) => {
+-            const changes = (row.changes || []).map(receivablesIncrementalDiffChangeText);
++            const changes = (row.changes || []).map((change) => receivablesIncrementalDiffChangeText(change, row.currency, row.previousCurrency));
+             const reasons = row.conflictReasons || [];
+             const quality = row.dataQualityFlags || [];
+             return `<tr>
+@@ -39312,8 +39332,8 @@ function receivablesIncrementalLedgerDiffPanel() {
+               <td data-label="Zákazník">${escapeHtml(row.customerName || row.customerId || "-")}</td>
+               <td data-label="Výsledek">${receivablesIncrementalDiffClassification(row.classification)}</td>
+               <td data-label="Změny proti ledgeru">${escapeHtml(changes.join(" · ") || reasons.join(", ") || "žádné")}</td>
+-              <td data-label="Úhrada">${escapeHtml(formatReceivableMoney(row.paidAmount))}<br><span>${escapeHtml(row.status || "-")}</span></td>
+-              <td data-label="Otevřeno">${escapeHtml(formatReceivableMoney(row.openAmount))}</td>
++              <td data-label="Úhrada">${escapeHtml(formatReceivableMoney(row.paidAmount, row.currency))}<br><span>${escapeHtml(row.status || "-")}</span></td>
++              <td data-label="Otevřeno">${escapeHtml(formatReceivableMoney(row.openAmount, row.currency))}</td>
+               <td data-label="Rating">${row.ratingImpact?.relevant ? receivablesPill("ovlivní preview", "warning") : receivablesPill("bez dopadu", "ready")}</td>
+               <td data-label="Data quality">${quality.length ? escapeHtml(quality.join(", ")) : receivablesPill("čisté", "ready")}</td>
+             </tr>`;
+@@ -39778,7 +39798,7 @@ function receivablesLedgerMappingSummary(mapping) {
+     ["Zákazník obohacen", customerSummary.enriched || 0],
+     ["Chybí metadata", customerSummary.missingMetadata || 0],
+     ["Konflikt", customerSummary.metadataConflict || 0],
+-    ["Otevřeno celkem", formatReceivableMoney(summary.totalOpenAmount)]
++    ["Otevřeno celkem", formatReceivableCurrencyTotals(summary, "openAmount")]
+   ];
+ 
+   return `
+@@ -40081,7 +40101,7 @@ function receivablesLedgerMappingTable(mapping) {
+               </td>
+               <td data-label="Klíč">${escapeHtml(candidate.customerKeyType || "-")}: ${escapeHtml(candidate.customerKeyValue || "-")}</td>
+               <td data-label="Faktur">${escapeHtml(candidate.invoiceCount || 0)}</td>
+-              <td data-label="Otevřeno">${escapeHtml(formatReceivableMoney(candidate.openAmount))}</td>
++              <td data-label="Otevřeno">${escapeHtml(formatReceivableCurrencyTotals(candidate, "openAmount"))}</td>
+               <td data-label="Po splatnosti">${escapeHtml(candidate.overdueInvoiceCount || 0)}</td>
+               <td data-label="Max dnů">${escapeHtml(candidate.maxDaysOverdue || 0)}</td>
+               <td data-label="Nejstarší splatnost">${escapeHtml(candidate.oldestDueDate || "-")}</td>
+@@ -40309,8 +40329,8 @@ function receivablesVistosInvoicesTable(preview) {
+               <td data-label="Zákazník">${escapeHtml(invoice.customerName || invoice.customerId || "-")}</td>
+               <td data-label="Vystavení">${escapeHtml(invoice.issueDate || "-")}</td>
+               <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
+-              <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount))}</td>
+-              <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount))}</td>
++              <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount, invoice.currency))}</td>
++              <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount, invoice.currency))}</td>
+               <td data-label="Stav">${escapeHtml(invoice.status || "-")}</td>
+             </tr>
+           `).join("")}
+@@ -40463,8 +40483,8 @@ function receivablesCustomerDetailSection() {
+         <article><span>Režim</span><strong>${escapeHtml(rating.ratingMode || "PRE_RATING")}</strong></article>
+         <article><span>Efektivní stav</span><strong>${escapeHtml(rating.automationStatus || "DRY_RUN_ONLY")}</strong></article>
+         <article><span>Doporučený stav</span><strong>${escapeHtml(rating.recommendedAutomationStatus || "DRY_RUN_ONLY")}</strong></article>
+-        <article><span>Otevřeno</span><strong>${escapeHtml(formatReceivableMoney(displayed.openAmount))}</strong></article>
+-        <article><span>Po splatnosti</span><strong>${escapeHtml(formatReceivableMoney(displayed.overdueAmount))}</strong></article>
++        <article><span>Otevřeno</span><strong>${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOpen"))}</strong></article>
++        <article><span>Po splatnosti</span><strong>${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOverdue"))}</strong></article>
+         <article><span>Max dnů po splatnosti</span><strong>${escapeHtml(displayed.maxDaysOverdue ?? 0)}</strong></article>
+         <article><span>Platnost dat</span><strong>${escapeHtml(rating.periodTo || "-")}</strong></article>
+       </div>
+@@ -40576,9 +40596,9 @@ function receivablesCustomerDetailSection() {
+                     <td data-label="Faktura">${escapeHtml(invoice.invoiceNumber)}${hasPermission(currentUser(),"jobs","view_finance")&&invoice.vistoInvoiceId?`<br><a href="/pohledavky/uhrady?view=invoices&amp;invoice=${encodeURIComponent(invoice.vistoInvoiceId)}" data-link>Účetní stav dle Vistosu</a>`:""}</td>
+                     <td data-label="VS">${escapeHtml(invoice.variableSymbol || "-")}</td>
+                     <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
+-                    <td data-label="Celkem">${escapeHtml(formatReceivableMoney(invoice.totalAmount))}</td>
+-                    <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount))}</td>
+-                    <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount))}</td>
++                    <td data-label="Celkem">${escapeHtml(formatReceivableMoney(invoice.totalAmount, invoice.currency))}</td>
++                    <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount, invoice.currency))}</td>
++                    <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount, invoice.currency))}</td>
+                     <td data-label="Stav">${receivablesPill(invoice.status, receivablesStatusTone(invoice.status))}</td>
+                   </tr>
+                 `).join("") || `<tr><td colspan="7">Zatím nejsou uložené žádné faktury.</td></tr>`}

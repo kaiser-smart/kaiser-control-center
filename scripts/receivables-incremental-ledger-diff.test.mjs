@@ -189,3 +189,7 @@ assert.notEqual(rawDerived.classification, "conflict");
 const retainedHold = buildReceivablesIncrementalDiffRow(stagingRow(),ledgerRow({status:'legal_handoff',raw_payload:JSON.stringify({_ledgerPublication:{manualStatus:'legal_handoff',sourcePaymentStatus:'unpaid'}})}));
 assert.equal(retainedHold.classification,'unchanged');assert.equal(retainedHold.retainedManualStatus,'legal_handoff');
 assert.equal(retainedHold.sourcePaymentStatus,'unpaid');assert.equal(retainedHold.ratingImpact.relevant,false);
+
+const legacyCustomer = buildReceivablesIncrementalDiffRow(stagingRow(),ledgerRow({customer_id:'legacy-customer',source_company_id:'customer-1'}));
+assert.equal(legacyCustomer.classification,'unchanged');assert.equal(legacyCustomer.customerId,'legacy-customer');
+assert.deepEqual(legacyCustomer.ratingImpact.affectedCustomerIds,['legacy-customer']);

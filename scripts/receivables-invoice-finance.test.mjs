@@ -248,3 +248,13 @@ test('corrected source fields clear stale preview issues without clearing unavai
   }
   assert.ok(invoiceFlags({ issue_code: 'SOURCE_DETAIL_UNAVAILABLE' }, invoice).includes('SOURCE_DETAIL_UNAVAILABLE'));
 });
+
+test('explicitly invalidated current references cannot reuse saved mapping proof', () => {
+  const invoice = mapped({ Currency: null, Currency_FK: 'currency-test', Status_FK: 'status-test', RemainToPay: 0 }, financeOptions);
+  assert.equal(invoiceAmounts(invoice).currencyCode, 'EUR');
+  assert.equal(invoiceStatus(invoice), 'cancelled');
+  const current = invoiceAmounts(invoice, { currencyMappingVerified: false, statusMappingVerified: false });
+  assert.equal(current.currencyCode, null);
+  assert.equal(current.statusEvidence.verified, false);
+  assert.equal(invoiceStatus(invoice, current), 'needs_review');
+});

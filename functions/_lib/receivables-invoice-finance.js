@@ -70,6 +70,7 @@ export function invoiceCurrency(invoice = {}, options = {}) {
   const mapped = options.currencyMappingVerified === true && sourceId ? isoCurrency(options.currencyCodeBySourceId?.[sourceId]) : null;
   const saved = invoice.currencyEvidence;
   const savedCode = record(saved) && saved.verified === true && clean(saved.sourceId) === sourceId
+    && options.currencyMappingVerified !== false
     && ["source_iso", "verified_reference"].includes(saved.kind) ? isoCurrency(saved.code) : null;
   const codes = [...new Set([...directCodes, mapped || savedCode].filter(Boolean))];
   const conflict = codes.length > 1;
@@ -103,6 +104,7 @@ export function invoiceSourceStatus(invoice = {}, options = {}) {
   const mapped = options.statusMappingVerified === true && sourceId ? clean(options.statusCaptionBySourceId?.[sourceId]) : "";
   const saved = invoice.statusEvidence;
   const savedCaption = record(saved) && saved.verified === true && clean(saved.sourceId) === sourceId
+    && options.statusMappingVerified !== false
     && ["source_caption", "verified_reference"].includes(saved.kind) ? clean(saved.caption) : "";
   const verifiedCaption = mapped || savedCaption;
   const conflict = Boolean(direct && verifiedCaption && statusName(direct) !== statusName(verifiedCaption));

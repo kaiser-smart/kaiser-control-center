@@ -1,3 +1,4 @@
+import { invoiceCurrency } from "./receivables-invoice-finance.js";
 // Current invoice balances, grouped by source currency. Never add different currencies.
 export const RECEIVABLES_EXCLUDED_BALANCE_STATES = [
   "paid", "overpaid", "cancelled", "void", "needs_review", "review", "unknown"
@@ -11,7 +12,7 @@ function currencyKey(value) {
 }
 export function receivablesCurrencyLabel(value) {
   const key = currencyKey(value);
-  if (/^[A-Z]{3}$/.test(key)) return key;
+  if (invoiceCurrency({currency:key}).currencyVerified) return key;
   if (key.startsWith("VISTOS:")) return `měna ID ${key.slice(7)} (neověřeno)`;
   return "měna neověřena";
 }
@@ -20,7 +21,7 @@ export function receivablesTotalsFromRows(rows = []) {
   for (const row of rows) {
     const currency = currencyKey(row.currency);
     const group = grouped.get(currency) || {
-      currency, currencyVerified: /^[A-Z]{3}$/.test(currency), currencyLabel: receivablesCurrencyLabel(currency),
+      currency, currencyVerified: invoiceCurrency({currency}).currencyVerified, currencyLabel: receivablesCurrencyLabel(currency),
       invoiceCount: 0, maxDaysOverdue: 0, missingDueDateCount: 0, oldestDueDate: null,
       ...Object.fromEntries(monetaryKeys.map((key) => [key, 0]))
     };
@@ -69,12 +70,50 @@ function withReviewCoverage(totals, count) {
   return { ...totals, reviewInvoiceCount, complete: reviewInvoiceCount === 0,
     ...(reviewInvoiceCount ? Object.fromEntries(monetaryKeys.map((key) => [key, null])) : {}) };
 }
+
+function reviewCountsSql(customerPlaceholders = "") {
+  // Excluded new invoices have no CORE row. Keep diagnostics from the current
+  // publication and the last completed one until a newer CORE row replaces them.
+  // An existing CORE invoice owns its review state, so historical diagnostics
+  // cannot double-count it or reopen a corrected invoice.
+  return `WITH publication_reviews AS (
+    SELECT NULLIF(TRIM(r.source_invoice_id), '') AS source_invoice_id,
+      CASE WHEN json_valid(r.finance_json) THEN NULLIF(TRIM(json_extract(r.finance_json, '$.companyId')), '') END AS company_id,
+      r.source_version, r.row_number,
+      CASE WHEN r.source_version = p.source_version THEN 0 ELSE 1 END AS priority
+    FROM receivable_ledger_publication_reviews r
+    JOIN receivable_ledger_publications p ON p.id = 'vistos'
+      AND (r.source_version = p.source_version OR r.source_version = p.published_source_version)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM receivable_invoices i
+      WHERE NULLIF(TRIM(r.source_invoice_id), '') IS NOT NULL
+        AND i.visto_invoice_id = TRIM(r.source_invoice_id)
+    )
+  ), ranked_reviews AS (
+    SELECT *, ROW_NUMBER() OVER (
+      PARTITION BY CASE WHEN source_invoice_id IS NOT NULL THEN 'invoice:' || source_invoice_id
+        ELSE 'row:' || source_version || ':' || row_number END
+      ORDER BY priority, row_number
+    ) AS rank
+    FROM publication_reviews
+  ), review_coverage AS (
+    SELECT customer_id FROM receivable_invoices WHERE status IN ('needs_review','review','unknown')
+    UNION ALL
+    SELECT c.id AS customer_id FROM ranked_reviews r
+    LEFT JOIN receivable_customers c ON c.visto_company_id = r.company_id
+    WHERE r.rank = 1
+  ) ${customerPlaceholders
+    ? `SELECT customer_id, COUNT(*) AS count FROM review_coverage WHERE customer_id IN (${customerPlaceholders}) GROUP BY customer_id`
+    : "SELECT COUNT(*) AS count, COALESCE(SUM(customer_id IS NULL), 0) AS unassigned_count FROM review_coverage"}`;
+}
+
 export async function getReceivablesLedgerTotals(db, today) {
   const [balances, review] = await Promise.all([
     db.prepare(totalsSql()).bind(today).all(),
-    db.prepare("SELECT COUNT(*) AS count FROM receivable_invoices WHERE status IN ('needs_review','review','unknown')").first()
+    db.prepare(reviewCountsSql()).first()
   ]);
-  return { ...withReviewCoverage(receivablesTotalsFromRows(balances.results || []), review?.count), asOfDate: today, source: "current_invoice_ledger" };
+  return { ...withReviewCoverage(receivablesTotalsFromRows(balances.results || []), review?.count),
+    unassignedReviewInvoiceCount: Number(review?.unassigned_count || 0), asOfDate: today, source: "current_invoice_ledger" };
 }
 export async function getReceivablesCustomerTotals(db, customerIds = [], today) {
   const ids = [...new Set(customerIds.filter(Boolean))];
@@ -85,9 +124,7 @@ export async function getReceivablesCustomerTotals(db, customerIds = [], today) 
     const sql = totalsSql(`AND customer_id IN (${chunk.map(() => "?").join(",")})`);
     const [result, reviews] = await Promise.all([
       db.prepare(sql).bind(today, ...chunk).all(),
-      db.prepare(`SELECT customer_id, COUNT(*) AS count FROM receivable_invoices
-        WHERE status IN ('needs_review','review','unknown') AND customer_id IN (${chunk.map(() => "?").join(",")})
-        GROUP BY customer_id`).bind(...chunk).all()
+      db.prepare(reviewCountsSql(chunk.map(() => "?").join(","))).bind(...chunk).all()
     ]);
     for (const row of result.results || []) rowsByCustomer.get(row.customer_id)?.push(row);
     for (const row of reviews.results || []) reviewsByCustomer.set(row.customer_id, Number(row.count));

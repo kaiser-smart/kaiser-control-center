@@ -82,6 +82,77 @@ test('OAuth bearer -> real API handler -> persistent write and readback', async 
   assert.equal(Object.keys(audit).includes('body'), false);
 });
 
+test('OAuth MCP persists communication and personal notification reviews with idempotent readback', async t => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('Review operations must never contact a message provider.'); });
+  f.env.DB_MESSAGES = f.env.DB_CORE;
+  for (const migration of ['0001_messages_foundation.sql', '0003_notification_logs_legacy_compatibility.sql']) {
+    f.sqlite.exec(readFileSync(new URL(`../migrations/modular/messages/${migration}`, import.meta.url), 'utf8'));
+  }
+  const timestamp = '2026-01-01T10:00:00.000Z';
+  f.sqlite.prepare(`INSERT INTO communication_messages
+    (id,channel,direction,subject,body_preview,raw_payload,created_at,updated_at)
+    VALUES ('mcp-inbound','email','inbound','Synthetic review fixture','Synthetic body','{"providerSecret":"must-not-leak"}',?,?)`)
+    .run(timestamp, timestamp);
+  f.sqlite.prepare(`INSERT INTO communication_unmatched_replies
+    (id,communication_message_id,channel,subject,body_preview,status,reason,raw_payload,received_at,created_at,updated_at)
+    VALUES ('mcp-unmatched','mcp-inbound','email','Synthetic review fixture','Synthetic body','manual_queue','No matching token','{"providerSecret":"must-not-leak"}',?,?,?)`)
+    .run(timestamp, timestamp, timestamp);
+  f.sqlite.prepare(`INSERT INTO notification_logs
+    (id,type,channel,recipient,status,subject,message_preview,provider,provider_message_id,attempts,created_at,updated_at)
+    VALUES ('mcp-notification','test-fixture','email','fixture@example.test','sent','Synthetic delivery','Synthetic body','fixture','fixture-provider-id',1,?,?)`)
+    .run(timestamp, timestamp);
+  const originalMessage = f.sqlite.prepare('SELECT * FROM communication_messages').get();
+  const originalDelivery = f.sqlite.prepare('SELECT * FROM notification_logs').get();
+  const token = await actualToken(f);
+  const call = async (name, args) => {
+    const response = await handleSmartMcp({ ...f.context, request: rpc('tools/call', { name, arguments: args }, { Authorization: `Bearer ${token}` }) });
+    assert.equal(response.status, 200);
+    const result = (await response.json()).result;
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.equal(result.structuredContent.httpStatus, 200, JSON.stringify(result));
+    return result.structuredContent;
+  };
+  const before = await call('smart_odpady_read', { operationId: 'GET /api/communication/unmatched-replies/{id}', pathParams: { id: 'mcp-unmatched' } });
+  assert.equal(before.data.item.updatedAt, timestamp);
+  assert.equal(JSON.stringify(before).includes('providerSecret'), false);
+  const communicationArgs = {
+    operationId: 'PATCH /api/communication/unmatched-replies/{id}', pathParams: { id: 'mcp-unmatched' }, requestId: 'mcp-communication-review-001',
+    body: { expectedUpdatedAt: before.data.item.updatedAt, assignedToUserId: f.actor.userId, status: 'reviewed', note: 'Reviewed synthetic reply.' }
+  };
+  const communicationWrite = await call('smart_odpady_write', communicationArgs);
+  assert.equal(communicationWrite.data.item.status, 'reviewed');
+  assert.equal(communicationWrite.data.item.assignedToUserId, f.actor.userId);
+  const communicationReplay = await call('smart_odpady_write', communicationArgs);
+  assert.equal(communicationReplay.replay, true);
+  const communicationRead = await call('smart_odpady_read', { operationId: 'GET /api/communication/unmatched-replies/{id}', pathParams: { id: 'mcp-unmatched' } });
+  assert.equal(communicationRead.data.item.lastReview.note, 'Reviewed synthetic reply.');
+  assert.equal(communicationRead.data.item.lastReview.actorUserId, f.actor.userId);
+  assert.equal(communicationRead.data.item.lastReview.auditId, communicationWrite.data.auditId);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM communication_events WHERE event_type='unmatched_reply_review_updated'").get().n, 1);
+
+  const reviewArgs = { operationId: 'GET /api/notifications/{id}/review', pathParams: { id: 'mcp-notification' } };
+  const notificationBefore = await call('smart_odpady_read', reviewArgs);
+  assert.equal(notificationBefore.data.review.revision, 0);
+  const notificationArgs = {
+    operationId: 'PATCH /api/notifications/{id}/review', pathParams: reviewArgs.pathParams, requestId: 'mcp-notification-review-001',
+    body: { expectedRevision: 0, reviewed: true, note: 'Checked synthetic delivery.' }
+  };
+  const notificationWrite = await call('smart_odpady_write', notificationArgs);
+  assert.equal(notificationWrite.data.review.revision, 1);
+  assert.equal(notificationWrite.data.review.userId, f.actor.userId);
+  const notificationReplay = await call('smart_odpady_write', notificationArgs);
+  assert.equal(notificationReplay.replay, true);
+  const notificationRead = await call('smart_odpady_read', reviewArgs);
+  assert.equal(notificationRead.data.review.reviewed, true);
+  assert.equal(notificationRead.data.review.note, 'Checked synthetic delivery.');
+  assert.equal(notificationRead.data.review.revision, 1);
+  assert.deepEqual(f.sqlite.prepare('SELECT * FROM communication_messages').get(), originalMessage);
+  assert.deepEqual(f.sqlite.prepare('SELECT * FROM notification_logs').get(), originalDelivery);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM smart_connector_executions WHERE state = ?').get('completed').n, 2);
+});
+
 test('active admin has full effective rights in status and the real identity API; other roles retain explicit grants', async () => {
   const f = fixture();
   const overrides = [{ moduleId: 'integrations', action: 'manage', allowed: true }];
