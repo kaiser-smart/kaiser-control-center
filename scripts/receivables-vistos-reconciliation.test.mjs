@@ -105,6 +105,35 @@ async function until(ctx, batchId, predicate = value => value.complete, options 
 const masterRows = ctx => ctx.archive.sqlite.prepare("SELECT * FROM receivable_import_rows WHERE batch_id='master' ORDER BY row_number").all();
 const masterState = ctx => JSON.parse(ctx.archive.sqlite.prepare("SELECT parser_summary_json FROM receivable_import_batches WHERE id='master'").get().parser_summary_json);
 
+test('superseded full imports allow reconciliation start and merge while an equally dated active full still blocks merge', () => fixture(async ctx => {
+  ctx.master(invoice(1));
+  ctx.archive.sqlite.prepare("UPDATE receivable_import_batches SET created_at='2026-09-25 10:00:00' WHERE id='master'").run();
+  ctx.archive.sqlite.prepare(`INSERT INTO receivable_import_batches(id,source,import_kind,status,row_count,created_at,updated_at,raw_payload)
+    VALUES('historical-full','vistos','vistos_invoice_snapshot','snapshot_running',1,'2026-09-08 13:25:32','2026-12-06 12:00:00','{"historical":true}')`).run();
+  ctx.archive.sqlite.prepare(`INSERT INTO receivable_import_rows(id,batch_id,row_number,entity_kind,raw_payload)
+    VALUES('historical-evidence','historical-full',1,'invoice','{"preserve":"source evidence"}')`).run();
+  const beforeBatch = ctx.archive.sqlite.prepare("SELECT * FROM receivable_import_batches WHERE id='historical-full'").get();
+  const beforeRows = ctx.archive.sqlite.prepare("SELECT * FROM receivable_import_rows WHERE batch_id='historical-full'").all();
+  const result = await start(ctx);
+  assert.ok(result.batchId, 'historical full does not prevent starting the source audit');
+  await until(ctx, result.batchId, value => value.phase === 'merge');
+  ctx.archive.sqlite.prepare(`INSERT INTO receivable_import_batches(id,source,import_kind,status,created_at)
+    VALUES('current-active','vistos','vistos_invoice_snapshot','snapshot_capped','2026-09-25T10:00:00Z')`).run();
+  assert.equal((await step(ctx, result.batchId)).waitingReason, 'source_sync_pending');
+  assert.equal((await read(ctx.env, { batchId: result.batchId })).appliedRows, 0, 'blocked merge cannot advance its cursor');
+  ctx.archive.sqlite.prepare("DELETE FROM receivable_import_batches WHERE id='current-active'").run();
+  assert.equal((await until(ctx, result.batchId)).complete, true);
+  assert.deepEqual(ctx.archive.sqlite.prepare("SELECT * FROM receivable_import_batches WHERE id='historical-full'").get(), beforeBatch);
+  assert.deepEqual(ctx.archive.sqlite.prepare("SELECT * FROM receivable_import_rows WHERE batch_id='historical-full'").all(), beforeRows);
+}));
+
+test('an old pending incremental still prevents reconciliation start before any source request', () => fixture(async ctx => {
+  ctx.archive.sqlite.prepare(`INSERT INTO receivable_import_batches(id,source,import_kind,status,created_at)
+    VALUES('old-delta','vistos','vistos_invoice_incremental','incremental_applying','2026-07-10 17:18:52')`).run();
+  assert.equal((await start(ctx)).waitingReason, 'source_sync_pending');
+  assert.equal(ctx.calls.length, 0);
+}));
+
 test('probe verifies boolean partition, stable order and schema-derived dictionaries without source writes', () => fixture(async ctx => {
   ctx.source = [invoice(1), paid(2), invoice(3)]; const result = await probe(ctx.env);
   assert.equal(result.filterVerified, true); assert.equal(result.orderVerified, true); assert.equal(result.expectedRows, 2);
