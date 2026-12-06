@@ -1,0 +1,55 @@
+FCC BRNO – POTVRZENÝ PROVOZNÍ KALENDÁŘ
+Potvrzeno uživatelem 6. 12. 2026.
+
+Pracovní dny pondělí–pátek: 06:00–14:00, Europe/Prague.
+Soboty, neděle, české státní i ostatní svátky: zavřeno.
+Kalendář zahrnuje Velký pátek i Velikonoční pondělí a správně řeší letní/zimní čas.
+Podklad pro seznam českých svátků:
+https://www.cnb.cz/cs/verejnost/servis-pro-media/harmonogramy-a-dalsi-informace/svatky-v-ceske-republice/index.html
+
+NASAZENO A OVĚŘENO
+PR 329: https://github.com/kaiser-smart/kaiser-control-center/pull/329
+Main commit: 6e4404c04b6f394365662d45d0f59030a77a1687.
+Verze aplikace 0.1.917.
+Pages deployment b98f8cea-f91d-44eb-88bf-2ba9ef5c7ea4: success.
+Cloudový kaiser-module-automation-runner: obsah aktualizován cíleně pouze pro FCC.
+Ověřena přítomnost kalendáře, přenos data do kontroly a odstranění starého označení
+FCC čas nepotvrzen. Ostatní joby a konfigurace workeru nebyly touto změnou nahrazovány.
+
+CO SE ZMĚNILO
+Sdílené pravidlo src/data/collectionRouteFccSchedule.js.
+Potvrzené hodiny a pravidla v provozních instrukcích a produkčních výsypných místech.
+Pracovní návrhy již ve všední nesváteční den nehlásí starý rozpor provozní doby.
+Víkendy a svátky zůstávají pro FCC blokované.
+Produkční seznam výsypů FCC nenabízí pro uzavřený den trasy.
+HERE výpočet je na uzavřený den odmítnut; u FCC má časové okno 06:00–14:00
+v Europe/Prague a konec směny omezen nejpozději na 14:00.
+Uložená TEST provozní konfigurace FCC byla aktualizována v D1 včetně strukturovaného
+kalendáře. Před a po změně bylo ověřeno, že ostatní části konfigurace zůstaly stejné.
+Přidána cílená migrace migrations/test/0014_confirm_fcc_working_hours.sql.
+Při kontrole nebyly nalezeny budoucí drafty s plastem od 6. 12., které by bylo potřeba
+přepočítat. Historické návrhy a jejich audit nebyly přepisovány.
+
+ŽIVÁ KONTROLA
+Připojená aplikace Smart-odpady vrátila HTTP 200 pro uloženou provozní konfiguraci.
+Produkční detail trasy collection-daily-route-b1061eca-f156-4d4b-ab58-af8cd94bf354
+(datum trasy 4. 12., plast) vrátil HTTP 200, FCC Po–Pá 06:00–14:00,
+closedOnCzechHolidays=true, requiresOperatingHoursVerification=false,
+operatingWindow.status=confirmed.
+Datum je historický pracovní den; trasa nebyla spuštěna ani potvrzena.
+Neproběhla žádná zpráva řidičům nebo zákazníkům ani zápis do Vistosu.
+
+TESTY
+Prošly cílené kontroly běžného pracovního dne, soboty, neděle, všech pevných svátků,
+Velikonoc 2026 a 2027, neplatného data, hranic 06:00 a 14:00, zimního i letního času,
+blokace uzavřeného dne v kalkulátoru, produkční nabídky FCC a skutečného HERE builderu.
+Dotčené moduly prošly syntaktickou kontrolou; cloudové sestavení a nasazení uspělo.
+
+NÁVAZNOST NA AUDIT
+Bod o nepotvrzené provozní době FCC z auditu 4. 12. je tímto vyřešen.
+Fyzické ověření vjezdu z Křtinské zůstává samostatný nedokončený bod; stav
+needs-krtinska-gate-verification byl zachován.
+Změna nepotvrzuje celkovou připravenost oddílu pro ostrý svoz ani neřeší ostatní
+nálezy předchozího auditu. Worker dostal pouze FCC úpravu, nikoli kompletní
+sjednocení všech dřívějších oprav výjimek a přípravy tras.
+Trvalý pokyn uživatele: výsledky nikdy neukládat pouze lokálně.
