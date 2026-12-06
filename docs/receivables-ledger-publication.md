@@ -179,3 +179,12 @@ npx --yes esbuild@0.25.0 workers/receivables-invoice-sync-runner.js --bundle --f
 ```
 
 Deploy only after the matching Pages API is live. Keep the existing `*/15 * * * *` trigger and disabled public URLs. The artifact is a release record, not the source entrypoint for future Wrangler deployments.
+
+## Indexed publication updates
+
+Bulk customer and invoice updates explicitly include the nonempty source-ID
+predicates used by the existing unique partial indexes. SQLite can then drive
+each update from the bounded JSON page and look up its target by index, rather
+than scan the full ledger once for every JSON row. Customer lookups use the same
+predicates. This changes query planning only: the atomic batch, source-version
+CAS, lease ownership, financial validation and durable cursor are unchanged.
