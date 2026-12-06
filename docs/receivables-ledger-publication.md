@@ -94,6 +94,16 @@ replaying invoice writes.
 
 ## Status and recovery
 
+Release 0.1.914 distinguishes active source work from interrupted historical full
+imports. Publication and reconciliation share one read-only pending-source check:
+a full import stops blocking only when its `created_at` is strictly earlier than
+the selected completed master's `created_at`. Comparison uses SQLite date values,
+so equivalent ISO and database timestamp formats are handled chronologically.
+An equal, newer or invalid timestamp remains blocking, as does every unfinished
+incremental batch regardless of age. `updated_at` does not establish supersession.
+Historical batches, statuses, counters and source invoice rows remain untouched;
+this fix does not mark an incomplete import complete or delete its evidence.
+
 `GET /api/receivables/status` includes `ledgerPublication` and the Prague source
 schedule. Publication status reports current and last published source versions,
 watermarks, processed/published/excluded/review counts, cursor, last publication

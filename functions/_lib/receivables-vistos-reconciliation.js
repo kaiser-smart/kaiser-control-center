@@ -3,6 +3,7 @@ import { loginVistosExecute, getVistosPage, getVistosById, getVistosSchemaEntity
 import { mapReceivablesVistosInvoice } from './receivables-vistos-preview.js';
 import { invoiceStatus, VISTOS_INVOICE_FINANCE_CONTRACT } from './receivables-invoice-finance.js';
 import { withReceivablesVistosInvoiceSnapshotLease } from './receivables-vistos-invoice-snapshot.js';
+import { getReceivablesPendingVistosSource } from './receivables-vistos-source-state.js';
 import { persistReceivablesFinanceReferences, receivablesFinanceReferenceOptions } from './receivables-finance-references.js';
 
 const KIND = 'vistos_invoice_reconciliation';
@@ -178,9 +179,7 @@ async function loadBatch(db, id) {
 async function masterBatch(db) {
   return db.prepare("SELECT * FROM receivable_import_batches WHERE source='vistos' AND import_kind='vistos_invoice_snapshot' AND status='snapshot' ORDER BY created_at DESC,id DESC LIMIT 1").first();
 }
-async function pendingSource(db) {
-  return db.prepare("SELECT id FROM receivable_import_batches WHERE source='vistos' AND ((import_kind='vistos_invoice_incremental' AND status IN('incremental_running','incremental_loading','incremental_applying')) OR (import_kind='vistos_invoice_snapshot' AND status IN('snapshot_running','snapshot_loading','snapshot_capped'))) LIMIT 1").first();
-}
+const pendingSource = getReceivablesPendingVistosSource;
 const waiting = reason => ({ apiStatus: 'waiting', syncBusy: true, waitingReason: reason, readOnlyVistos: true, writesLedger: false });
 async function commit(db, lease, batchId, state, statements = []) { await lease.assertOwned(); await db.batch([...statements, stateStatement(db, batchId, state)]); }
 async function digest(previous, rows) {

@@ -2,6 +2,7 @@ import { getModuleDatabase, getArchiveDatabase, getCoreDatabase } from "./databa
 import { invoiceAmounts, invoiceStatus, invoiceFlags, invoiceQuality, VISTOS_INVOICE_FINANCE_CONTRACT } from "./receivables-invoice-finance.js";
 import { getReceivablesFinanceReferences, receivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 import { withReceivablesVistosInvoiceSnapshotLease } from "./receivables-vistos-invoice-snapshot.js";
+import { getReceivablesPendingVistosSource } from "./receivables-vistos-source-state.js";
 export { invoiceAmounts, invoiceStatus, invoiceFlags } from "./receivables-invoice-finance.js";
 export const RECEIVABLES_LEDGER_FINANCE_REVISION = "ledger-finance-20261206-v2";
 const VISTOS_IMPORT_KIND = "vistos_invoice_snapshot";
@@ -128,10 +129,7 @@ async function sourceState(env, batchId = null) {
   if (!archive) return { waitingReason: "archive_database_missing" };
   const [batch, pending, references] = await Promise.all([
     cleanString(batchId) ? selectedBatch(archive, VISTOS_IMPORT_KIND, batchId) : latestCompletedVistosBatch(archive),
-    archive.prepare(`SELECT id, status FROM receivable_import_batches WHERE source = 'vistos'
-      AND ((import_kind = 'vistos_invoice_incremental' AND status IN ('incremental_loading','incremental_running','incremental_applying'))
-        OR (import_kind = 'vistos_invoice_snapshot' AND status IN ('snapshot_loading','snapshot_running','snapshot_capped')))
-      ORDER BY created_at DESC LIMIT 1`).first(),
+    getReceivablesPendingVistosSource(archive),
     getReceivablesFinanceReferences(env)
   ]);
   if (!batch) return { waitingReason: "source_snapshot_missing" };

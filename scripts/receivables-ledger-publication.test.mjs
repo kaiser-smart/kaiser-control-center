@@ -65,6 +65,28 @@ function fixture(count = 1, migration = true) {
 const run = (f, options = {}) => publish(f.env, { persist: true, ...options });
 
 {
+  const f = fixture(1);
+  f.sqlite.prepare("UPDATE receivable_import_batches SET created_at='2026-09-25 10:00:00' WHERE id='master'").run();
+  for (const [index, state] of ['snapshot_loading', 'snapshot_running', 'snapshot_capped'].entries()) {
+    const id = `historical-full-${index}`;
+    f.sqlite.prepare(`INSERT INTO receivable_import_batches(id,source,import_kind,status,row_count,created_at,updated_at,raw_payload)
+      VALUES(?,'vistos','vistos_invoice_snapshot',?,1,'2026-09-08 13:25:32','2026-12-06 12:00:00','{"historical":true}')`).run(id, state);
+    f.sqlite.prepare(`INSERT INTO receivable_import_rows(id,batch_id,row_number,entity_kind,normalized_json,raw_payload)
+      VALUES(?,?,1,'invoice','{"historical":true}','{"preserve":"source evidence"}')`).run(`${id}-row`, id);
+  }
+  const oldBatches = () => f.sqlite.prepare("SELECT * FROM receivable_import_batches WHERE id LIKE 'historical-full-%' ORDER BY id").all();
+  const oldRows = () => f.sqlite.prepare("SELECT * FROM receivable_import_rows WHERE batch_id LIKE 'historical-full-%' ORDER BY id").all();
+  const beforeBatches = oldBatches(), beforeRows = oldRows();
+  assert.equal((await status(f.env)).waitingReason, null, 'superseded full imports do not block status');
+  const result = await run(f);
+  assert.equal(result.done, true); assert.equal(result.publication.publishedRows, 1, 'only current completed master is published');
+  assert.equal(f.invoice(1).open_amount, 120);
+  assert.deepEqual(oldBatches(), beforeBatches, 'historical statuses and metadata remain untouched');
+  assert.deepEqual(oldRows(), beforeRows, 'historical invoice evidence is retained');
+  f.close();
+}
+
+{
   const f = fixture(501);
   let result = await run(f, { limit: 250, maxPages: 1, offset: 999999 });
   assert.equal(result.publication.processedRows, 250, 'caller offset cannot skip durable work');
