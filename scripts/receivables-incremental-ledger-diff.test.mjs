@@ -118,8 +118,8 @@ const qualityChanged = buildReceivablesIncrementalDiffRow(
   stagingRow({ openAmount: 0 }),
   ledgerRow({ data_quality_flags_json: "[]" })
 );
-assert.equal(qualityChanged.classification, "changed");
-assert.ok(qualityChanged.changes.some((change) => change.key === "dataQualityFlags"));
+assert.equal(qualityChanged.classification, "conflict");
+assert.ok(qualityChanged.conflictReasons.includes("INVOICE_AMOUNT_MISMATCH"));
 
 const unauthorized = await onRequestGet({
   request: new Request("https://example.test/api/receivables/vistos/incremental-ledger-diff"),
@@ -175,3 +175,21 @@ assert.equal(integration.calculatesRealRating, false);
 assert.equal(sqlite.prepare("SELECT paid_amount FROM receivable_invoices WHERE visto_invoice_id = 'invoice-1'").get().paid_amount, 0);
 
 console.log("receivables incremental ledger diff tests passed");
+
+const rawDerived = buildReceivablesIncrementalDiffRow({ ...stagingRow({ openAmount: 0 }),
+  preview_status: "needs_review", issue_code: "MISSING_REMAINING_AMOUNT",
+  raw_payload: JSON.stringify({ PriceWithTax: 1000, AmountPaid: 0, IsPaid: false, Currency_FK: 42 })
+}, ledgerRow(), { currencyMappingVerified: true, currencyCodeBySourceId: { "42": "CZK" }, currencyMappingRevision: "synthetic" });
+assert.equal(rawDerived.openAmount, 1000);
+assert.equal(rawDerived.currency, "CZK");
+assert.equal(rawDerived.quality.status, "warning");
+assert.ok(!rawDerived.changes.some((change) => ["openAmount", "currency"].includes(change.key)));
+assert.notEqual(rawDerived.classification, "conflict");
+
+const retainedHold = buildReceivablesIncrementalDiffRow(stagingRow(),ledgerRow({status:'legal_handoff',raw_payload:JSON.stringify({_ledgerPublication:{manualStatus:'legal_handoff',sourcePaymentStatus:'unpaid'}})}));
+assert.equal(retainedHold.classification,'unchanged');assert.equal(retainedHold.retainedManualStatus,'legal_handoff');
+assert.equal(retainedHold.sourcePaymentStatus,'unpaid');assert.equal(retainedHold.ratingImpact.relevant,false);
+
+const legacyCustomer = buildReceivablesIncrementalDiffRow(stagingRow(),ledgerRow({customer_id:'legacy-customer',source_company_id:'customer-1'}));
+assert.equal(legacyCustomer.classification,'unchanged');assert.equal(legacyCustomer.customerId,'legacy-customer');
+assert.deepEqual(legacyCustomer.ratingImpact.affectedCustomerIds,['legacy-customer']);

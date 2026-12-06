@@ -1,4 +1,6 @@
 import { getModuleDatabase } from "./databases.js";
+import { getReceivablesLedgerTotals, getReceivablesCustomerTotals, receivablesTotalsFromRows } from "./receivables-ledger-summary.js";
+import { getReceivablesLedgerPublicationStatus } from "./receivables-ledger-sync.js";
 import { decideReceivablesNextAction } from "./receivables-ai-decision-engine.js";
 import { buildBankImportPreview, buildInvoiceImportPreview } from "./receivables-import-preview.js";
 import { parseKbBankStatementText } from "./receivables-kb-bank-parser.js";
@@ -68,7 +70,7 @@ function safeJson(value, fallback = {}) {
 }
 
 function todayKey() {
-  return new Date().toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Prague", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 
 function daysBetween(left, right) {
@@ -128,9 +130,9 @@ function emptyDashboard(apiStatus = "waiting", message = "D1 databáze pro Pohle
       todayReview: 0,
       insolvencyFindings: 0,
       avgPaymentDelay: 0,
-      predicted7d: 0,
-      predicted14d: 0,
-      predicted30d: 0,
+      predicted7d: null,
+      predicted14d: null,
+      predicted30d: null,
       automaticCustomers: 0,
       stoppedCustomers: 0
     },
@@ -236,10 +238,12 @@ function rowToInvoice(row = {}) {
     totalAmount: numberValue(row.total_amount),
     paidAmount: numberValue(row.paid_amount),
     openAmount: numberValue(row.open_amount),
-    currency: cleanString(row.currency || "CZK"),
+    currency: cleanString(row.currency || "UNKNOWN"),
     status: cleanString(row.status || "unpaid"),
     paidDate: cleanString(row.paid_date),
     pdfUrl: cleanString(row.pdf_url),
+    dataQualityFlags: parseJson(row.data_quality_flags_json, []),
+    amountBasis: cleanString(parseJson(row.raw_payload, {})._ledgerPublication?.amountBasis || parseJson(row.raw_payload, {}).amountBasis),
     rawPayload: parseJson(row.raw_payload, {}),
     createdAt: cleanString(row.created_at),
     updatedAt: cleanString(row.updated_at)
@@ -347,7 +351,7 @@ function rowToPaymentTransaction(row = {}) {
     valueDate: cleanString(row.value_date),
     transactionType: cleanString(row.transaction_type),
     amount: numberValue(row.amount),
-    currency: cleanString(row.currency || "CZK"),
+    currency: cleanString(row.currency || "UNKNOWN"),
     variableSymbol: cleanString(row.variable_symbol),
     constantSymbol: cleanString(row.constant_symbol),
     specificSymbol: cleanString(row.specific_symbol),
@@ -394,6 +398,12 @@ function rowToImportRow(row = {}) {
   };
 }
 
+function currentInvoicePackage(pack = {}, totals = receivablesTotalsFromRows([])) {
+  return { ...pack, financialTotals: totals, totalOpenAmount: totals.totalOpen, totalOverdueAmount: totals.totalOverdue,
+    invoiceCount: totals.invoiceCount, maxDaysOverdue: totals.maxDaysOverdue, oldestDueDate: totals.oldestDueDate,
+    currency: totals.currency, byCurrency: totals.byCurrency, balanceSource: "current_invoice_ledger" };
+}
+
 function customerListItem(row = {}) {
   return {
     ...rowToCustomer(row),
@@ -420,42 +430,12 @@ function customerListItem(row = {}) {
   };
 }
 
+// Bounded bank-preview candidates only. Dashboard totals use the whole current ledger.
 async function listOpenInvoices(db) {
-  const result = await db.prepare(`
-    SELECT *
-    FROM receivable_invoices
-    WHERE open_amount > 0
-      AND status NOT IN ('paid', 'overpaid', 'legal_handoff', 'insolvency_hold')
-    ORDER BY due_date ASC
-    LIMIT 5000
-  `).all();
+  const result = await db.prepare(`SELECT * FROM receivable_invoices
+    WHERE open_amount > 0 AND status NOT IN ('paid','overpaid','legal_handoff','insolvency_hold','cancelled','void','needs_review','review','unknown')
+    ORDER BY due_date ASC LIMIT 5000`).all();
   return (result.results || []).map(rowToInvoice);
-}
-
-function bucketKpis(invoices, today = todayKey()) {
-  const kpis = {
-    totalOverdue: 0,
-    overdue1To15: 0,
-    overdue16To30: 0,
-    overdue31To45: 0,
-    overdue46To60: 0,
-    overdueOver60: 0
-  };
-
-  for (const invoice of invoices) {
-    const overdueDays = Math.max(0, daysBetween(invoice.dueDate, today));
-    if (!overdueDays) {
-      continue;
-    }
-    kpis.totalOverdue += invoice.openAmount;
-    if (overdueDays <= 15) kpis.overdue1To15 += invoice.openAmount;
-    else if (overdueDays <= 30) kpis.overdue16To30 += invoice.openAmount;
-    else if (overdueDays <= 45) kpis.overdue31To45 += invoice.openAmount;
-    else if (overdueDays <= 60) kpis.overdue46To60 += invoice.openAmount;
-    else kpis.overdueOver60 += invoice.openAmount;
-  }
-
-  return Object.fromEntries(Object.entries(kpis).map(([key, value]) => [key, Math.round(value * 100) / 100]));
 }
 
 async function countScalar(db, sql, ...bindings) {
@@ -648,8 +628,10 @@ export async function getReceivablesDashboard(env, options = {}) {
 
   try {
     const today = cleanString(options.today) || todayKey();
-    const openInvoices = await listOpenInvoices(db);
-    const bucketed = bucketKpis(openInvoices, today);
+    const [financialTotals, ledgerPublication] = await Promise.all([
+      getReceivablesLedgerTotals(db, today),
+      getReceivablesLedgerPublicationStatus(env)
+    ]);
     const promisedPayments = await countScalar(db, "SELECT COUNT(*) AS count FROM receivable_promises_to_pay WHERE status = 'active'");
     const todayReview = await countScalar(db, `
       SELECT COUNT(*) AS count
@@ -668,17 +650,19 @@ export async function getReceivablesDashboard(env, options = {}) {
       apiStatus: "ready",
       kpis: {
         ...emptyDashboard().kpis,
-        ...bucketed,
+        ...financialTotals,
         promisedPayments,
         todayReview,
         insolvencyFindings,
         avgPaymentDelay: 0,
-        predicted7d: Math.round(bucketed.totalOverdue * 0.28 * 100) / 100,
-        predicted14d: Math.round(bucketed.totalOverdue * 0.46 * 100) / 100,
-        predicted30d: Math.round(bucketed.totalOverdue * 0.68 * 100) / 100,
+        predicted7d: null,
+        predicted14d: null,
+        predicted30d: null,
         automaticCustomers,
         stoppedCustomers
       },
+      financialTotals,
+      ledgerPublication,
       customers: customers.customers,
       settings: settingsResult.settings,
       unmatchedPaymentReview
@@ -696,15 +680,17 @@ export async function listReceivableCustomers(env, options = {}) {
 
   try {
     const limit = Math.max(1, Math.min(Number(options.limit) || 100, 500));
+    const today = cleanString(options.today) || todayKey();
     const result = await db.prepare(`
+      WITH business_day AS (SELECT ? AS today)
       SELECT
         c.*,
         p.id AS package_id,
-        COALESCE(p.total_open_amount, invoice_aggregate.total_open_amount, 0) AS total_open_amount,
-        COALESCE(p.total_overdue_amount, invoice_aggregate.total_overdue_amount, 0) AS total_overdue_amount,
-        COALESCE(p.invoice_count, invoice_aggregate.invoice_count, 0) AS invoice_count,
-        COALESCE(p.oldest_due_date, invoice_aggregate.oldest_due_date) AS oldest_due_date,
-        COALESCE(p.max_days_overdue, invoice_aggregate.max_days_overdue, 0) AS max_days_overdue,
+        invoice_aggregate.total_open_amount AS total_open_amount,
+        invoice_aggregate.total_overdue_amount AS total_overdue_amount,
+        COALESCE(invoice_aggregate.invoice_count, 0) AS invoice_count,
+        invoice_aggregate.oldest_due_date AS oldest_due_date,
+        COALESCE(invoice_aggregate.max_days_overdue, 0) AS max_days_overdue,
         p.days_to_legal_handoff,
         p.status AS package_status,
         p.next_action_at,
@@ -750,17 +736,17 @@ export async function listReceivableCustomers(env, options = {}) {
       LEFT JOIN (
         SELECT
           customer_id,
-          ROUND(SUM(open_amount), 2) AS total_open_amount,
-          ROUND(SUM(CASE WHEN due_date < date('now') THEN open_amount ELSE 0 END), 2) AS total_overdue_amount,
+          NULL AS total_open_amount,
+          NULL AS total_overdue_amount,
           COUNT(*) AS invoice_count,
-          MIN(CASE WHEN due_date < date('now') THEN due_date END) AS oldest_due_date,
+          MIN(CASE WHEN due_date < business_day.today THEN due_date END) AS oldest_due_date,
           MAX(CASE
-            WHEN due_date < date('now') THEN CAST(julianday(date('now')) - julianday(due_date) AS INTEGER)
+            WHEN due_date < business_day.today THEN CAST(julianday(business_day.today) - julianday(due_date) AS INTEGER)
             ELSE 0
           END) AS max_days_overdue
-        FROM receivable_invoices
+        FROM receivable_invoices CROSS JOIN business_day
         WHERE open_amount > 0
-          AND status NOT IN ('paid', 'overpaid', 'legal_handoff', 'insolvency_hold')
+          AND status NOT IN ('paid', 'overpaid', 'cancelled', 'void', 'needs_review', 'review', 'unknown')
         GROUP BY customer_id
       ) invoice_aggregate ON invoice_aggregate.customer_id = c.id
       LEFT JOIN receivable_customer_payment_ratings r ON r.id = (
@@ -769,23 +755,24 @@ export async function listReceivableCustomers(env, options = {}) {
         ORDER BY calculated_at DESC
         LIMIT 1
       )
-      ORDER BY COALESCE(p.max_days_overdue, invoice_aggregate.max_days_overdue, 0) DESC,
-        COALESCE(p.total_open_amount, invoice_aggregate.total_open_amount, 0) DESC,
+      ORDER BY COALESCE(invoice_aggregate.max_days_overdue, 0) DESC,
+        COALESCE(invoice_aggregate.invoice_count, 0) DESC,
         c.company_name ASC
       LIMIT ?
-    `).bind(limit).all();
+    `).bind(today, limit).all();
 
     const customerRows = result.results || [];
     const customerIds = customerRows.map((row) => cleanString(row.id)).filter(Boolean);
-    let decisionMap = new Map();
-    if (customerIds.length) {
-      const placeholders = customerIds.map(() => "?").join(", ");
+    const financialByCustomer = await getReceivablesCustomerTotals(db, customerIds, today);
+    const decisionMap = new Map();
+    for (let start = 0; start < customerIds.length; start += 90) {
+      const chunk = customerIds.slice(start, start + 90);
+      const placeholders = chunk.map(() => "?").join(", ");
       const decisions = await db.prepare(`
         SELECT * FROM receivable_ai_decisions
         WHERE customer_id IN (${placeholders})
         ORDER BY created_at DESC
-      `).bind(...customerIds).all();
-      decisionMap = new Map();
+      `).bind(...chunk).all();
       for (const decision of decisions.results || []) {
         const customerId = cleanString(decision.customer_id);
         if (!decisionMap.has(customerId)) decisionMap.set(customerId, decision);
@@ -812,7 +799,11 @@ export async function listReceivableCustomers(env, options = {}) {
       } : row;
     });
     return {
-      customers: rowsWithDecisions.map(customerListItem),
+      customers: rowsWithDecisions.map((row) => {
+        const item = customerListItem(row);
+        const totals = financialByCustomer.get(cleanString(row.id)) || receivablesTotalsFromRows([]);
+        return { ...item, financialTotals: totals, package: currentInvoicePackage(item.package, totals) };
+      }),
       total: (result.results || []).length,
       apiStatus: "ready"
     };
@@ -866,9 +857,11 @@ export async function getReceivableCustomerDetail(env, customerId) {
       `).bind(customerId).all()
     ]);
 
+    const financialTotals = (await getReceivablesCustomerTotals(db, [customerId], todayKey())).get(customerId);
     return {
       customer: rowToCustomer(customerRow),
-      package: packageRow ? rowToPackage(packageRow) : null,
+      financialTotals,
+      package: currentInvoicePackage(packageRow ? rowToPackage(packageRow) : {}, financialTotals),
       invoices: (invoices.results || []).map(rowToInvoice),
       ratings: (ratings.results || []).map(rowToRating),
       decisions: (decisions.results || []).map(rowToDecision),
@@ -1180,6 +1173,7 @@ export async function previewReceivablesBankTextImport(env, payload = {}, user =
     const payments = parsed.incomingPayments.map((transaction) => ({
       id: transaction.bankTransactionId,
       amount: transaction.amountIn,
+      currency: transaction.currency || "UNKNOWN",
       variableSymbol: transaction.variableSymbol,
       counterpartyName: transaction.counterpartyName,
       counterpartyAccount: transaction.counterpartyAccount,

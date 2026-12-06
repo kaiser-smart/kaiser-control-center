@@ -74,7 +74,8 @@ sqlite.exec("PRAGMA foreign_keys = ON");
 for (const migration of [
   "0027_create_receivables_core.sql",
   "0028_create_receivable_import_preview.sql",
-  "0033_expand_receivables_payment_rating.sql"
+  "0033_expand_receivables_payment_rating.sql",
+  "modular/core/0011_receivable_ledger_publications.sql"
 ]) {
   sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));
 }
@@ -213,11 +214,16 @@ sqlite.prepare(`
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM receivable_customers WHERE company_name = 'Ledger Test s.r.o.'").get().count, 0);
   const persisted = await syncReceivablesVistosLedger(env, { batchId: "batch-vistos", persist: true }, user);
   assert.equal(persisted.persisted, true);
-  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM receivable_invoices WHERE invoice_number = '2601000999'").get().count, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM receivable_invoices WHERE invoice_number = '2601000999'").get().count, 0);
+  assert.equal(persisted.publication.reviewCount, 1);
+  // A contradictory source row is excluded until the source itself is corrected.
+  sqlite.prepare("UPDATE receivable_import_rows SET normalized_json=json_set(normalized_json,'$.openAmount',1210) WHERE id='row-vistos'").run();
+  sqlite.prepare("UPDATE receivable_import_batches SET parser_summary_json=json_set(parser_summary_json,'$.mappingRevision','corrected-source') WHERE id='batch-vistos'").run();
+  await syncReceivablesVistosLedger(env, { batchId: "batch-vistos", persist: true }, user);
   const storedInvoice = sqlite.prepare("SELECT open_amount, status, data_quality_flags_json FROM receivable_invoices WHERE invoice_number = '2601000999'").get();
   assert.equal(storedInvoice.open_amount, 1210);
   assert.equal(storedInvoice.status, "unpaid");
-  assert.deepEqual(JSON.parse(storedInvoice.data_quality_flags_json), ["INVOICE_AMOUNT_MISMATCH", "MISSING_REMAINING_AMOUNT"]);
+  assert.deepEqual(JSON.parse(storedInvoice.data_quality_flags_json), []);
   sqlite.prepare(`
     UPDATE receivable_import_batches
     SET row_count = 2, accepted_count = 2
@@ -477,6 +483,19 @@ insertReviewPayment.run(
   assert.equal(evidence.get("internal_flagged").reviewKind, "internal");
   assert.equal(evidence.get("no_vs_no_history").paymentCount, 1);
   assert.equal(evidence.get("vs_without_invoice").paymentCount, 1);
+}
+
+{
+  const payload = { customerId: "customer-rating", periodTo: "2026-07-01", allowPreviewMatching: false };
+  const before = await previewReceivablePaymentRating(env, payload);
+  sqlite.prepare("UPDATE receivable_invoices SET currency='EUR' WHERE id='invoice-rating-1'").run();
+  const invoiceCurrencyChanged = await previewReceivablePaymentRating(env, payload);
+  assert.notEqual(invoiceCurrencyChanged.sourceFingerprint, before.sourceFingerprint);
+  sqlite.prepare("UPDATE receivable_invoices SET currency='CZK' WHERE id='invoice-rating-1'").run();
+  sqlite.prepare("UPDATE receivable_payment_transactions SET currency='EUR' WHERE id='payment-history-confirmed'").run();
+  const paymentCurrencyChanged = await previewReceivablePaymentRating(env, payload);
+  assert.notEqual(paymentCurrencyChanged.sourceFingerprint, before.sourceFingerprint);
+  sqlite.prepare("UPDATE receivable_payment_transactions SET currency='CZK' WHERE id='payment-history-confirmed'").run();
 }
 
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM receivable_communication_events").get().count, 0);

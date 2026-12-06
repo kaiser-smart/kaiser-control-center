@@ -1,12 +1,13 @@
 import { searchNavigation, matchesSearch } from "../src/data/globalSearch.js";
 import { createReadStream } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, stat, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMetaModuleSource, resolveBuildMeta } from "./build-meta.mjs";
+import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
 import { DEFAULT_USERS } from "../functions/_lib/default-users.js";
 import { normalizeUserInput } from "../functions/_lib/users-store.js";
 import {
@@ -11240,6 +11241,19 @@ const server = createServer(async (request, response) => {
   const extension = path.extname(filePath);
   response.setHeader("Content-Type", contentTypes.get(extension) || "application/octet-stream");
   response.setHeader("Cache-Control", "no-store");
+  if (requestedRoot === "." && filePath === path.join(root, "src/app.js")) {
+    try {
+      const [source, patch] = await Promise.all([
+        readFile(filePath, "utf8"), readFile(RECEIVABLES_UI_PATCH_URL, "utf8")
+      ]);
+      response.end(materializeReceivablesUiSource(source, patch));
+    } catch (error) {
+      console.error("Receivables UI source verification failed:", error.message);
+      response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+      response.end("UI source verification failed. Review the pinned receivables source patch.");
+    }
+    return;
+  }
   createReadStream(filePath).pipe(response);
 });
 

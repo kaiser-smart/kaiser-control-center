@@ -60,7 +60,7 @@ try {
  let release;pause=new Promise(r=>release=r);const pending=changes(env,{periodTo:now.toISOString()});
  await new Promise(r=>setTimeout(r,10));const concurrent=await changes(env);assert.equal(concurrent.syncBusy,true);release();pause=null;await pending;
  // Changed payment, new invoice and cancellation overwrite by source ID.
- source=[invoice(1,{AmountPaid:100,RemainToPay:0,IsPaid:true}),invoice(2,{Status_FK:'cancelled'}),invoice(3),invoice(4)];
+ source=[invoice(1,{AmountPaid:100,RemainToPay:0,IsPaid:true}),invoice(2,{Status_FK:'cancelled',RemainToPay:0}),invoice(3),invoice(4)];
  const checkpoint=new Date(now.getTime()-3600000).toISOString();
  result=await changes(env,{checkpoint,periodTo:now.toISOString(),vistosPageSize:2,maxPages:1});assert.equal(result.batch.status,'incremental_running');
  assert.equal((await read(env)).pagination.totalRows,3,'incomplete change scan does not alter current records');

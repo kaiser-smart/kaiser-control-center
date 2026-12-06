@@ -1,4 +1,6 @@
 import { getModuleDatabase } from "./databases.js";
+import { VISTOS_INVOICE_FINANCE_CONTRACT, invoiceAmounts, invoiceFlags, invoiceQuality, invoiceStatus } from "./receivables-invoice-finance.js";
+import { getReceivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 import {
   getVistosPage,
   getVistosSchemaEntity,
@@ -15,7 +17,7 @@ const MAX_CUSTOMER_LIMIT = 80;
 const DEFAULT_LINK_PROBE_LIMIT = 5;
 const MAX_LINK_PROBE_LIMIT = 12;
 const ROW_PAGE_SIZE = 1000;
-const MAPPING_CACHE_VERSION = 2;
+const MAPPING_CACHE_VERSION = 3;
 const MAPPING_CACHE_TTL_MS = 5 * 60 * 1000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -221,26 +223,6 @@ function customerLabel(invoice = {}) {
     || clean(invoice.customerCompanyName)
     || clean(invoice.customerId)
     || "Neurčený zákazník";
-}
-
-function openAmount(invoice = {}) {
-  const explicit = numberValue(invoice.openAmount ?? invoice.remainingAmount, NaN);
-  if (Number.isFinite(explicit) && explicit > 0) return explicit;
-  if (invoice.isPaid === true) return 0;
-  const total = numberValue(invoice.totalAmount ?? invoice.priceWithTax);
-  const paid = numberValue(invoice.paidAmount);
-  return Math.max(0, Math.round((total - paid) * 100) / 100);
-}
-
-function invoiceIssueCodes(row = {}, invoice = {}) {
-  const codes = [];
-  const direct = clean(row.issueCode);
-  if (direct) codes.push(direct);
-  if (!clean(invoice.invoiceNumber || invoice.vistoInvoiceId)) codes.push("missing_invoice_number");
-  if (!clean(invoice.customerId || invoice.customerName || invoice.ico)) codes.push("missing_customer_reference");
-  if (!isoDate(invoice.dueDate)) codes.push("missing_due_date");
-  if (!numberValue(invoice.totalAmount ?? invoice.priceWithTax)) codes.push("missing_total_amount");
-  return [...new Set(codes)];
 }
 
 export function customerLookupAttemptsForCandidate(candidate = {}) {
@@ -1000,181 +982,157 @@ async function probeCustomerInvoiceLink(env, candidates = [], options = {}) {
   };
 }
 
+function addCurrencyAmounts(buckets, amounts, quality, daysOverdue) {
+  const key = amounts.currency;
+  const bucket = buckets.get(key) || { currency: key, currencyVerified: amounts.currencyVerified,
+    invoiceCount: 0, openInvoiceCount: 0, unknownBalanceInvoiceCount: 0,
+    totalSum: 0, paidSum: 0, openSum: 0, overdueSum: 0, unknownTotalCount: 0, unknownPaidCount: 0 };
+  bucket.invoiceCount += 1;
+  bucket.currencyVerified = bucket.currencyVerified && amounts.currencyVerified;
+  if (amounts.totalAmount !== null && amounts.totalAmount > 0) bucket.totalSum += amounts.totalAmount;
+  else bucket.unknownTotalCount += 1;
+  if (amounts.paidAmount !== null && amounts.paidAmount >= 0) bucket.paidSum += amounts.paidAmount;
+  else bucket.unknownPaidCount += 1;
+  const balanceKnown = quality.amountsKnown && !quality.contradictory && !quality.flags.includes("SOURCE_DETAIL_UNAVAILABLE");
+  if (balanceKnown) {
+    bucket.openSum += amounts.openAmount;
+    if (amounts.openAmount > 0) bucket.openInvoiceCount += 1;
+    if (daysOverdue > 0) bucket.overdueSum += amounts.openAmount;
+  } else bucket.unknownBalanceInvoiceCount += 1;
+  buckets.set(key, bucket);
+}
+
+function currencyTotals(buckets) {
+  const round = (value) => Math.round(value * 100) / 100;
+  const byCurrency = [...buckets.values()].map((bucket) => ({
+    currency: bucket.currency, currencyVerified: bucket.currencyVerified, invoiceCount: bucket.invoiceCount,
+    openInvoiceCount: bucket.openInvoiceCount, unknownBalanceInvoiceCount: bucket.unknownBalanceInvoiceCount,
+    totalAmount: bucket.unknownTotalCount ? null : round(bucket.totalSum),
+    paidAmount: bucket.unknownPaidCount ? null : round(bucket.paidSum),
+    openAmount: bucket.unknownBalanceInvoiceCount ? null : round(bucket.openSum),
+    overdueAmount: bucket.unknownBalanceInvoiceCount ? null : round(bucket.overdueSum),
+    knownOpenAmount: round(bucket.openSum), knownOverdueAmount: round(bucket.overdueSum)
+  })).sort((left, right) => left.currency.localeCompare(right.currency));
+  const single = byCurrency.length === 1 ? byCurrency[0] : null;
+  const scalar = (key) => single ? single[key] : byCurrency.length ? null : 0;
+  return { byCurrency, mixedCurrencies: byCurrency.length > 1, currency: single?.currency || null,
+    totalAmount: scalar("totalAmount"), paidAmount: scalar("paidAmount"), openAmount: scalar("openAmount"),
+    overdueAmount: scalar("overdueAmount"), knownOpenAmount: scalar("knownOpenAmount"),
+    unknownBalanceInvoiceCount: byCurrency.reduce((sum, item) => sum + item.unknownBalanceInvoiceCount, 0) };
+}
+
 function accumulateMapping(rows = [], options = {}, state = {}) {
   const today = isoDate(options.today || options.now) || new Date().toISOString().slice(0, 10);
   const groups = state.groups || new Map();
   const issueCounts = state.issueCounts || new Map();
-  let { invoiceCount = 0, readyInvoiceCount = 0, reviewInvoiceCount = 0,
-    openInvoiceCount = 0, overdueInvoiceCount = 0, totalOpenAmount = 0,
-    unresolvedInvoiceCount = 0 } = state;
+  const currencies = state.currencies || new Map();
+  let { invoiceCount = 0, readyInvoiceCount = 0, warningInvoiceCount = 0, reviewInvoiceCount = 0,
+    openInvoiceCount = 0, overdueInvoiceCount = 0, unresolvedInvoiceCount = 0 } = state;
 
   for (const row of rows) {
     const invoice = row.invoice || parseJson(row.normalized_json, {}) || {};
     invoiceCount += 1;
-    const issues = invoiceIssueCodes(row, invoice);
-    const rowStatus = clean(row.previewStatus || row.preview_status);
-    const needsReview = rowStatus === "review" || rowStatus === "needs_review" || issues.length > 0;
+    const amounts = invoiceAmounts(invoice, options);
+    const quality = invoiceQuality(invoiceFlags(row, invoice, amounts), amounts.quality);
+    const issues = quality.flags.map((flag) => flag.toLowerCase());
+    const needsReview = quality.blockingFlags.length > 0;
     if (needsReview) reviewInvoiceCount += 1;
     else readyInvoiceCount += 1;
-    for (const code of issues) {
-      issueCounts.set(code, (issueCounts.get(code) || 0) + 1);
-    }
+    if (quality.warningFlags.length) warningInvoiceCount += 1;
+    for (const code of issues) issueCounts.set(code, (issueCounts.get(code) || 0) + 1);
 
     const keyInfo = customerKey(invoice);
     if (keyInfo.key === "unresolved") unresolvedInvoiceCount += 1;
     if (!groups.has(keyInfo.key)) {
       groups.set(keyInfo.key, {
-        customerKey: keyInfo.key,
-        customerKeyType: keyInfo.type,
-        customerKeyValue: keyInfo.value,
-        customerName: customerLabel(invoice),
-        customerId: clean(invoice.customerId),
+        customerKey: keyInfo.key, customerKeyType: keyInfo.type, customerKeyValue: keyInfo.value,
+        customerName: customerLabel(invoice), customerId: clean(invoice.customerId),
         customerCompanyId: clean(invoice.customerCompanyId || invoice.customerFk),
         customerBranchId: clean(invoice.customerBranchId || invoice.customerBranchFk),
-        ico: compactDigits(invoice.ico),
-        dic: clean(invoice.dic),
-        invoiceCount: 0,
-        readyInvoiceCount: 0,
-        reviewInvoiceCount: 0,
-        openInvoiceCount: 0,
-        overdueInvoiceCount: 0,
-        totalAmount: 0,
-        paidAmount: 0,
-        openAmount: 0,
-        maxDaysOverdue: 0,
-        oldestDueDate: "",
-        newestIssueDate: "",
-        customerManagers: new Map(),
-        issueCodes: new Map(),
-        sampleInvoices: []
+        ico: compactDigits(invoice.ico), dic: clean(invoice.dic), invoiceCount: 0,
+        readyInvoiceCount: 0, warningInvoiceCount: 0, reviewInvoiceCount: 0, openInvoiceCount: 0, overdueInvoiceCount: 0,
+        maxDaysOverdue: 0, oldestDueDate: "", newestIssueDate: "", currencies: new Map(),
+        customerManagers: new Map(), issueCodes: new Map(), sampleInvoices: []
       });
     }
-
     const group = groups.get(keyInfo.key);
-    const amountOpen = openAmount(invoice);
+    const balanceKnown = quality.amountsKnown && !quality.contradictory && !quality.flags.includes("SOURCE_DETAIL_UNAVAILABLE");
+    const amountOpen = balanceKnown ? amounts.openAmount : null;
     const dueDate = isoDate(invoice.dueDate);
     const issueDate = isoDate(invoice.issueDate);
     const daysOverdue = amountOpen > 0 && dueDate ? Math.max(0, daysBetween(dueDate, today)) : 0;
-
     group.invoiceCount += 1;
     group.readyInvoiceCount += needsReview ? 0 : 1;
+    group.warningInvoiceCount += quality.warningFlags.length ? 1 : 0;
     group.reviewInvoiceCount += needsReview ? 1 : 0;
     group.openInvoiceCount += amountOpen > 0 ? 1 : 0;
     group.overdueInvoiceCount += daysOverdue > 0 ? 1 : 0;
-    group.totalAmount += numberValue(invoice.totalAmount ?? invoice.priceWithTax);
-    group.paidAmount += numberValue(invoice.paidAmount);
-    group.openAmount += amountOpen;
+    addCurrencyAmounts(group.currencies, amounts, quality, daysOverdue);
+    addCurrencyAmounts(currencies, amounts, quality, daysOverdue);
     group.maxDaysOverdue = Math.max(group.maxDaysOverdue, daysOverdue);
     group.oldestDueDate = dueDate && (!group.oldestDueDate || dueDate < group.oldestDueDate) ? dueDate : group.oldestDueDate;
     group.newestIssueDate = issueDate && (!group.newestIssueDate || issueDate > group.newestIssueDate) ? issueDate : group.newestIssueDate;
     const managerKey = clean(invoice.customerManagerId || invoice.customerManagerName);
     if (managerKey) {
       const current = group.customerManagers.get(managerKey) || {
-        managerId: clean(invoice.customerManagerId),
-        managerName: clean(invoice.customerManagerName || invoice.customerManagerId),
-        invoiceCount: 0
+        managerId: clean(invoice.customerManagerId), managerName: clean(invoice.customerManagerName || invoice.customerManagerId), invoiceCount: 0
       };
       current.invoiceCount += 1;
       group.customerManagers.set(managerKey, current);
     }
-    if (amountOpen > 0) {
-      openInvoiceCount += 1;
-      totalOpenAmount += amountOpen;
-    }
+    if (amountOpen > 0) openInvoiceCount += 1;
     if (daysOverdue > 0) overdueInvoiceCount += 1;
-    for (const code of issues) {
-      group.issueCodes.set(code, (group.issueCodes.get(code) || 0) + 1);
-    }
-    if (group.sampleInvoices.length < 5) {
-      group.sampleInvoices.push({
-        invoiceNumber: clean(invoice.invoiceNumber || invoice.vistoInvoiceId),
-        variableSymbol: clean(invoice.variableSymbol),
-        dueDate,
-        issueDate,
-        totalAmount: numberValue(invoice.totalAmount ?? invoice.priceWithTax),
-        paidAmount: numberValue(invoice.paidAmount),
-        openAmount: amountOpen,
-        daysOverdue,
-        status: clean(invoice.status || invoice.paymentStatus),
-        invoiceId: clean(invoice.vistoInvoiceId || invoice.invoiceId),
-        customerManagerId: clean(invoice.customerManagerId),
-        customerManagerName: clean(invoice.customerManagerName),
-        issueCodes: issues
-      });
-    }
+    for (const code of issues) group.issueCodes.set(code, (group.issueCodes.get(code) || 0) + 1);
+    if (group.sampleInvoices.length < 5) group.sampleInvoices.push({
+      invoiceNumber: clean(invoice.invoiceNumber || invoice.vistoInvoiceId), variableSymbol: clean(invoice.variableSymbol),
+      dueDate, issueDate, totalAmount: amounts.totalAmount, paidAmount: amounts.paidAmount, openAmount: amountOpen,
+      sourceOpenAmount: amounts.sourceOpenAmount, currency: amounts.currency, currencyVerified: amounts.currencyVerified,
+      daysOverdue, status: invoiceStatus(invoice, amounts), invoiceId: clean(invoice.vistoInvoiceId || invoice.invoiceId),
+      customerManagerId: clean(invoice.customerManagerId), customerManagerName: clean(invoice.customerManagerName),
+      issueCodes: issues, quality
+    });
   }
-
-  return { groups, issueCounts, invoiceCount, readyInvoiceCount, reviewInvoiceCount,
-    openInvoiceCount, overdueInvoiceCount, totalOpenAmount, unresolvedInvoiceCount };
+  return { groups, issueCounts, currencies, invoiceCount, readyInvoiceCount, warningInvoiceCount, reviewInvoiceCount,
+    openInvoiceCount, overdueInvoiceCount, unresolvedInvoiceCount };
 }
 
 function mappingResult(state, options = {}) {
   const today = isoDate(options.today || options.now) || new Date().toISOString().slice(0, 10);
-  const { groups, issueCounts, invoiceCount, readyInvoiceCount, reviewInvoiceCount,
-    openInvoiceCount, overdueInvoiceCount, totalOpenAmount, unresolvedInvoiceCount } = state;
-  const candidates = [...groups.values()]
-    .map((group) => ({
-      ...group,
-      totalAmount: Math.round(group.totalAmount * 100) / 100,
-      paidAmount: Math.round(group.paidAmount * 100) / 100,
-      openAmount: Math.round(group.openAmount * 100) / 100,
-      issueCodes: [...group.issueCodes.entries()]
-        .map(([code, count]) => ({ code, count }))
+  const { groups, issueCounts, currencies, invoiceCount, readyInvoiceCount, warningInvoiceCount, reviewInvoiceCount,
+    openInvoiceCount, overdueInvoiceCount, unresolvedInvoiceCount } = state;
+  const candidates = [...groups.values()].map(({ currencies: groupCurrencies, ...group }) => {
+    const totals = currencyTotals(groupCurrencies);
+    return { ...group, ...totals,
+      issueCodes: [...group.issueCodes.entries()].map(([code, count]) => ({ code, count }))
         .sort((left, right) => right.count - left.count || left.code.localeCompare(right.code)),
       customerManagers: [...group.customerManagers.values()]
-        .sort((left, right) => right.invoiceCount - left.invoiceCount || left.managerName.localeCompare(right.managerName, "cs"))
-        .slice(0, 5),
-      mappingStatus: group.customerKey === "unresolved"
-        ? "needs_customer_resolution"
-        : group.reviewInvoiceCount > 0 ? "needs_invoice_review" : "ready",
-      recommendedAction: group.openAmount <= 0
-        ? "ledger_ignore_paid"
-        : group.customerKey === "unresolved"
-          ? "resolve_customer_before_ledger"
-          : group.reviewInvoiceCount > 0 ? "review_invoices_before_ledger" : "ready_for_ledger_preview"
-    }))
-    .sort((left, right) => (
-      right.openAmount - left.openAmount
-      || right.maxDaysOverdue - left.maxDaysOverdue
-      || right.invoiceCount - left.invoiceCount
-      || left.customerName.localeCompare(right.customerName, "cs")
-    ));
-
+        .sort((left, right) => right.invoiceCount - left.invoiceCount || left.managerName.localeCompare(right.managerName, "cs")).slice(0, 5),
+      mappingStatus: group.customerKey === "unresolved" ? "needs_customer_resolution" : group.reviewInvoiceCount > 0 ? "needs_invoice_review" : "ready",
+      recommendedAction: group.reviewInvoiceCount > 0 ? "review_invoices_before_ledger"
+        : group.customerKey === "unresolved" ? "resolve_customer_before_ledger"
+          : totals.openAmount === 0 ? "ledger_ignore_paid" : "ready_for_ledger_preview"
+    };
+  }).sort((left, right) => (
+    (left.currency === right.currency ? (right.knownOpenAmount ?? 0) - (left.knownOpenAmount ?? 0) : 0)
+    || right.maxDaysOverdue - left.maxDaysOverdue || right.invoiceCount - left.invoiceCount
+    || left.customerName.localeCompare(right.customerName, "cs")
+  ));
+  const totals = currencyTotals(currencies);
   const limit = boundedInteger(options.limit, DEFAULT_LIMIT, MAX_LIMIT);
-  return {
-    apiStatus: "ready",
-    readOnly: true,
-    writesD1: false,
-    writesLedger: false,
-    createsReceivableRecords: false,
-    sendsCustomerCommunication: false,
-    startsAutomation: false,
-    importsKbPayments: false,
-    mapping: {
-      generatedAt: new Date().toISOString(),
-      today,
-      summary: {
-        invoiceCount,
-        customerCandidateCount: candidates.length,
+  return { apiStatus: "ready", readOnly: true, writesD1: false, writesLedger: false,
+    createsReceivableRecords: false, sendsCustomerCommunication: false, startsAutomation: false, importsKbPayments: false,
+    mapping: { generatedAt: new Date().toISOString(), today,
+      summary: { invoiceCount, customerCandidateCount: candidates.length,
         readyCandidateCount: candidates.filter((item) => item.mappingStatus === "ready").length,
         reviewCandidateCount: candidates.filter((item) => item.mappingStatus !== "ready").length,
-        readyInvoiceCount,
-        reviewInvoiceCount,
-        openInvoiceCount,
-        overdueInvoiceCount,
-        unresolvedInvoiceCount,
-        totalOpenAmount: Math.round(totalOpenAmount * 100) / 100,
-        issueCounts: [...issueCounts.entries()]
-          .map(([code, count]) => ({ code, count }))
+        readyInvoiceCount, warningInvoiceCount, reviewInvoiceCount, openInvoiceCount, overdueInvoiceCount, unresolvedInvoiceCount,
+        ...totals, totalOpenAmount: totals.openAmount,
+        issueCounts: [...issueCounts.entries()].map(([code, count]) => ({ code, count }))
           .sort((left, right) => right.count - left.count || left.code.localeCompare(right.code)),
-        recommendedNextStep: "Zkontrolovat kandidáty s datovou kontrolou, potom připravit oddělený zápis do ledgeru až po dalším potvrzení."
+        recommendedNextStep: "Ověřená data promítnout do přehledu; položky s rozporem ponechat ke kontrole."
       },
       candidates: candidates.slice(0, limit),
-      pagination: {
-        limit,
-        returned: Math.min(candidates.length, limit),
-        totalCandidates: candidates.length
-      }
+      pagination: { limit, returned: Math.min(candidates.length, limit), totalCandidates: candidates.length }
     }
   };
 }
@@ -1212,19 +1170,22 @@ async function loadSnapshotRows(db, batchId) {
   return rows;
 }
 
-function snapshotRevision(batch) {
+function snapshotRevision(batch, options = {}) {
+  const ordered = (values) => Object.entries(values || {}).sort(([left], [right]) => left.localeCompare(right));
   return JSON.stringify([MAPPING_CACHE_VERSION, batch.id, batch.updated_at, batch.row_count,
-    batch.accepted_count, batch.review_count, batch.parser_summary_json]);
+    batch.accepted_count, batch.review_count, batch.parser_summary_json,
+    options.currencyMappingVerified, options.currencyMappingRevision, ordered(options.currencyCodeBySourceId),
+    options.statusMappingVerified, options.statusMappingRevision, ordered(options.statusCaptionBySourceId)]);
 }
 
 function encodeMappingState(state) {
-  return { ...state, issueCounts: [...state.issueCounts], groups: [...state.groups].map(([key, group]) =>
-    [key, { ...group, customerManagers: [...group.customerManagers], issueCodes: [...group.issueCodes] }]) };
+  return { ...state, currencies: [...state.currencies], issueCounts: [...state.issueCounts], groups: [...state.groups].map(([key, group]) =>
+    [key, { ...group, currencies: [...group.currencies], customerManagers: [...group.customerManagers], issueCodes: [...group.issueCodes] }]) };
 }
 
 function decodeMappingState(state) {
-  return { ...state, issueCounts: new Map(state.issueCounts), groups: new Map(state.groups.map(([key, group]) =>
-    [key, { ...group, customerManagers: new Map(group.customerManagers), issueCodes: new Map(group.issueCodes) }])) };
+  return { ...state, currencies: new Map(state.currencies), issueCounts: new Map(state.issueCounts), groups: new Map(state.groups.map(([key, group]) =>
+    [key, { ...group, currencies: new Map(group.currencies), customerManagers: new Map(group.customerManagers), issueCodes: new Map(group.issueCodes) }])) };
 }
 
 function buildingMapping(processed, total) {
@@ -1237,7 +1198,11 @@ function buildingMapping(processed, total) {
 // R2 conditional writes prevent concurrent readers from double-counting a page.
 async function snapshotMapping(env, db, batch, options) {
   const today = isoDate(options.today || options.now) || new Date().toISOString().slice(0, 10);
-  const revision = snapshotRevision(batch);
+  const summary = parseJson(batch.parser_summary_json, {});
+  const sourceContract = summary?.invoiceEntity === "InvoiceIssued" ? VISTOS_INVOICE_FINANCE_CONTRACT : null;
+  const financeOptions = { ...options, ...(await getReceivablesFinanceReferenceOptions(env)),
+    ...(sourceContract ? { sourceContract } : {}), today };
+  const revision = snapshotRevision(batch, financeOptions);
   const bucket = env.R2_ARCHIVE;
   const now = options.clock ? options.clock() : Date.now();
   const key = `receivables/ledger-mapping/v${MAPPING_CACHE_VERSION}/${encodeURIComponent(batch.id)}.json`;
@@ -1264,14 +1229,15 @@ async function snapshotMapping(env, db, batch, options) {
         ORDER BY row_number ASC LIMIT ?
       `).bind(batch.id, afterRow, ROW_PAGE_SIZE).all();
       const rows = page.results || [];
-      const state = accumulateMapping(rows, { today }, previous ? decodeMappingState(previous.state) : {});
+      const state = accumulateMapping(rows, financeOptions, previous ? decodeMappingState(previous.state) : {});
       const current = await latestSnapshotBatch(db);
-      if (!current || snapshotRevision(current) !== revision || state.invoiceCount > Number(batch.row_count)
+      const currentReferences = await getReceivablesFinanceReferenceOptions(env);
+      if (!current || snapshotRevision(current, { ...options, ...currentReferences }) !== revision || state.invoiceCount > Number(batch.row_count)
         || (rows.length < ROW_PAGE_SIZE && state.invoiceCount !== Number(batch.row_count))) {
         throw new ReceivablesVistosLedgerMappingError("Snapshot faktur se během načítání změnil nebo není úplný. Obnovte náhled.", 409, "receivables_snapshot_changed");
       }
       const done = state.invoiceCount === Number(batch.row_count);
-      if (done) result = mappingResult(state, { today, limit: MAX_LIMIT });
+      if (done) result = mappingResult(state, { ...financeOptions, limit: MAX_LIMIT });
       const payload = { revision, today, storedAt: now, ...(done ? { result } : {
         state: encodeMappingState(state), afterRow: rows.at(-1)?.row_number ?? afterRow, resumeAfter: now + 2000
       }) };
@@ -1287,10 +1253,11 @@ async function snapshotMapping(env, db, batch, options) {
   } else {
     const rows = await loadSnapshotRows(db, batch.id);
     const current = await latestSnapshotBatch(db);
-    if (!current || snapshotRevision(current) !== revision || rows.length !== Number(batch.row_count)) {
+    const currentReferences = await getReceivablesFinanceReferenceOptions(env);
+    if (!current || snapshotRevision(current, { ...options, ...currentReferences }) !== revision || rows.length !== Number(batch.row_count)) {
       throw new ReceivablesVistosLedgerMappingError("Snapshot faktur se během načítání změnil nebo není úplný. Obnovte náhled.", 409, "receivables_snapshot_changed");
     }
-    result = buildReceivablesVistosLedgerMapping(rows, { today, limit: MAX_LIMIT });
+    result = buildReceivablesVistosLedgerMapping(rows, { ...financeOptions, limit: MAX_LIMIT });
   }
   const limit = boundedInteger(options.limit, DEFAULT_LIMIT, MAX_LIMIT);
   return { ...result, mapping: { ...result.mapping,

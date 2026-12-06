@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMetaModuleSource, resolveBuildMeta } from "./build-meta.mjs";
 import { versionModuleImports } from "./version-module-imports.mjs";
+import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
 import { modules } from "../src/data/modules.js";
 import { selfRepairMonitorRouteCapacity, selfRepairMonitorBatch } from "../functions/_lib/self-repair-monitor-config.js";
 
@@ -141,6 +142,11 @@ if (!monitorCapacity.ok) {
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 await copyDir(src, path.join(dist, "src"));
+const appOutput = path.join(dist, "src/app.js");
+await writeFile(appOutput, materializeReceivablesUiSource(
+  await readFile(appOutput, "utf8"),
+  await readFile(RECEIVABLES_UI_PATCH_URL, "utf8")
+));
 await writeFile(
   path.join(dist, "src/data/buildMeta.js"),
   buildMetaModuleSource(buildMeta)

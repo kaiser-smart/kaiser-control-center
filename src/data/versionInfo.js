@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Pohledávky: aktuální úhrady a oddělené měny", text: "Ověřený import z Vistosu se automaticky promítá do přehledu. Částky různých měn se zobrazují samostatně, neověřené faktury vyžadují kontrolu. Přehled ukazuje čas načtení i posledního promítnutí údajů." },
   { title: "Komunikace a oznámení přes ChatGPT", text: "Oprávněný uživatel může přes připojení přiřadit a vyřídit nespárovanou odpověď nebo uložit vlastní kontrolu a poznámku k oznámení. Původní zprávy a stav doručení zůstávají zachované." },
   { title: "Trasy svozu: aktuální podklady a ochrana změn", text: "Obnova z Vistosu ověřuje kapacitu a úplnost dat, neměnné podklady znovu neukládá. Souběžné změny trasy se bezpečně odmítnou; starší trasy najdete v historii." },
   { title: "Pohledávky: spolehlivější přehled faktur", text: "Přehled používá dokončený import. Při prvním otevření ukazuje postup přípravy a úplné výsledky zobrazí až po jejím dokončení." },

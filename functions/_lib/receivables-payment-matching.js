@@ -1,3 +1,5 @@
+import { invoiceCurrency, nullableInvoiceAmount } from "./receivables-invoice-finance.js";
+
 export const RECEIVABLE_INVOICE_STATUSES = new Set([
   "unpaid",
   "partially_paid",
@@ -5,7 +7,9 @@ export const RECEIVABLE_INVOICE_STATUSES = new Set([
   "overpaid",
   "disputed",
   "legal_handoff",
-  "insolvency_hold"
+  "insolvency_hold",
+  "cancelled",
+  "needs_review"
 ]);
 
 export const PAYMENT_MATCH_REVIEW_THRESHOLD = 0.85;
@@ -75,12 +79,21 @@ function amountClose(left, right, tolerance = 1) {
 }
 
 function invoiceAmount(invoice) {
-  return money(invoice?.totalAmount ?? invoice?.total_amount ?? invoice?.amount);
+  return nullableInvoiceAmount(invoice?.totalAmount ?? invoice?.total_amount ?? invoice?.amount);
 }
 
 function invoiceOpenAmount(invoice) {
-  const open = invoice?.openAmount ?? invoice?.open_amount;
-  return open === undefined || open === null ? invoiceAmount(invoice) : money(open);
+  return nullableInvoiceAmount(invoice?.openAmount ?? invoice?.open_amount);
+}
+
+function knownCurrency(value) {
+  if (value?.currencyVerified === false) return null;
+  return invoiceCurrency(value || {}).currencyCode;
+}
+
+function sameCurrency(left, right) {
+  const code = knownCurrency(left);
+  return Boolean(code && code === knownCurrency(right));
 }
 
 function paymentAmount(payment) {
@@ -207,17 +220,17 @@ export function calculateInvoicePaymentState(invoice, matches = [], options = {}
   const total = invoiceAmount(invoice);
   const tolerance = options.toleranceAmount ?? receivableToleranceAmount(total);
   const protectedStatus = cleanString(invoice?.status).toLowerCase();
-  if (["legal_handoff", "insolvency_hold"].includes(protectedStatus)) {
+  if (total === null || total <= 0 || !knownCurrency(invoice) || ["legal_handoff", "insolvency_hold", "cancelled", "needs_review"].includes(protectedStatus)) {
     return {
-      status: protectedStatus,
-      paidAmount: money(invoice?.paidAmount ?? invoice?.paid_amount),
-      openAmount: Math.max(0, money(invoice?.openAmount ?? invoice?.open_amount)),
+      status: ["legal_handoff", "insolvency_hold", "cancelled"].includes(protectedStatus) ? protectedStatus : "needs_review",
+      paidAmount: nullableInvoiceAmount(invoice?.paidAmount ?? invoice?.paid_amount),
+      openAmount: invoiceOpenAmount(invoice),
       paidDate: cleanString(invoice?.paidDate || invoice?.paid_date)
     };
   }
 
   const paidMatches = matches
-    .filter((match) => !["rejected", "needs_review"].includes(cleanString(match?.status).toLowerCase()))
+    .filter((match) => sameCurrency(invoice, match) && !["rejected", "needs_review"].includes(cleanString(match?.status).toLowerCase()))
     .map((match) => ({
       amount: money(match?.matchedAmount ?? match?.matched_amount ?? match?.amount),
       date: dayKey(match?.bookingDate || match?.booking_date || match?.matchedAt || match?.matched_at)
@@ -265,9 +278,11 @@ export function matchReceivablePayments(invoices = [], payments = [], customers 
 
     for (const invoice of invoices) {
       const status = cleanString(invoice?.status).toLowerCase();
-      if (["legal_handoff", "insolvency_hold"].includes(status) || (!includePaidInvoices && ["paid", "overpaid"].includes(status))) {
+      if (["legal_handoff", "insolvency_hold", "cancelled", "needs_review"].includes(status) || (!includePaidInvoices && ["paid", "overpaid"].includes(status))) {
         continue;
       }
+      if (!sameCurrency(invoice, payment) || invoiceOpenAmount(invoice) === null || invoiceOpenAmount(invoice) <= 0
+        || invoiceAmount(invoice) === null || invoiceAmount(invoice) <= 0) continue;
 
       const customer = customerForInvoice(invoice, customersById);
       const score = candidateScore(invoice, payment, customer);
@@ -283,6 +298,7 @@ export function matchReceivablePayments(invoices = [], payments = [], customers 
         paymentTransactionId: cleanString(payment.id),
         bookingDate: dayKey(payment?.bookingDate || payment?.booking_date),
         customerId: cleanString(invoice?.customerId || invoice?.customer_id),
+        currency: knownCurrency(invoice),
         matchedAmount: Math.min(paymentAmount(payment), Math.max(invoiceOpenAmount(invoice), 0) || paymentAmount(payment)),
         paymentAmount: paymentAmount(payment),
         openAmount: invoiceOpenAmount(invoice),
