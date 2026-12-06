@@ -1,3 +1,4 @@
+import { fccOperatingWindow } from "../../src/data/collectionRouteFccSchedule.js";
 import { previewCollectionDailyRoute } from "./collection-daily-routes-store.js";
 import { hereOAuthConfiguration, requestHereOAuthToken } from "./here-oauth.js";
 import { createFleetVistosVehiclePreview } from "./fleet-vistos-vehicle-preview.js";
@@ -277,9 +278,10 @@ function dumpSiteForWaste(config, wasteType) {
   )) || null;
 }
 
-function configurationBlockers(settings, wasteType) {
+function configurationBlockers(settings, wasteType, routeDate) {
   const blockers = [];
   const config = settings.config || {};
+  if (wasteType === "PLAST" && !fccOperatingWindow(routeDate).open) blockers.push(fccOperatingWindow(routeDate).note);
   if (!["ready", "test-estimate"].includes(settings.status)) {
     blockers.push("Provozní konfigurace HERE v TEST D1 zatím není potvrzená.");
   }
@@ -461,7 +463,7 @@ export async function getCollectionRouteHereReadiness(env, user, input = {}) {
       .map((stop) => stopFacts(stop, wasteType));
     const oauth = hereOAuthConfiguration(env);
     const blockers = [
-      ...configurationBlockers(settings, wasteType),
+      ...configurationBlockers(settings, wasteType, preview.dateInfo.routeDate),
       ...technicalResolution.blockers,
       ...stopBlockers(stops, wasteType)
     ];
@@ -559,8 +561,15 @@ export function buildCollectionRouteHereProblem(readiness) {
   const timezone = cleanString(config.timezone) || "Europe/Prague";
   const depotLocation = { lat: Number(config?.depot?.latitude), lng: Number(config?.depot?.longitude) };
   const dumpLocation = { lat: Number(dumpSite.latitude), lng: Number(dumpSite.longitude) };
-  const shiftStart = localDateTime(readiness.routeDate, config.shift.start, timezone);
-  const shiftEnd = localDateTime(readiness.routeDate, config.shift.end, timezone);
+  const fcc = readiness.wasteType === "PLAST" && dumpSite?.id === "fcc-brno";
+  const fccWindow = fccOperatingWindow(readiness.routeDate);
+  if (fcc && !fccWindow.open) throw new CollectionRouteHereError(fccWindow.note, 409, "collection_route_fcc_closed");
+  const start = fcc && config.shift.start < "06:00" ? "06:00" : config.shift.start;
+  const end = fcc && config.shift.end > "14:00" ? "14:00" : config.shift.end;
+  if (fcc && start >= end) throw new CollectionRouteHereError("Směna je mimo provozní čas FCC 06:00–14:00.", 409, "collection_route_fcc_shift_closed");
+  const shiftStart = localDateTime(readiness.routeDate, start, timezone);
+  const shiftEnd = localDateTime(readiness.routeDate, end, timezone);
+  const dumpTimes = fcc ? [[localDateTime(readiness.routeDate, "06:00", "Europe/Prague"), localDateTime(readiness.routeDate, "14:00", "Europe/Prague")]] : dumpSite.times;
   const vehicles = configuredVehicles(config)
     .filter((vehicle) => requiredVehicleCodes(config).includes(cleanString(vehicle.code).toUpperCase()));
   return {
@@ -583,7 +592,7 @@ export function buildCollectionRouteHereProblem(readiness) {
             reloads: [{
               location: dumpLocation,
               duration: Math.round(positiveNumber(dumpSite.serviceMinutes) * 60),
-              ...(Array.isArray(dumpSite.times) && dumpSite.times.length ? { times: dumpSite.times } : {})
+              ...(Array.isArray(dumpTimes) && dumpTimes.length ? { times: dumpTimes } : {})
             }],
             ...(config.break ? { breaks: [config.break] } : {})
           }],

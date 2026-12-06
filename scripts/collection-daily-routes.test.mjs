@@ -6,13 +6,13 @@ import { productionDriverDumpSites } from "../functions/_lib/collection-route-pr
 
 assert.deepEqual(productionDriverDumpSites({ wasteType: "SKO" }).map(site => site.id), ["sako-brno"]);
 assert.deepEqual(productionDriverDumpSites({ wasteType: "PAPIR" }).map(site => site.id), ["hamburger-recycling-brno"]);
-assert.deepEqual(productionDriverDumpSites({ wasteType: "PLAST" }).map(site => site.id), ["fcc-brno"]);
+assert.deepEqual(productionDriverDumpSites({ wasteType: "PLAST", routeDate: "2026-12-07" }).map(site => site.id), ["fcc-brno"]);
 assert.deepEqual(productionDriverDumpSites({ wasteType: "BIO", addressText: "Blansko" }).map(site => site.id), ["fertia-blansko"]);
 assert.deepEqual(productionDriverDumpSites({ wasteType: "BIO", addressText: "Brno" }), []);
 assert.deepEqual(productionDriverDumpSites({ wasteType: "SKLO" }), []);
 assert.deepEqual(productionDriverDumpSites({}), []);
 assert.deepEqual(productionDriverDumpSites({ wasteType: "PAPIR", wasteCode: "12 01 05" }).map(site => site.id), ["sako-brno"]);
-assert.ok(productionDriverDumpSites({ wasteType: "PLAST" })[0].routingPointStatus.includes("krtinska"));
+assert.ok(productionDriverDumpSites({ wasteType: "PLAST", routeDate: "2026-12-07" })[0].routingPointStatus.includes("krtinska"));
 
 import { createSessionCookie } from "../functions/_lib/auth.js";
 import { onRequestGet as listDailyRoutesApi } from "../functions/api/collection-routes/daily-routes.js";
