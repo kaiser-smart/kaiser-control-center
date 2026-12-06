@@ -87,6 +87,7 @@ function reviewCountsSql(customerPlaceholders = "") {
     WHERE NOT EXISTS (
       SELECT 1 FROM receivable_invoices i
       WHERE NULLIF(TRIM(r.source_invoice_id), '') IS NOT NULL
+        AND i.visto_invoice_id IS NOT NULL AND i.visto_invoice_id <> ''
         AND i.visto_invoice_id = TRIM(r.source_invoice_id)
     )
   ), ranked_reviews AS (
@@ -100,7 +101,8 @@ function reviewCountsSql(customerPlaceholders = "") {
     SELECT customer_id FROM receivable_invoices WHERE status IN ('needs_review','review','unknown')
     UNION ALL
     SELECT c.id AS customer_id FROM ranked_reviews r
-    LEFT JOIN receivable_customers c ON c.visto_company_id = r.company_id
+    LEFT JOIN receivable_customers c
+      ON c.visto_company_id IS NOT NULL AND c.visto_company_id <> '' AND c.visto_company_id = r.company_id
     WHERE r.rank = 1
   ) ${customerPlaceholders
     ? `SELECT customer_id, COUNT(*) AS count FROM review_coverage WHERE customer_id IN (${customerPlaceholders}) GROUP BY customer_id`
