@@ -127,7 +127,7 @@ must finish before an incremental import or publication proceeds.
 
 ### Reviewed UI source patch
 
-The receivables UI change is stored as the readable, versioned unified patch
+The receivables UI and customer directory changes are stored as the readable, versioned unified patch
 `patches/receivables-current-finance.patch`. This is a transport bridge for the
 large existing `src/app.js`: the checked-in original remains intact, while
 `scripts/receivables-ui-source.mjs` deterministically materializes exactly the
@@ -137,7 +137,17 @@ and verifies the complete input and output with SHA-256:
 | Source | SHA-256 |
 | --- | --- |
 | Original | `3d406801bc09e5fda8b2bf33268a477f594921cae0ee62b2c6eec1f271862433` |
-| Tested target | `473c0284aff54739c519516f107f13b0ef2700021a2f7dee1f1c6db4e4978e94` |
+| Tested combined target | `05a2c20e0adcb799ce5ad1dfc9c29e59a28bbcf6be7febb05ce4691c37dc6006` |
+
+The reviewed 2026-12-06 rebase preserves the previous finance-only target
+`473c0284aff54739c519516f107f13b0ef2700021a2f7dee1f1c6db4e4978e94`
+and adds only the customer directory UI integration: customer routes, navigation,
+list mounting and existing diagnostics moved into customer settings. The 15
+finance hunks and 15 customer hunks do not overlap in the pinned original.
+Applying either set first produces the same combined target. The content of the
+finance-only-to-combined diff was checked against every hunk of the reviewed
+customer-only diff. The original source hash and all exact-position checks remain
+unchanged; the earlier finance-only target is not an additional accepted input.
 
 The existing build applies this patch only to `dist/src/app.js`, after copying
 sources and before the existing module-import versioning step. The development
@@ -153,7 +163,8 @@ rebase and new pinned hashes, or integration of the materialized source followed
 by removal of this bridge. Do not weaken the hash checks to accept an unknown
 base.
 
-`scripts/receivables-ui-source.test.mjs` verifies exact target materialization,
+`scripts/receivables-ui-source.test.mjs` verifies exact combined target materialization,
+both UI integrations, rejection of modified finance or customer patch content,
 rejection of unrelated input and idempotence on the target. The finance UI tests
 read the same materialized source as build and development serving.
 

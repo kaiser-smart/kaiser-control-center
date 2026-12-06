@@ -105,7 +105,7 @@ try {
 
 
   const primaryRoutes = ['/', '/vozovy-park', '/sledovani-vozidel', '/trasy-svozu', '/hlaseni-ridicu', '/datove-schranky-plus', '/dovolena-nemoc/rychle-zadani', '/pohledavky', '/pneumatiky', '/nastaveni'];
-  const extraRoutes = ['/dashboard','/servis-udrzba','/trasy-vzorku','/vistos','/naklady','/reporty','/rcs-sms-konverzace','/dovolena-nemoc','/uzivatele','/kontrola-systemu','/samoopravy','/pripominky','/dovolena-nemoc/kalendar','/dovolena-nemoc/ke-schvaleni','/dovolena-nemoc/nova-zadost','/vozovy-park#fleet-fuel'];
+  const extraRoutes = ['/dashboard','/servis-udrzba','/trasy-vzorku','/zakaznici','/zakaznici/firmy','/zakaznici/kontakty','/naklady','/reporty','/rcs-sms-konverzace','/dovolena-nemoc','/uzivatele','/kontrola-systemu','/samoopravy','/pripominky','/dovolena-nemoc/kalendar','/dovolena-nemoc/ke-schvaleni','/dovolena-nemoc/nova-zadost','/vozovy-park#fleet-fuel'];
   const routes = process.env.MOBILE_AUDIT_EXTRA ? extraRoutes : primaryRoutes;
   const context = await browser.newContext({ ...devices['iPhone 13'], ignoreHTTPSErrors:true });
   await context.route('**/*', route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());

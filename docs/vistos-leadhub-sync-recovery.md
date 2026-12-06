@@ -43,7 +43,7 @@ Profil používá stabilní `vistos-contact-<Id>` a ověřený normalizovaný e-
 
 Cron každou minutu kontroluje Durable Object. Alarm před síťovým požadavkem uloží náhradní probuzení za tři minuty. Souběžné doručení sdílí jediný běh; nová instance počká na konec lhůty předchozího požadavku. Po úspěchu, dílčí chybě i výjimce vzniká další alarm. Úspěšný HTTP návrat obnovy není označen jako úspěšná synchronizace profilů.
 
-Chráněný stav `/api/receivables/vistos/leadhub-sync-status` a rozbalená diagnostika na `/vistos/` uvádí ID a fázi dávky, počty, chybu, opakování, lhůtu, další pokus a čas posledního úspěšného běhu. R2 ukládá `attempts/<batchId>.json`, `last-attempt.json`, deník kontaktů a doklady `reconciliation/<batchId>/`. Běžné logy neobsahují adresy, jména ani tajné hodnoty.
+Chráněný stav `/api/receivables/vistos/leadhub-sync-status` a rozbalená diagnostika v zákaznickém nastavení na `/zakaznici?view=settings` uvádí ID a fázi dávky, počty, chybu, opakování, lhůtu, další pokus a čas posledního úspěšného běhu. R2 ukládá `attempts/<batchId>.json`, `last-attempt.json`, deník kontaktů a doklady `reconciliation/<batchId>/`. Běžné logy neobsahují adresy, jména ani tajné hodnoty.
 
 Základní vlastnosti platformy: [alarmy Durable Objects](https://developers.cloudflare.com/durable-objects/api/alarms/), [konzistence R2](https://developers.cloudflare.com/r2/reference/consistency/).
 

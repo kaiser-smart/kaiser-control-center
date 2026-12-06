@@ -16,6 +16,12 @@ for(const role of ['admin','management','kancelar','garazmistr','dispecer','ridi
 }
 assert.ok(searchNavigation(admin,'vozidla').some(i=>i.route==='/vozovy-park'));
 assert.ok(searchNavigation(admin,'zakazky').some(i=>i.route==='/zakazky'));
+assert.ok(searchNavigation(admin,'seznam firem').some(i=>i.route==='/zakaznici/firmy'&&i.moduleId==='vistos'));
+assert.ok(searchNavigation(admin,'seznam kontaktu').some(i=>i.route==='/zakaznici/kontakty'&&i.moduleId==='vistos'));
+assert.ok(searchNavigation(admin,'vistos').some(i=>i.route==='/zakaznici'));
+assert.equal(searchNavigation(admin,'').some(i=>i.route==='/vistos'||i.route==='/vistos/dashboard'),false);
+const deniedCustomers={...reader,permissions:[{moduleId:'vistos',action:'view',allowed:false}]};
+assert.equal(searchNavigation(deniedCustomers,'').some(i=>i.moduleId==='vistos'),false,'customer navigation retains the existing permission identifier');
 const deniedJobs={...admin,permissions:[{moduleId:'jobs',action:'view',allowed:false}]};
 assert.ok(searchNavigation(deniedJobs,'zakazky').some(i=>i.route==='/zakazky'),'active admin retains full module access');
 assert.equal(searchNavigation({...deniedJobs,role:'management'},'zakazky').length,0,'explicit denial remains effective for non-admin roles');

@@ -11,13 +11,16 @@ const original = readFileSync(new URL("../src/app.js", import.meta.url), "utf8")
 const patch = readFileSync(RECEIVABLES_UI_PATCH_URL, "utf8");
 const hash = value => createHash("sha256").update(value, "utf8").digest("hex");
 
-test("the reviewed unified patch materializes exactly the already tested app", () => {
+test("the reviewed unified patch materializes the tested finance and customer directory app", () => {
   assert.ok([RECEIVABLES_UI_BASE_SHA256, RECEIVABLES_UI_TARGET_SHA256].includes(hash(original)));
   const target = materializeReceivablesUiSource(original, patch);
   assert.equal(hash(target), RECEIVABLES_UI_TARGET_SHA256);
   assert.match(target, /function formatReceivableCurrencyTotals\(/);
+  assert.match(target, /function customerDirectoryPage\(/);
+  assert.match(target, /getCustomerDirectoryLegacyUrl\(window.location, basePath\)/);
   if (hash(original) === RECEIVABLES_UI_BASE_SHA256) {
     assert.throws(() => materializeReceivablesUiSource(original, patch.replace('currency = "UNKNOWN"', 'currency = "WRONG"')), /SHA-256 mismatch/);
+    assert.throws(() => materializeReceivablesUiSource(original, patch.replace('+function customerDirectoryPage(', '+function changedCustomerDirectoryPage(')), /SHA-256 mismatch/);
   }
 });
 

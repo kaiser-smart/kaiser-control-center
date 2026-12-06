@@ -9,7 +9,7 @@ function valueOrUnknown(value, fallback = UNKNOWN) {
 
 export const versionInfo = {
   appName: "Smart odpady",
-  version: valueOrUnknown(buildMeta.version, "v0.1.917"),
+  version: valueOrUnknown(buildMeta.version, "v0.1.918"),
   status: "development",
   backupName: "Pneumatiky v KCC – chráněná evidence",
   backupNote: "Evidence Pneumatik je součástí KCC; data, změny i audit jsou vedené přes chráněné API a D1.",
@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Zákazníci: seznam firem a kontaktů", text: "Zákaznický adresář má samostatné seznamy firem a kontaktů pod srozumitelnou adresou /zakaznici. Čtení z Vistosu ověřuje stránkování a přesné filtry; chybějící údaje a neověřené vazby jsou označené. Původní zákaznické odkazy zůstávají použitelné." },
   { title: "Trasy svozu: potvrzený provoz FCC", text: "FCC Brno přijímá v pracovní dny od 6:00 do 14:00. V sobotu, neděli a o českých svátcích je zavřeno; plánování výsypu tento režim respektuje." },
   { title: "Pohledávky: dostupný souhrn rozsáhlé historie", text: "Souhrnný přehled načítá i rozsáhlou historii s doklady ke kontrole. Počty výjimek zachovávají také faktury bez přiřazeného zákazníka." },
   { title: "Pohledávky: plynulé zpracování větších importů", text: "Automatické promítání faktur do přehledu zvládá rozsáhlou historii. Přerušené zpracování navazuje na poslední dokončenou dávku a zachovává ověřování částek i měn." },

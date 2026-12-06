@@ -1,6 +1,6 @@
 {
   "name": "smart-odpady",
-  "version": "0.1.917",
+  "version": "0.1.918",
   "private": true,
   "type": "module",
   "scripts": {
@@ -60,7 +60,9 @@
     "test:vehicle-map:markers:browser": "node scripts/vehicle-map/marker-visibility.browser.test.mjs",
     "test:vistos-jobs:browser": "node scripts/vistos-jobs-browser.test.mjs && node scripts/vistos-job-detail-browser.test.mjs",
     "test:smart-connector": "node scripts/generate-smart-connector-catalog.mjs --check && node --test scripts/smart-connector-*.test.mjs",
-    "test:module-rules": "node --test scripts/module-rules-store.test.mjs"
+    "test:module-rules": "node --test scripts/module-rules-store.test.mjs",
+    "test:customer-directory": "node --test scripts/customer-directory-api.test.mjs scripts/customer-directory-ui.test.mjs && node scripts/customer-directory-routes.test.mjs && node scripts/global-search.test.mjs",
+    "test:customer-directory:browser": "node scripts/customer-directory-browser.test.mjs && node scripts/customer-directory-app-browser.test.mjs"
   },
   "engines": {
     "node": ">=18"
