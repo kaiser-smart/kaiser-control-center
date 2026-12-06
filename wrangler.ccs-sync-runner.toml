@@ -1,6 +1,6 @@
 name = "kaiser-ccs-sync-runner"
 main = "workers/ccs-sync-runner.js"
-compatibility_date = "2026-10-27"
+compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 
