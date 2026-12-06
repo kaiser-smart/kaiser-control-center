@@ -9,7 +9,7 @@ function valueOrUnknown(value, fallback = UNKNOWN) {
 
 export const versionInfo = {
   appName: "Smart odpady",
-  version: valueOrUnknown(buildMeta.version, "v0.1.914"),
+  version: valueOrUnknown(buildMeta.version, "v0.1.915"),
   status: "development",
   backupName: "Pneumatiky v KCC – chráněná evidence",
   backupNote: "Evidence Pneumatik je součástí KCC; data, změny i audit jsou vedené přes chráněné API a D1.",
@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Pohledávky: plynulé zpracování větších importů", text: "Automatické promítání faktur do přehledu zvládá rozsáhlou historii. Přerušené zpracování navazuje na poslední dokončenou dávku a zachovává ověřování částek i měn." },
   { title: "Pohledávky: dokončený import nezastaví starý rozpracovaný záznam", text: "Přehled a odsouhlasení faktur používají aktuální dokončený import. Starší nedokončené importy zůstávají zachované v historii; skutečně probíhající načítání dál bezpečně blokuje souběžné zpracování." },
   { title: "Pohledávky: aktuální úhrady a oddělené měny", text: "Ověřený import z Vistosu se automaticky promítá do přehledu. Částky různých měn se zobrazují samostatně, neověřené faktury vyžadují kontrolu. Přehled ukazuje čas načtení i posledního promítnutí údajů." },
   { title: "Komunikace a oznámení přes ChatGPT", text: "Oprávněný uživatel může přes připojení přiřadit a vyřídit nespárovanou odpověď nebo uložit vlastní kontrolu a poznámku k oznámení. Původní zprávy a stav doručení zůstávají zachované." },

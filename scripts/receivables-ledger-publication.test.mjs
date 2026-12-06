@@ -14,7 +14,7 @@ function fixture(count = 1, migration = true) {
   }
   const db = { sqlite, transactions: 0, queries: 0, sourcePages: [], prepare(sql) {
     const self = this; let values = [];
-    return { sql, bind(...items) { assert.ok(items.length <= 100, 'D1 bound parameter budget'); values = items; return this; },
+    return { sql, bind(...items) { assert.ok(items.length <= 100, 'D1 bound parameter budget'); values = items; this.boundValues = items; return this; },
       async first() { self.queries++; return sqlite.prepare(sql).get(...values) || null; },
       async all() { self.queries++; const rows = sqlite.prepare(sql).all(...values);
         if (sql.includes('WITH bounded')) { self.sourcePages.push(rows); assert.ok(rows.length <= 250);
@@ -26,6 +26,7 @@ function fixture(count = 1, migration = true) {
     };
   }, async batch(statements) {
     this.transactions++;
+    if (this.inspectBatch) this.inspectBatch(statements);
     if (this.beforeBatch) { const f = this.beforeBatch; this.beforeBatch = null; f(); }
     sqlite.exec('BEGIN');
     try {
@@ -63,6 +64,82 @@ function fixture(count = 1, migration = true) {
   return { sqlite, db, env, seed, version, invoice, close: () => sqlite.close() };
 }
 const run = (f, options = {}) => publish(f.env, { persist: true, ...options });
+
+{
+  // Exercise the actual prepared publication SQL against a production-scale
+  // synthetic ledger. Query-plan assertions fail before a regressed full scan
+  // can consume unbounded CPU; elapsed time is deliberately not the assertion.
+  const f = fixture(250);
+  f.sqlite.exec(`BEGIN;
+    WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4000)
+    INSERT INTO receivable_customers(id,visto_company_id,company_name)
+      SELECT 'scale-customer-'||v,CAST(v AS TEXT),'Synthetic old name' FROM n;
+    WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<30000)
+    INSERT INTO receivable_invoices(id,visto_invoice_id,invoice_number,customer_id,total_amount,paid_amount,open_amount,raw_payload)
+      SELECT 'scale-invoice-'||v,CAST(v AS TEXT),'OLD-'||v,'scale-customer-'||(v%4000+1),150,0,150,'{"historical":true}' FROM n;
+    COMMIT; ANALYZE;`);
+  for (let id = 1; id <= 250; id++) {
+    const companyId = String(id % 4000 + 1);
+    f.seed(id, { Customer_FK: companyId }, { customerCompanyId: companyId, customerCompanyName: `Current synthetic ${companyId}` });
+  }
+  f.seed(249, { Customer_FK: '250', PriceWithTax: null, AmountPaid: null, RemainToPay: null }, { customerCompanyId: '250' });
+  f.seed(250, { Customer_FK: '251', AmountPaid: 120, RemainToPay: 0, IsPaid: true }, { customerCompanyId: '251' });
+  f.sqlite.prepare("UPDATE receivable_invoices SET status='disputed' WHERE visto_invoice_id='248'").run();
+  const beforeFirst = f.invoice(1), beforeUntouched = f.invoice(30000);
+  const beforeCustomer = f.sqlite.prepare("SELECT * FROM receivable_customers WHERE visto_company_id='2'").get();
+  let inspectedBatches = 0;
+  f.db.inspectBatch = statements => {
+    const plans = statements.map(statement => ({ sql: statement.sql,
+      plan: f.sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.boundValues).map(row => row.detail).join('\n') }));
+    const customerUpdate = plans.find(row => row.sql.includes('UPDATE receivable_customers AS c'));
+    assert.match(customerUpdate.plan, /SEARCH c USING (?:COVERING )?INDEX idx_receivable_customers_visto_company \(visto_company_id=\?\)/);
+    assert.doesNotMatch(customerUpdate.plan, /SCAN c(?:\s|$)/);
+    const invoiceUpdates = plans.filter(row => row.sql.includes('UPDATE receivable_invoices AS i'));
+    assert.equal(invoiceUpdates.length, 2, 'known amounts and quarantine both need indexed joins');
+    for (const { plan } of invoiceUpdates) {
+      assert.match(plan, /SEARCH i USING (?:COVERING )?INDEX idx_receivable_invoices_visto_invoice \(visto_invoice_id=\?\)/);
+      assert.doesNotMatch(plan, /SCAN i(?:\s|$)/);
+    }
+    const customerLookups = plans.filter(row => row.sql.includes('SELECT id FROM receivable_customers WHERE'));
+    assert.equal(customerLookups.length, 2, 'insert and update both resolve existing customer IDs');
+    for (const { plan } of customerLookups) {
+      assert.match(plan, /SEARCH receivable_customers USING (?:COVERING )?INDEX idx_receivable_customers_visto_company \(visto_company_id=\?\)/);
+      assert.doesNotMatch(plan, /SCAN receivable_customers(?:\s|$)/);
+    }
+    inspectedBatches++;
+  };
+  f.db.failAtomic = true;
+  await assert.rejects(run(f, { limit: 250, maxPages: 1 }));
+  assert.deepEqual(f.invoice(1), beforeFirst, 'failed scale page rolls back money');
+  assert.deepEqual(f.sqlite.prepare("SELECT * FROM receivable_customers WHERE visto_company_id='2'").get(), beforeCustomer);
+  assert.equal((await status(f.env)).processedRows, 0);
+  assert.equal((await status(f.env)).cursor, 0);
+  const result = await run(f, { limit: 250, maxPages: 1 });
+  assert.equal(result.done, true); assert.equal(result.pages, 1); assert.equal(result.publication.processedRows, 250);
+  assert.equal(result.publication.publishedRows, 249); assert.equal(result.publication.excludedRows, 1);
+  assert.equal(f.invoice(1).id, 'scale-invoice-1'); assert.equal(f.invoice(1).customer_id, 'scale-customer-2');
+  assert.equal(f.invoice(1).open_amount, 120); assert.equal(f.invoice(248).status, 'disputed');
+  assert.equal(f.invoice(249).open_amount, 150); assert.equal(f.invoice(249).status, 'needs_review');
+  assert.equal(f.invoice(250).open_amount, 0); assert.equal(f.invoice(250).status, 'paid');
+  assert.deepEqual(f.invoice(30000), beforeUntouched, 'unrelated ledger rows remain untouched');
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 30000);
+  assert.equal(inspectedBatches, 2, 'the exact SQL plans are verified for failure and retry');
+  f.close();
+}
+
+{
+  const f = fixture(1);
+  f.seed(1, { Id: '' }, { vistoInvoiceId: '' });
+  f.sqlite.prepare("INSERT INTO receivable_customers(id,company_name) VALUES('legacy-customer','Synthetic legacy')").run();
+  f.sqlite.prepare(`INSERT INTO receivable_invoices(id,visto_invoice_id,invoice_number,customer_id,total_amount,paid_amount,open_amount,status)
+    VALUES('legacy-empty','','LEGACY','legacy-customer',150,0,150,'unpaid')`).run();
+  const before = f.sqlite.prepare("SELECT * FROM receivable_invoices WHERE id='legacy-empty'").get();
+  const result = await run(f);
+  assert.equal(result.publication.excludedRows, 1);
+  assert.deepEqual(f.sqlite.prepare("SELECT * FROM receivable_invoices WHERE id='legacy-empty'").get(), before,
+    'an unavailable source ID cannot quarantine an unrelated legacy empty-ID invoice');
+  f.close();
+}
 
 {
   const f = fixture(1);

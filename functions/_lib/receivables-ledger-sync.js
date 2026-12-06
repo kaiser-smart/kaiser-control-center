@@ -310,6 +310,8 @@ async function commitPublicationPage(core, source, state, owner, page) {
   const values = guardValues(source, state, owner, now);
   const manual = manualStatusSql();
   const x = (key) => `json_extract(j.value,'$.${key}')`;
+  // These source-ID indexes are partial: their nonempty predicates must be
+  // explicit in joins/lookups, otherwise SQLite scans the ledger for every JSON row.
   const statements = [
     core.prepare(`INSERT OR IGNORE INTO receivable_customers
       (id,visto_company_id,company_name,ico,dic,automation_status,raw_payload,visto_branch_id,billing_email,standard_due_days,insolvency_status,customer_link_confidence)
@@ -319,26 +321,29 @@ async function commitPublicationPage(core, source, state, owner, page) {
       ico=COALESCE(${x("ico")},c.ico),dic=COALESCE(${x("dic")},c.dic),visto_branch_id=COALESCE(${x("branchId")},c.visto_branch_id),
       billing_email=COALESCE(${x("billingEmail")},c.billing_email),standard_due_days=COALESCE(${x("standardDueDays")},c.standard_due_days),
       customer_link_confidence='HIGH',updated_at=? FROM json_each(?) j
-      WHERE c.visto_company_id=${x("companyId")} AND ${x("excluded")}=0 AND ${guard}`).bind(now, json, ...values),
+      WHERE c.visto_company_id IS NOT NULL AND c.visto_company_id<>''
+      AND c.visto_company_id=${x("companyId")} AND ${x("excluded")}=0 AND ${guard}`).bind(now, json, ...values),
     core.prepare(`INSERT OR IGNORE INTO receivable_invoices
       (id,visto_invoice_id,invoice_number,variable_symbol,customer_id,issue_date,due_date,total_amount,paid_amount,open_amount,currency,status,raw_payload,
        visto_branch_id,customer_manager_id,customer_manager_name,customer_link_confidence,data_quality_flags_json,source_snapshot_batch_id)
       SELECT ${x("ledgerId")},${x("invoiceId")},${x("invoiceNumber")},${x("variableSymbol")},
-       (SELECT id FROM receivable_customers WHERE visto_company_id=${x("companyId")}),${x("issueDate")},${x("dueDate")},${x("total")},${x("paid")},${x("open")},${x("currency")},${x("status")},${x("payload")},
+       (SELECT id FROM receivable_customers WHERE visto_company_id IS NOT NULL AND visto_company_id<>'' AND visto_company_id=${x("companyId")}),${x("issueDate")},${x("dueDate")},${x("total")},${x("paid")},${x("open")},${x("currency")},${x("status")},${x("payload")},
        ${x("branchId")},${x("managerId")},${x("managerName")},'HIGH',${x("flags")},?
       FROM json_each(?) j WHERE ${x("excluded")}=0 AND ${guard}`).bind(source.batch.id, json, ...values),
     core.prepare(`UPDATE receivable_invoices AS i SET invoice_number=${x("invoiceNumber")},variable_symbol=${x("variableSymbol")},
-      customer_id=(SELECT id FROM receivable_customers WHERE visto_company_id=${x("companyId")}),issue_date=${x("issueDate")},due_date=${x("dueDate")},
+      customer_id=(SELECT id FROM receivable_customers WHERE visto_company_id IS NOT NULL AND visto_company_id<>'' AND visto_company_id=${x("companyId")}),issue_date=${x("issueDate")},due_date=${x("dueDate")},
       total_amount=${x("total")},paid_amount=${x("paid")},open_amount=${x("open")},currency=${x("currency")},
       status=CASE WHEN ${x("review")}=1 THEN 'needs_review' ELSE COALESCE(${manual},${x("status")}) END,
       raw_payload=json_set(${x("payload")},'$._ledgerPublication.manualStatus',${manual}),
       visto_branch_id=${x("branchId")},customer_manager_id=${x("managerId")},customer_manager_name=${x("managerName")},
       customer_link_confidence='HIGH',data_quality_flags_json=${x("flags")},source_snapshot_batch_id=?,updated_at=?
-      FROM json_each(?) j WHERE i.visto_invoice_id=${x("invoiceId")} AND ${x("excluded")}=0 AND ${guard}`).bind(source.batch.id, now, json, ...values),
+      FROM json_each(?) j WHERE i.visto_invoice_id IS NOT NULL AND i.visto_invoice_id<>''
+      AND i.visto_invoice_id=${x("invoiceId")} AND ${x("excluded")}=0 AND ${guard}`).bind(source.batch.id, now, json, ...values),
     core.prepare(`UPDATE receivable_invoices AS i SET status='needs_review',
       raw_payload=json_set(${x("payload")},'$._ledgerPublication.manualStatus',${manual}),
       data_quality_flags_json=${x("flags")},source_snapshot_batch_id=?,updated_at=?
-      FROM json_each(?) j WHERE i.visto_invoice_id=${x("invoiceId")} AND ${x("excluded")}=1 AND ${guard}`).bind(source.batch.id, now, json, ...values),
+      FROM json_each(?) j WHERE i.visto_invoice_id IS NOT NULL AND i.visto_invoice_id<>''
+      AND i.visto_invoice_id=${x("invoiceId")} AND ${x("excluded")}=1 AND ${guard}`).bind(source.batch.id, now, json, ...values),
     core.prepare(`INSERT OR REPLACE INTO receivable_ledger_publication_reviews
       (source_version,source_batch_id,row_number,source_invoice_id,reasons_json,finance_json,excluded,created_at)
       SELECT ?,?,${x("rowNumber")},NULLIF(${x("invoiceId")},''),${x("flags")},${x("finance")},${x("excluded")},?
