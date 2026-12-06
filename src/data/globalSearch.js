@@ -1,5 +1,6 @@
 import { modules } from "./modules.js";
 import { hasPermission } from "../permissions.js";
+import { CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE } from "./customerDirectoryRoutes.js";
 
 export function normalizeSearch(value) {
   return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("cs").replace(/\s+/g, " ").trim();
@@ -10,6 +11,8 @@ export function matchesSearch(item, query) {
 }
 const extraPages = [
   ["home", "Hlavní stránka", "/", "dashboard", "view", "HP úvod moduly"],
+  ["customer-companies", "Seznam firem", CUSTOMER_COMPANIES_ROUTE, "vistos", "view", "zákazníci firma firmy Vistos IČO"],
+  ["customer-contacts", "Seznam kontaktů", CUSTOMER_CONTACTS_ROUTE, "vistos", "view", "zákazníci kontakty kontakt Vistos telefon email"],
   ["absence-quick", "Nepřítomnost", "/dovolena-nemoc/rychle-zadani", "absence", "create", "dovolená nemoc lékař OČR volno"],
   ["absence-my", "Moje žádosti", "/dovolena-nemoc/moje-zadosti", "absence"],
   ["absence-approval", "Žádosti ke schválení", "/dovolena-nemoc/ke-schvaleni", "absence", "approve"],
@@ -22,7 +25,7 @@ const extraPages = [
   ["receivables-import", "Import faktur", "/pohledavky/import", "receivables", "manage"],
   ["feedback", "Připomínky a chyby", "/pripominky", "feedback", "view", "nahlásit problém podpora"]
 ].map(([id, title, route, moduleId, action = "view", keywords = ""]) => ({ id, title, route, moduleId, action, keywords, kind: "Stránka" }));
-const aliases = { fleet: "auto auta vozový park SPZ registrační značka", "vehicle-tracking": "GPS mapa sledování", vistos: "kontakty zákazník", absence: "dovolená nemoc lékař OČR volno", receivables: "pohledávky faktura platby", "service-maintenance": "opravy údržba", costs: "PHM tankování ekonomika", "collection-routes": "svoz stanoviště nádoby" };
+const aliases = { fleet: "auto auta vozový park SPZ registrační značka", "vehicle-tracking": "GPS mapa sledování", vistos: "kontakty kontakt zákazníci zákazník firma firmy Vistos", absence: "dovolená nemoc lékař OČR volno", receivables: "pohledávky faktura platby", "service-maintenance": "opravy údržba", costs: "PHM tankování ekonomika", "collection-routes": "svoz stanoviště nádoby" };
 export function searchNavigation(user, query) {
   const catalog = modules.filter(item => item.active !== false && !item.disabled).flatMap(item => [
     { ...item, moduleId: item.id, kind: "Modul", keywords: aliases[item.id] || "" },

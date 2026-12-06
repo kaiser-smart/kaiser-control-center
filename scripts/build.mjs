@@ -5,6 +5,7 @@ import { buildMetaModuleSource, resolveBuildMeta } from "./build-meta.mjs";
 import { versionModuleImports } from "./version-module-imports.mjs";
 import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
 import { modules } from "../src/data/modules.js";
+import { CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE, CUSTOMER_DIRECTORY_LEGACY_ROUTES } from "../src/data/customerDirectoryRoutes.js";
 import { selfRepairMonitorRouteCapacity, selfRepairMonitorBatch } from "../functions/_lib/self-repair-monitor-config.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -26,6 +27,7 @@ function versionedTemplate() {
   return template
     .replace('href="src/styles.css"', `href="src/styles.css?v=${assetVersion}"`)
     .replace('href="src/vistos-workspace.css"', `href="src/vistos-workspace.css?v=${assetVersion}"`)
+    .replace('href="src/customer-directory.css"', `href="src/customer-directory.css?v=${assetVersion}"`)
     .replace('href="src/ui-system-pilot.css"', `href="src/ui-system-pilot.css?v=${assetVersion}"`)
     .replace('href="src/icon-system.css"', `href="src/icon-system.css?v=${assetVersion}"`)
     .replace('href="src/mobile-workspace.css"', `href="src/mobile-workspace.css?v=${assetVersion}"`)
@@ -85,6 +87,8 @@ async function versionCopiedModuleImports(directory) {
 }
 
 const fixedRouteEntries = [
+  { path: CUSTOMER_COMPANIES_ROUTE, moduleKey: "vistos", label: "Zákazníci – seznam firem" },
+  { path: CUSTOMER_CONTACTS_ROUTE, moduleKey: "vistos", label: "Zákazníci – seznam kontaktů" },
   { path: "/opravit", moduleKey: "feedback", label: "Opravit" },
   { path: "/pohledavky/uhrady", moduleKey: "receivables", label: "Úhrady" },
   { path: "/vistos/propojeni", moduleKey: "integrations", label: "Propojení Vistos" },
@@ -128,7 +132,12 @@ for (const entry of [
 }
 
 const routeEntries = [...routeEntryByPath.values()];
-const routes = new Set(routeEntries.map((entry) => entry.path));
+// Keep old bookmarks directly loadable on every static host. Compatibility
+// pages are not independent routes for the production health monitor.
+const routes = new Set([
+  ...routeEntries.map((entry) => entry.path),
+  ...Object.keys(CUSTOMER_DIRECTORY_LEGACY_ROUTES)
+]);
 const monitorBatch = selfRepairMonitorBatch(routeEntries, new Date());
 const monitorCapacity = selfRepairMonitorRouteCapacity(Math.min(routeEntries.length,49));
 
@@ -176,6 +185,12 @@ if (await fileExists(publicDir)) {
 await writeFile(path.join(dist, "index.html"), versionedTemplate());
 await writeFile(path.join(dist, "404.html"), versionedTemplate());
 await writeFile(path.join(dist, "_redirects"), [
+  // Exact rewrites retain the original URL until the app replaces its pathname,
+  // preserving search/hash without capturing /vistos/propojeni or API routes.
+  ...Object.entries(CUSTOMER_DIRECTORY_LEGACY_ROUTES).flatMap(([legacy, canonical]) => [
+    `${legacy} ${canonical}/index.html 200`,
+    `${legacy}/ ${canonical}/index.html 200`
+  ]),
   "/sarlota /sarlota/index.html 200",
   "/pripominky/* /index.html 200",
   "/dovolena-nemoc/* /index.html 200",

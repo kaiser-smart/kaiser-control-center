@@ -72,7 +72,8 @@ const MODULE_NAMES = {
   'forpsi': 'Firemní pošta', 'integrations': 'Integrace', 'jobs': 'Zakázky',
   'modules': 'Pravidla modulů', 'notifications': 'Oznámení', 'receivables': 'Pohledávky',
   'rcs-sms-autopilot': 'RCS a SMS', 'self-repair': 'Samoopravy', 'settings': 'Nastavení',
-  'tyres': 'Pneumatiky', 'users': 'Uživatelé', 'vehicle-tracking': 'Sledování vozidel'
+  'tyres': 'Pneumatiky', 'users': 'Uživatelé', 'vehicle-tracking': 'Sledování vozidel',
+  'vistos': 'Zákazníci'
 };
 
 const VISTOS_QUERIES = {
@@ -85,6 +86,8 @@ const VISTOS_QUERIES = {
 // allowlist; the original handler retains query validation and filtering.
 const DELEGATED_QUERY_HINTS = {
   'GET /api/ccs': ['from', 'to', 'plate', 'product', 'driver', 'card', 'state', 'offset'],
+  'GET /api/customers/companies': ['id', 'page', 'pageSize'],
+  'GET /api/customers/contacts': ['companyId', 'id', 'page', 'pageSize'],
   'GET /api/communication/unmatched-replies': ['status', 'limit', 'offset'],
   'GET /api/notifications': ['dateFrom', 'dateTo', 'channel', 'status', 'type', 'employeeId', 'managerId', 'search', 'page', 'pageSize'],
   'GET /api/notifications/summary': ['dateFrom', 'dateTo']
@@ -104,6 +107,8 @@ const REVIEW_PERMISSION_HINTS = {
   'PATCH /api/notifications/{id}/review': [{ module: 'reports', action: 'view' }, { module: 'reports', action: 'edit' }]
 };
 const REVIEW_CONTRACT_NOTES = {
+  'GET /api/customers/companies': 'Read-only live Vistos company and branch directory. page starts at 1; pageSize is 1–50 (default 25). Optional id is an exact source record ID. No global text search or background import. Source identity, counts and pagination are validated; blocked source reads are errors, never an empty directory.',
+  'GET /api/customers/contacts': 'Read-only live Vistos contacts. page starts at 1; pageSize is 1–50 (default 25). Optional id is an exact contact source ID; companyId filters the source Parent_FK only after filter verification. Source reference captions do not prove that the linked company exists. No global text search, contact edits, communication or LeadHub synchronization.',
   'GET /api/communication/unmatched-replies': 'Read-only manual-review queue. status is manual_queue (default), reviewed or all; limit 1–100 (default 50), offset 0–100000. No provider raw payload is exposed.',
   'GET /api/communication/unmatched-replies/{id}': 'Read updatedAt before a change. lastReview exposes only the latest review note and its actor, never provider raw payload.',
   'PATCH /api/communication/unmatched-replies/{id}': 'Requires expectedUpdatedAt from a fresh read (missing: 428; stale: 409). Optional assignedToUserId must identify an active directory user, or null clears assignment. status accepts manual_queue or reviewed; changing to reviewed requires a nonempty note. note is at most 2000 characters. Stores an atomic audit event and returns item plus auditId. Does not send a message or rewrite the original message or matching reason.',
@@ -261,7 +266,7 @@ async function importedHelperHints(root, source, text, section, cache) {
 
 function operationModule(path, permissions) {
   const first = path.split('/')[2];
-  const aliases = { employees: 'absence', 'employee-medical-exams': 'absence', 'absence-requests': 'absence', 'absence-settings': 'absence', vehicles: 'fleet', ccs: 'ccs-fuel', ds: 'data-box', 'feedback-cases': 'feedback', 'feedback-case-notifications': 'feedback', 'module-feedback': 'feedback', repair: 'self-repair', 'theme-settings': 'settings', 'system-check': 'settings', 'version-news': 'settings', me: 'users', rcs: 'rcs-sms-autopilot', 'sarlota-promo': 'ai' };
+  const aliases = { employees: 'absence', 'employee-medical-exams': 'absence', 'absence-requests': 'absence', 'absence-settings': 'absence', vehicles: 'fleet', customers: 'vistos', ccs: 'ccs-fuel', ds: 'data-box', 'feedback-cases': 'feedback', 'feedback-case-notifications': 'feedback', 'module-feedback': 'feedback', repair: 'self-repair', 'theme-settings': 'settings', 'system-check': 'settings', 'version-news': 'settings', me: 'users', rcs: 'rcs-sms-autopilot', 'sarlota-promo': 'ai' };
   if (first === 'ai' || first === 'forpsi' || first === 'modules') return first;
   return aliases[first] || first || permissions.find(item => item.module !== '*')?.module || 'settings';
 }

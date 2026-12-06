@@ -1,0 +1,68 @@
+name: Customer directory read-only regression
+
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/customer-directory*.js'
+      - 'functions/api/customers/**'
+      - 'functions/_lib/vistos-execute-client.js'
+      - 'functions/_lib/vistos-values.js'
+      - 'src/components/CustomerDirectory*.js'
+      - 'src/customer-directory.css'
+      - 'src/mobileWorkspace.js'
+      - 'src/data/customerDirectoryRoutes.js'
+      - 'src/data/modules.js'
+      - 'src/data/globalSearch.js'
+      - 'src/app.js'
+      - 'index.html'
+      - 'scripts/customer-directory-*.mjs'
+      - 'scripts/build.mjs'
+      - 'scripts/pwa.test.mjs'
+      - 'scripts/receivables-ui-source.mjs'
+      - 'scripts/receivables-ui-source.test.mjs'
+      - 'scripts/receivables-finance-ui.test.mjs'
+      - 'patches/receivables-current-finance.patch'
+      - '.github/workflows/customer-directory-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Read contracts, source failures and route compatibility
+        run: |
+          node --test scripts/customer-directory-api.test.mjs scripts/customer-directory-ui.test.mjs
+          node scripts/customer-directory-routes.test.mjs
+          node scripts/global-search.test.mjs
+      - name: Catalog, syntax and static routes
+        run: |
+          node scripts/generate-smart-connector-catalog.mjs --check
+          npm run lint
+          npm run build
+          node scripts/customer-directory-build.test.mjs
+          node scripts/pwa.test.mjs
+          node --test scripts/receivables-ui-source.test.mjs scripts/receivables-finance-ui.test.mjs
+      - name: Install isolated browser test runtime
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          npx playwright install --with-deps chromium --only-shell
+      - name: Mobile and desktop interactions with synthetic records
+        env:
+          CUSTOMER_DIRECTORY_TEST_OUTPUT: ${{ runner.temp }}/customer-directory-ui-proof
+        run: |
+          node scripts/customer-directory-browser.test.mjs
+          node scripts/customer-directory-app-browser.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: customer-directory-ui-proof
+          path: ${{ runner.temp }}/customer-directory-ui-proof
+          if-no-files-found: ignore
+          retention-days: 7

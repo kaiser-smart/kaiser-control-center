@@ -2,9 +2,45 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
+
+function verifyDocumentBase(html, filename) {
+  const bases = [...html.matchAll(/<base\b[^>]*>/gi)];
+  assert.equal(bases.length, 1, `${filename}: exactly one static base element`);
+  assert.match(bases[0][0], /\bhref="\/"/, `${filename}: root base is available to the preload scanner`);
+  const bootstrap = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(html);
+  assert.ok(bootstrap && bases[0].index < bootstrap.index, `${filename}: base precedes the first script`);
+  assert.doesNotMatch(bootstrap[1], /document\s*\.\s*write\s*\(/, `${filename}: no parser-time base injection`);
+  return bootstrap[1];
+}
+
+const baseBootstrap = verifyDocumentBase(await readFile(path.join(root, "index.html"), "utf8"), "index.html");
+for (const [pageUrl, expectedBase] of [
+  ["https://smart-odpady.ai/", "https://smart-odpady.ai/"],
+  ["https://smart-odpady.ai/zakaznici/firmy?page=2#detail", "https://smart-odpady.ai/"],
+  ["https://smart-odpady.ai/vistos/dashboard/", "https://smart-odpady.ai/"],
+  ["https://kaiser-control-center.pages.dev/zakaznici/kontakty", "https://kaiser-control-center.pages.dev/"],
+  ["https://example.github.io/", "https://example.github.io/"],
+  ["https://example.github.io/kaiser-control-center/", "https://example.github.io/kaiser-control-center/"],
+  ["https://example.github.io/kaiser-control-center/zakaznici/firmy?page=2#detail", "https://example.github.io/kaiser-control-center/"]
+]) {
+  const location = new URL(pageUrl);
+  const base = { href: "/" };
+  vm.runInNewContext(baseBootstrap, {
+    location,
+    document: { querySelector(selector) { assert.equal(selector, "base"); return base; } }
+  }, { filename: "index.html base bootstrap", timeout: 1000 });
+  const resolvedBase = new URL(base.href, pageUrl).href;
+  assert.equal(resolvedBase, expectedBase, pageUrl);
+  assert.equal(location.href, pageUrl, "Base selection must not change the page URL");
+  for (const asset of ["src/app.js", "src/customer-directory.css", "manifest.webmanifest", "icons/apple-touch-icon.png"]) {
+    assert.equal(new URL(asset, resolvedBase).href, expectedBase + asset, `${pageUrl}: ${asset}`);
+  }
+}
+
 const manifest = JSON.parse(await readFile(path.join(dist, "manifest.webmanifest"), "utf8"));
 assert.equal(manifest.name, "SMART ODPADY");
 assert.equal(manifest.short_name, "SMART ODPADY");
@@ -37,6 +73,7 @@ const routes = JSON.parse(await readFile(path.join(dist, "route-manifest.json"),
 for (const route of [...routes, { path: "/404.html" }]) {
   const filename = route.path === "/404.html" ? "404.html" : path.join(route.path.slice(1), "index.html");
   const html = await readFile(path.join(dist, filename), "utf8");
+  assert.equal(verifyDocumentBase(html, filename), baseBootstrap);
   assert.match(html, /rel="manifest" href="manifest\.webmanifest\?v=kaiser-original-2"/);
   assert.match(html, /rel="apple-touch-icon" sizes="180x180" href="icons\/apple-touch-icon\.png\?v=kaiser-original-2"/);
   assert.match(html, /name="apple-mobile-web-app-title" content="SMART ODPADY"/);
@@ -60,4 +97,4 @@ async function checkNoOfflineCache(directory) {
   }
 }
 await checkNoOfflineCache(dist);
-console.log(`PWA contract passed: ${routes.length} routes + 404, same-origin identity, 3 opaque PNGs, metadata, revalidation and no offline cache.`);
+console.log(`PWA contract passed: ${routes.length} routes + 404, static document base, deep links and GitHub prefix, same-origin identity, 3 opaque PNGs, metadata, revalidation and no offline cache.`);

@@ -119,6 +119,26 @@ test('CCS discovery includes every filter read by the delegated query builder', 
   assert.ok(operation.queryParams.includes('id'));
 });
 
+test('customer directory discovery keeps the existing customer permission and read-only scope', async () => {
+  for (const [id, queryParams] of [
+    ['GET /api/customers/companies', ['id', 'page', 'pageSize']],
+    ['GET /api/customers/contacts', ['companyId', 'id', 'page', 'pageSize']]
+  ]) {
+    const operation = byId.get(id);
+    assert.ok(operation, id);
+    assert.equal(operation.module, 'vistos');
+    assert.equal(operation.action, 'read');
+    assert.match(operation.summary, /Zákazníci/);
+    assert.deepEqual(operation.permissions, [{ module: 'vistos', action: 'view' }]);
+    assert.deepEqual(operation.queryParams, queryParams);
+    assert.deepEqual(operation.bodyFields, []);
+    assert.match(operation.metadataNote, /No global text search/);
+    const response = await operation.handler({ request: new Request(`https://smart-odpady.ai${operation.path}`), env: {}, params: {} });
+    assert.equal(response.status, 401, id);
+  }
+  assert.ok(!SMART_OPERATIONS.some(operation => operation.path.startsWith('/api/customers/') && operation.action !== 'read'));
+});
+
 test('communication and notification reviews expose exact write contracts and permissions', () => {
   const communication = byId.get('PATCH /api/communication/unmatched-replies/{id}');
   assert.equal(communication.action, 'write');

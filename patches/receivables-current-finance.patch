@@ -1,8 +1,26 @@
 diff --git a/src/app.js b/src/app.js
-index dd9d17be..80992221 100644
+index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eaedec43748 100644
 --- a/src/app.js
 +++ b/src/app.js
-@@ -38622,10 +38622,29 @@ function scrollToVehicleTrackingSettingsHash() {
+@@ -6,0 +7,2 @@ import { isMobileViewport } from "./mobileViewport.js";
++import { customerDirectorySection, mountCustomerDirectory, customerDirectoryReadStatus } from "./components/CustomerDirectory.js";
++import { CUSTOMER_DIRECTORY_ROUTE, CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE, CUSTOMER_DIRECTORY_LEGACY_ROUTES, getCustomerDirectoryLegacyUrl } from "./data/customerDirectoryRoutes.js";
+@@ -358,0 +361,11 @@ const feedbackMenuItem = {
++const customerDirectoryModule = orderedModules.find((moduleItem) => moduleItem.id === "vistos");
++const customerDirectoryPageRoutes = new Set([CUSTOMER_DIRECTORY_ROUTE, CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE]);
++if (customerDirectoryModule) {
++  for (const route of customerDirectoryPageRoutes) primaryRoutes.set(route, customerDirectoryModule);
++}
++// Old permitted navigation addresses resolve to the same module. The router
++// replaces their URL; the voice tools and permission identifiers stay intact.
++for (const [legacy, canonical] of Object.entries(CUSTOMER_DIRECTORY_LEGACY_ROUTES)) {
++  if (primaryRoutes.has(canonical)) primaryRoutes.set(legacy, primaryRoutes.get(canonical));
++  if (dashboardRoutes.has(canonical)) dashboardRoutes.set(legacy, dashboardRoutes.get(canonical));
++}
+@@ -2752,1 +2765,1 @@ const UI_SYSTEM_PILOT_NAV_LABELS = {
+-  vistos: "Zákazníci / Vistos",
++  vistos: "Zákazníci",
+@@ -38622,10 +38635,29 @@ function scrollToVehicleTrackingSettingsHash() {
    });
  }
  
@@ -36,7 +54,7 @@ index dd9d17be..80992221 100644
  }
  
  function receivablesStatusTone(status) {
-@@ -38671,9 +38690,10 @@ function receivablesSafeIsirUrl(value) {
+@@ -38671,9 +38703,10 @@ function receivablesSafeIsirUrl(value) {
  function receivablesDisplayedRatingMetrics(rating = {}, pack = {}) {
    const finalRating = rating.ratingMode === "FINAL_RATING";
    return {
@@ -50,7 +68,7 @@ index dd9d17be..80992221 100644
      weightedAvgDelay: finalRating ? rating.weightedAvgDelay : null,
      p90Delay: finalRating ? rating.p90Delay : null
    };
-@@ -38711,19 +38731,18 @@ function receivablesRatingPenalties(rating = {}) {
+@@ -38711,19 +38744,18 @@ function receivablesRatingPenalties(rating = {}) {
  
  function receivablesDashboardKpis() {
    const kpis = receivablesState.dashboard?.kpis || {};
@@ -78,7 +96,7 @@ index dd9d17be..80992221 100644
      ["Automatický režim", kpis.automaticCustomers || 0],
      ["Stop režim", kpis.stoppedCustomers || 0]
    ];
-@@ -38742,29 +38761,30 @@ function receivablesDashboardKpis() {
+@@ -38742,29 +38774,30 @@ function receivablesDashboardKpis() {
  
  function receivablesSourceStatus() {
    const sourceStatus = receivablesState.dashboard?.sourceStatus || {};
@@ -127,7 +145,7 @@ index dd9d17be..80992221 100644
      </section>
    `;
  }
-@@ -38885,7 +38905,7 @@ function receivablesCustomersTable() {
+@@ -38885,7 +38918,7 @@ function receivablesCustomersTable() {
      return `<p class="receivables-empty">Načítám pohledávky...</p>`;
    }
    if (!customers.length) {
@@ -136,7 +154,7 @@ index dd9d17be..80992221 100644
    }
  
    return `
-@@ -38921,8 +38941,8 @@ function receivablesCustomersTable() {
+@@ -38921,8 +38954,8 @@ function receivablesCustomersTable() {
                  <td data-label="Rating">${receivablesRatingPill(rating.rating || "-")}</td>
                  <td data-label="Skóre">${escapeHtml(rating.paymentMoralityScore ?? "-")}</td>
                  <td data-label="Confidence">${receivablesPill(rating.confidence || "NONE", rating.confidence === "HIGH" ? "ready" : "warning")}</td>
@@ -147,7 +165,7 @@ index dd9d17be..80992221 100644
                  <td data-label="Max dnů">${escapeHtml(displayed.maxDaysOverdue ?? 0)}</td>
                  <td data-label="Průměrné zpoždění">${escapeHtml(receivablesRatingMetric(displayed.weightedAvgDelay, " d"))}</td>
                  <td data-label="P90">${escapeHtml(receivablesRatingMetric(displayed.p90Delay, " d"))}</td>
-@@ -39160,9 +39180,9 @@ function receivablesInvoiceSnapshotRowsTable() {
+@@ -39160,9 +39193,9 @@ function receivablesInvoiceSnapshotRowsTable() {
                  <td data-label="CustomerBranch_FK">${escapeHtml(invoice.customerBranchFk || invoice.customerBranchId || "-")}</td>
                  <td data-label="Vystavení">${escapeHtml(invoice.issueDate || "-")}</td>
                  <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
@@ -160,7 +178,7 @@ index dd9d17be..80992221 100644
                  <td data-label="Stav">${escapeHtml(invoice.paymentStatus || invoice.status || "-")}</td>
                  <td data-label="Kontrola">${row.issueCode ? receivablesPill(row.issueCode, "warning") : receivablesPill("ready", "ready")}</td>
                </tr>
-@@ -39260,10 +39280,10 @@ function receivablesIncrementalDiffClassification(value) {
+@@ -39260,10 +39293,10 @@ function receivablesIncrementalDiffClassification(value) {
    return receivablesPill(labels[value] || value || "-", tones[value] || "warning");
  }
  
@@ -174,7 +192,7 @@ index dd9d17be..80992221 100644
    return `${change.label || change.key}: ${before} → ${after}`;
  }
  
-@@ -39304,7 +39324,7 @@ function receivablesIncrementalLedgerDiffPanel() {
+@@ -39304,7 +39337,7 @@ function receivablesIncrementalLedgerDiffPanel() {
          <thead><tr><th>Faktura</th><th>Zákazník</th><th>Výsledek</th><th>Změny proti ledgeru</th><th>Úhrada</th><th>Otevřeno</th><th>Rating</th><th>Data quality</th></tr></thead>
          <tbody>
            ${rows.map((row) => {
@@ -183,7 +201,7 @@ index dd9d17be..80992221 100644
              const reasons = row.conflictReasons || [];
              const quality = row.dataQualityFlags || [];
              return `<tr>
-@@ -39312,8 +39332,8 @@ function receivablesIncrementalLedgerDiffPanel() {
+@@ -39312,8 +39345,8 @@ function receivablesIncrementalLedgerDiffPanel() {
                <td data-label="Zákazník">${escapeHtml(row.customerName || row.customerId || "-")}</td>
                <td data-label="Výsledek">${receivablesIncrementalDiffClassification(row.classification)}</td>
                <td data-label="Změny proti ledgeru">${escapeHtml(changes.join(" · ") || reasons.join(", ") || "žádné")}</td>
@@ -194,7 +212,7 @@ index dd9d17be..80992221 100644
                <td data-label="Rating">${row.ratingImpact?.relevant ? receivablesPill("ovlivní preview", "warning") : receivablesPill("bez dopadu", "ready")}</td>
                <td data-label="Data quality">${quality.length ? escapeHtml(quality.join(", ")) : receivablesPill("čisté", "ready")}</td>
              </tr>`;
-@@ -39778,7 +39798,7 @@ function receivablesLedgerMappingSummary(mapping) {
+@@ -39778,7 +39811,7 @@ function receivablesLedgerMappingSummary(mapping) {
      ["Zákazník obohacen", customerSummary.enriched || 0],
      ["Chybí metadata", customerSummary.missingMetadata || 0],
      ["Konflikt", customerSummary.metadataConflict || 0],
@@ -203,7 +221,7 @@ index dd9d17be..80992221 100644
    ];
  
    return `
-@@ -40081,7 +40101,7 @@ function receivablesLedgerMappingTable(mapping) {
+@@ -40081,7 +40114,7 @@ function receivablesLedgerMappingTable(mapping) {
                </td>
                <td data-label="Klíč">${escapeHtml(candidate.customerKeyType || "-")}: ${escapeHtml(candidate.customerKeyValue || "-")}</td>
                <td data-label="Faktur">${escapeHtml(candidate.invoiceCount || 0)}</td>
@@ -212,7 +230,7 @@ index dd9d17be..80992221 100644
                <td data-label="Po splatnosti">${escapeHtml(candidate.overdueInvoiceCount || 0)}</td>
                <td data-label="Max dnů">${escapeHtml(candidate.maxDaysOverdue || 0)}</td>
                <td data-label="Nejstarší splatnost">${escapeHtml(candidate.oldestDueDate || "-")}</td>
-@@ -40309,8 +40329,8 @@ function receivablesVistosInvoicesTable(preview) {
+@@ -40309,8 +40342,8 @@ function receivablesVistosInvoicesTable(preview) {
                <td data-label="Zákazník">${escapeHtml(invoice.customerName || invoice.customerId || "-")}</td>
                <td data-label="Vystavení">${escapeHtml(invoice.issueDate || "-")}</td>
                <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
@@ -223,7 +241,7 @@ index dd9d17be..80992221 100644
                <td data-label="Stav">${escapeHtml(invoice.status || "-")}</td>
              </tr>
            `).join("")}
-@@ -40463,8 +40483,8 @@ function receivablesCustomerDetailSection() {
+@@ -40463,8 +40496,8 @@ function receivablesCustomerDetailSection() {
          <article><span>Režim</span><strong>${escapeHtml(rating.ratingMode || "PRE_RATING")}</strong></article>
          <article><span>Efektivní stav</span><strong>${escapeHtml(rating.automationStatus || "DRY_RUN_ONLY")}</strong></article>
          <article><span>Doporučený stav</span><strong>${escapeHtml(rating.recommendedAutomationStatus || "DRY_RUN_ONLY")}</strong></article>
@@ -234,7 +252,7 @@ index dd9d17be..80992221 100644
          <article><span>Max dnů po splatnosti</span><strong>${escapeHtml(displayed.maxDaysOverdue ?? 0)}</strong></article>
          <article><span>Platnost dat</span><strong>${escapeHtml(rating.periodTo || "-")}</strong></article>
        </div>
-@@ -40576,9 +40596,9 @@ function receivablesCustomerDetailSection() {
+@@ -40576,9 +40609,9 @@ function receivablesCustomerDetailSection() {
                      <td data-label="Faktura">${escapeHtml(invoice.invoiceNumber)}${hasPermission(currentUser(),"jobs","view_finance")&&invoice.vistoInvoiceId?`<br><a href="/pohledavky/uhrady?view=invoices&amp;invoice=${encodeURIComponent(invoice.vistoInvoiceId)}" data-link>Účetní stav dle Vistosu</a>`:""}</td>
                      <td data-label="VS">${escapeHtml(invoice.variableSymbol || "-")}</td>
                      <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
@@ -247,3 +265,113 @@ index dd9d17be..80992221 100644
                      <td data-label="Stav">${receivablesPill(invoice.status, receivablesStatusTone(invoice.status))}</td>
                    </tr>
                  `).join("") || `<tr><td colspan="7">Zatím nejsou uložené žádné faktury.</td></tr>`}
+@@ -41980,0 +42014,58 @@ async function runVistosAuditV4() {
++function customerDirectorySettingsSection(moduleItem, user) {
++  const state = customerDirectoryReadStatus(user);
++  const loaded = state.status === "ready";
++  const readLabel = loaded ? "ověřeno při načtení" : state.status === "error" ? "načtení selhalo" : "čeká na načtení";
++  const log = moduleEventLogBlock({
++    moduleKey: "vistos",
++    moduleName: "Zákazníci",
++    badgeState: readLabel,
++    statuses: [
++      moduleEventLogStatus("Čtení adresáře", readLabel, loaded ? `Poslední načtený seznam: ${state.view === "contacts" ? "kontakty" : "firmy"}. Čas načtení ${formatDateTime(state.loadedAt)}.` : "Stav se ověří při otevření seznamu firem nebo kontaktů."),
++      moduleEventLogStatus("Zdroj údajů", "Vistos", "Seznamy načítají stránkované údaje ze zdroje. Chybějící údaje se nedoplňují odhadem."),
++      moduleEventLogStatus("Změny a odesílání", "vypnuto v adresáři", "Otevření, filtrování ani obnovení seznamu nemění zákaznické záznamy a neodesílá zprávy."),
++      moduleEventLogStatus("Automatizace a propojení", "samostatná diagnostika", "Provozní stav Vistos → LeadHub se načítá na vyžádání v diagnostice níže.")
++    ],
++    inactiveItems: ["Úpravy firem a kontaktů z adresáře.", "Odesílání zákaznických zpráv z adresáře."],
++    pilotItems: ["Vyhledávání na stránce prohledává jen právě načtené záznamy."],
++    events: [moduleEventLogEvent(state.loadedAt || "", "Načtení adresáře", readLabel, loaded ? "Zdroj vrátil ověřenou stránku adresáře." : "Úspěšné načtení v této relaci zatím není doložené.")],
++    diagnostics: [moduleEventLogDiagnostic("moduleId", moduleItem.id), moduleEventLogDiagnostic("route", moduleItem.route)]
++  });
++  const diagnostics = hasPermission(user, "receivables", "manage") ? `
++    <details class="customer-directory-diagnostics" data-customer-diagnostic="leadhub">
++      <summary>Diagnostika propojení Vistos</summary>
++      ${vistosLeadHubStatusState.data || vistosLeadHubStatusState.loading || vistosLeadHubStatusState.error ? vistosLeadHubStatusPanel() : '<p>Stav propojení se načte až na vyžádání.</p><button class="secondary-link" type="button" data-vistos-leadhub-status-refresh>Načíst stav propojení</button>'}
++      <details class="customer-directory-diagnostics" data-customer-diagnostic="audit"><summary>Servisní přepočet uloženého auditu</summary>
++        <p>Přepočítá uložený audit. Seznam firem ani kontaktů tím neobnovíte.</p>
++        <button class="secondary-link" type="button" data-vistos-audit-v4 ${vistosAuditV4State.running ? "disabled" : ""}>${vistosAuditV4State.running ? "Probíhá DATA_ONLY audit…" : "Přepočítat DATA_ONLY z uloženého snapshotu"}</button>
++        ${vistosAuditV4Panel()}
++      </details>
++    </details>` : "";
++  return `<section class="module-settings-panel" aria-labelledby="customer-settings-title"><h2 id="customer-settings-title">Nastavení</h2>${log}</section>${diagnostics}`;
++}
++
++function customerDirectoryPage(moduleItem, user, view = "companies") {
++  const tabs = [
++    { id: "companies", title: "Seznam firem", route: CUSTOMER_COMPANIES_ROUTE },
++    { id: "contacts", title: "Seznam kontaktů", route: CUSTOMER_CONTACTS_ROUTE },
++    { id: "rules", title: "Seznam pravidel a automatizace", route: `${CUSTOMER_DIRECTORY_ROUTE}?view=rules` },
++    { id: "settings", title: "Nastavení", route: `${CUSTOMER_DIRECTORY_ROUTE}?view=settings` }
++  ];
++  let content;
++  if (view === "settings") {
++    content = customerDirectorySettingsSection(moduleItem, user);
++  } else if (view === "rules") {
++    content = moduleRulesState.moduleKey === "vistos"
++      ? moduleRulesAutomationPanel({ moduleKey: "vistos", moduleName: "Zákazníci", user, readOnly: !hasPermission(user, "vistos", "manage"), humanDetail: true, description: "Pravidla a automatizace zákaznického modulu." })
++      : '<section class="module-panel" role="status">Načítám pravidla zákazníků…</section>';
++  } else {
++    content = customerDirectorySection(view);
++  }
++  return `<main class="app-shell module-page module-theme-scope customer-directory-page" ${moduleThemeStyleAttribute()}>
++    ${userBar(user)}<nav class="topbar" aria-label="Navigace"><a class="back-button" href="${routeHref("/")}" data-link>Zpět na moduly</a></nav>
++    <header class="customer-directory-page-heading"><div><h1>Zákazníci</h1><p>Adresář firem a kontaktů.</p></div></header>
++    <nav class="customer-directory-tabs" aria-label="Sekce zákazníků">${tabs.map((tab) => `<a href="${routeHref(tab.route)}" data-link${tab.id === view ? ' aria-current="page"' : ""}>${tab.title}</a>`).join("")}</nav>
++    <label class="customer-directory-mobile-nav"><span>Sekce zákazníků</span><select data-customer-directory-nav>${tabs.map((tab) => `<option value="${routeHref(tab.route)}"${tab.id === view ? " selected" : ""}>${tab.title}</option>`).join("")}</select></label>
++    ${content}
++  </main>`;
++}
++
+@@ -42055,3 +42145,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
+-  const vistosAuditLink = !isDashboard && moduleItem.id === "vistos"
+-    ? `<button class="secondary-link" type="button" data-vistos-audit-v4 ${vistosAuditV4State.running ? "disabled" : ""}>${vistosAuditV4State.running ? "Probíhá DATA_ONLY audit…" : "Přepočítat DATA_ONLY z uloženého snapshotu"}</button>`
+-    : "";
+@@ -42088,1 +42175,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
+-            ${vistosAuditLink}
+@@ -42097,2 +42183,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
+-      ${!isDashboard && moduleItem.id === "vistos" ? vistosLeadHubStatusPanel() : ""}
+-      ${!isDashboard && moduleItem.id === "vistos" ? vistosAuditV4Panel() : ""}
+@@ -55241,0 +55327,7 @@ function prepareSarlotaDeepLinkPanel() {
++  const legacyCustomerUrl = getCustomerDirectoryLegacyUrl(window.location, basePath);
++  if (legacyCustomerUrl) {
++    window.history.replaceState(window.history.state, "", legacyCustomerUrl);
++    lastRenderedUrl = window.location.href;
++    renderAuthenticatedApp(user);
++    return;
++  }
+@@ -55256,0 +55349,15 @@ function renderAuthenticatedApp(user) {
++  if (customerDirectoryPageRoutes.has(path)) {
++    if (!customerDirectoryModule || !canViewModule(user, "vistos")) {
++      app.innerHTML = forbiddenPage(user);
++      document.title = `Bez oprávnění | ${APP_NAME}`;
++      return;
++    }
++    const requestedView = new URLSearchParams(window.location.search).get("view");
++    const view = path === CUSTOMER_CONTACTS_ROUTE ? "contacts"
++      : path === CUSTOMER_DIRECTORY_ROUTE && ["rules", "settings"].includes(requestedView) ? requestedView : "companies";
++    if (view === "rules") ensureModuleRulesData("vistos");
++    app.innerHTML = customerDirectoryPage(customerDirectoryModule, user, view);
++    const titles = { companies: "Seznam firem", contacts: "Seznam kontaktů", rules: "Pravidla zákazníků", settings: "Nastavení zákazníků" };
++    document.title = `${titles[view]} | ${APP_NAME}`;
++    return;
++  }
+@@ -55478,3 +55584,0 @@ function renderAuthenticatedApp(user) {
+-    if (moduleItem.id === "vistos") {
+-      ensureVistosLeadHubStatus();
+-    }
+@@ -55627,0 +55732,1 @@ function renderApp() {
++  if (normalizedPath === "/vistos/propojeni") return "vistos";
+@@ -55811,0 +55917,1 @@ function currentAbsenceRequestDirtyTarget() {
++  const customerDiagnostics = new Map([...app.querySelectorAll("[data-customer-diagnostic]")].map((node) => [node.dataset.customerDiagnostic, node.open]));
+@@ -55833,0 +55940,1 @@ function render() {
++    for (const node of app.querySelectorAll("[data-customer-diagnostic]")) node.open = customerDiagnostics.get(node.dataset.customerDiagnostic) === true;
+@@ -55841,0 +55949,1 @@ function render() {
++    mountCustomerDirectory(app, { apiJson, user: currentUser(), href: routeHref, navigate: (url) => guardedAccessAction(() => navigateToUrl(url)) });
+@@ -59577,0 +59686,5 @@ document.addEventListener("input", (event) => {
++  const customerDirectoryNav = event.target.closest("[data-customer-directory-nav]");
++  if (customerDirectoryNav) {
++    guardedAccessAction(() => navigateToUrl(customerDirectoryNav.value));
++    return;
++  }

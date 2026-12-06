@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 
-// Reviewable source transport for the already tested receivables UI change.
+// Reviewable source transport for the tested receivables UI and customer directory.
 // Keep both whole-file hashes pinned. Any unrelated app edit requires an
 // explicitly reviewed rebase of this patch, never fuzzy or partial application.
-export const RECEIVABLES_UI_SOURCE_VERSION = "receivables-current-finance-20261206-v1";
+export const RECEIVABLES_UI_SOURCE_VERSION = "receivables-current-finance-customers-20261206-v2";
 export const RECEIVABLES_UI_BASE_SHA256 = "3d406801bc09e5fda8b2bf33268a477f594921cae0ee62b2c6eec1f271862433";
-export const RECEIVABLES_UI_TARGET_SHA256 = "473c0284aff54739c519516f107f13b0ef2700021a2f7dee1f1c6db4e4978e94";
+export const RECEIVABLES_UI_TARGET_SHA256 = "05a2c20e0adcb799ce5ad1dfc9c29e59a28bbcf6be7febb05ce4691c37dc6006";
 export const RECEIVABLES_UI_PATCH_URL = new URL("../patches/receivables-current-finance.patch", import.meta.url);
 
 function sha256(value) {
