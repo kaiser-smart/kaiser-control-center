@@ -1,7 +1,28 @@
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
 const money = (minor, currency) => currency && /^[A-Z]{3}$/.test(currency) ? new Intl.NumberFormat('cs-CZ', { style:'currency', currency }).format(minor / 100) : `${new Intl.NumberFormat('cs-CZ', { minimumFractionDigits:2 }).format(minor / 100)} (měna neověřena)`;
-const date = v => v ? new Date(v).toLocaleString('cs-CZ') : 'Dosud neproběhla';
-const states = { accepted:'Zahrnuto do nákladů',review:'K prověření',duplicate:'Propojená duplicita',blocked:'Zdroj není připojen',queued:'Ve frontě',running:'Probíhá',retry:'Čeká na opakování',succeeded:'Dokončeno' };
+const date = v => v ? new Date(v).toLocaleString('cs-CZ', { timeZone:'Europe/Prague' }) : 'Dosud neproběhla';
+const states = { accepted:'Zahrnuto do nákladů',review:'K prověření',duplicate:'Propojená duplicita',blocked:'Čeká na zásah správce',queued:'Ve frontě',running:'Probíhá',retry:'Čeká na opakování',succeeded:'Dokončeno' };
+const sourceReasons = {
+  ccs_account_not_configured:'Je potřeba nastavit účet CCS.',
+  ccs_credentials_not_configured:'Chybí přístup pro automatické stažení výpisu.',
+  ccs_browser_not_configured:'Cloudové stahování výpisů není připravené.',
+  ccs_source_not_configured:'Připojení k CCS není dokončené.',
+  ccs_automatic_channel_not_verified:'Automatické stahování zatím nebylo ověřené.',
+  ccs_mfa_required:'CCS vyžaduje ověření přihlášení. Je potřeba zásah správce.',
+  ccs_captcha_required:'CCS vyžaduje ruční ověření. Automatický běh je pozastavený.',
+  ccs_authentication_failed:'CCS odmítlo přihlášení. Zkontrolujte přístup pro automatický import.',
+  ccs_login_unavailable:'Přihlášení do CCS nyní není dostupné.',
+  ccs_source_unavailable:'Portál CCS nyní není dostupný.',
+  ccs_source_timeout:'Portál CCS neodpověděl včas. Běh se bezpečně zopakuje.',
+  ccs_export_transport_unavailable:'Výpis se nepodařilo bezpečně převzít. Je potřeba kontrola připojení.',
+  ccs_export_unavailable:'Výpis pro zvolený měsíc zatím není dostupný.',
+  ccs_incomplete_export:'Úplnost výpisu není potvrzená. Data nebyla přijata.',
+  ccs_export_evidence_invalid:'Kontrola účtu nebo období výpisu neprošla.',
+  ccs_export_totals_mismatch:'Počet transakcí nebo částka nesouhlasí s portálem CCS.',
+  ccs_batch_requires_smaller_window:'Výpis je příliš rozsáhlý pro jeden import. Je potřeba rozdělit období.',
+  schema_changed:'Formát výpisu se změnil. Import čeká na kontrolu.',
+  account_mismatch:'Účet ve výpisu neodpovídá připojenému účtu CCS.'
+};
 export function ccsFuelMarkup() {
   return `<section class="ccs" data-ccs-root><header class="ccs-header"><div><p>SMART ODPADY / VOZIDLA</p><h1>Tankování CCS</h1><p>Nákupy, náklady a kontrola přiřazení.</p></div><a href="/sledovani-vozidel" data-link>Poloha vozidel →</a></header><div data-ccs-status aria-live="polite">Načítám stav spojení…</div><form class="ccs-filters" data-ccs-filter><label>Od<input type="date" name="from"></label><label>Do<input type="date" name="to"></label><label>SPZ<input name="plate" placeholder="Např. 1AB2345" list="ccs-plates"></label><label>Řidič<select name="driver"><option value="">Všichni</option></select></label><label>Karta<input name="card" inputmode="numeric" placeholder="Poslední 4 číslice" minlength="4" maxlength="19" pattern="[0-9]{4,19}"></label><label>Produkt<input name="product" list="ccs-products" placeholder="Všechny produkty"></label><label>Stav<select name="state"><option value="">Všechny</option><option value="accepted">Zahrnuto do nákladů</option><option value="review">K prověření</option><option value="duplicate">Duplicity</option></select></label><button type="submit" class="primary-action">Zobrazit</button></form><datalist id="ccs-plates"></datalist><datalist id="ccs-products"></datalist><p data-ccs-error role="alert"></p><div data-ccs-summary></div><div class="ccs-toolbar"><h2>Transakce</h2><button type="button" data-ccs-export hidden>Export přehledu</button></div><p data-ccs-count></p><div class="ccs-table" data-ccs-table></div><div class="ccs-pager"><button type="button" data-ccs-prev disabled>Předchozí</button><button type="button" data-ccs-next disabled>Další</button></div><div data-ccs-analytics></div><dialog data-ccs-dialog class="ccs-dialog"></dialog></section>`;
 }
@@ -16,12 +37,16 @@ export async function mountCcsFuel(root, { canManage = false, canExport = false 
   const run = fn => async event => { event?.preventDefault(); error.textContent = ''; try { await fn(event); } catch (e) { if (root.isConnected) error.textContent = e.message; } };
   async function loadStatus() {
     const s = await api('view=status'); if (!root.isConnected) return;
-    $('[data-ccs-status]').innerHTML = `<section class="ccs-connection"><div><strong>${s.sourceConnected ? 'Zdroj připojen' : 'Automatické získávání dat je blokované'}</strong><p>${s.sourceConnected ? esc(s.channel) : 'Pro tento účet není doložené a připojené automatické rozhraní CCS. Naplánovaný běh sám o sobě data nestahuje.'}</p></div>${canManage ? '<button type="button" data-ccs-sync>Synchronizovat nyní</button>' : ''}<dl><div><dt>Poslední úspěšná synchronizace</dt><dd>${esc(date(s.lastSuccess))}</dd></div><div><dt>Serverový plánovač</dt><dd>${s.scheduler.verifiedRecent ? 'Běh serveru doložen' : 'Běh serveru není doložen'}</dd></div><div><dt>Další plánované spuštění</dt><dd>${s.scheduler.nextRun ? esc(date(s.scheduler.nextRun)) : 'Není doloženo'}</dd></div><div><dt>Poslední serverový signál</dt><dd>${esc(date(s.scheduler.lastSeen))}</dd></div></dl>${s.alert ? '<p role="alert">Synchronizace selhává déle než 8 hodin. Je potřeba zásah správce.</p>' : ''}<details><summary>Historie běhů a chyby</summary>${s.jobs.length ? s.jobs.map(j => `<p>${esc(date(j.created_at))} · ${esc(states[j.status] || j.status)} · načteno ${j.loaded}, nových ${j.inserted}, k prověření ${j.review}${j.error_code ? ' · ' + esc(j.error_code) : ''}</p>`).join('') : '<p>Zatím není uložený žádný běh.</p>'}</details></section>`;
+    const blocker = s.blocker || s.lastError;
+    const headline = s.sourceConnected ? 'Měsíční import CCS je připojený' : blocker ? 'Import CCS čeká na dokončení' : s.sourceConfigured ? 'Čeká na první ověřený import' : 'Připojení CCS není dokončené';
+    const description = blocker ? (sourceReasons[blocker] || 'Poslední stažení výpisu se nezdařilo. Podrobnosti jsou v historii běhů.') : s.sourceConnected ? 'Přijaté výpisy mají ověřený účet, období, počet transakcí a částku. Dokončený měsíc se znovu neimportuje.' : 'Přístup je připravený. Úspěch potvrdí až kontrola a uložení skutečného výpisu.';
+    const plan = s.scheduler.frequency === 'monthly' ? 'Každý 5. den měsíce v 08:00, český čas, za předchozí měsíc.' : 'Měsíční plán zatím není potvrzený.';
+    $('[data-ccs-status]').innerHTML = `<section class="ccs-connection"><div><strong>${esc(headline)}</strong><p>${esc(description)}</p><p>${esc(plan)}</p></div>${canManage ? '<button type="button" data-ccs-sync>Načíst předchozí měsíc</button>' : ''}<dl><div><dt>Poslední úspěšný import</dt><dd>${esc(date(s.lastSuccess))}</dd></div><div><dt>Serverový plánovač</dt><dd>${s.scheduler.verifiedRecent ? 'Aktivní' : 'Běh serveru není doložený'}</dd></div><div><dt>Další měsíční spuštění</dt><dd>${s.scheduler.nextRun ? esc(date(s.scheduler.nextRun)) : 'Není doloženo'}</dd></div><div><dt>Poslední kontrola serveru</dt><dd>${esc(date(s.scheduler.lastSeen))}</dd></div></dl>${s.alert ? '<p role="alert">Automatický import potřebuje kontrolu správce. Přijatá data zůstávají zachovaná.</p>' : ''}<details><summary>Historie importů a chyby</summary>${s.jobs.length ? s.jobs.map(j => `<p>${esc(date(j.created_at))} · ${esc(states[j.status] || j.status)} · načteno ${j.loaded}, nových ${j.inserted}, k prověření ${j.review}${j.error_code ? ' · ' + esc(sourceReasons[j.error_code] || j.error_code) : ''}</p>`).join('') : '<p>Zatím není uložený žádný běh.</p>'}</details></section>`;
     const button = $('[data-ccs-sync]');
     if (s.storageReady === false) {
       if (button) button.remove();
       $('[data-ccs-status]').insertAdjacentHTML('beforeend', '<p class="ccs-empty">Modul čeká na aktivaci účtu a úložiště. Importované transakce ani běh plánovače zatím nejsou doložené.</p>');
-    } else if (button) button.onclick = run(async () => { button.disabled = true; try { await api('', { action:'sync' }); await loadStatus(); } finally { if (button.isConnected) button.disabled = false; } });
+    } else if (button) button.onclick = run(async () => { button.disabled = true; try { const result = await api('', { action:'sync' }); await loadStatus(); error.textContent = result.alreadyCompleted ? 'Předchozí měsíc už byl úspěšně importovaný.' : 'Požadavek je uložený. Server jej převezme při nejbližší kontrole, zpravidla do 15 minut.'; } finally { if (button.isConnected) button.disabled = false; } });
     return s;
   }
   async function loadReport() {
