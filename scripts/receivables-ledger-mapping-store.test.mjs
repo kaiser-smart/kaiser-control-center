@@ -49,7 +49,7 @@ function fixture() {
     for (let i = 1; i <= count; i++) insert.run(`${id}-${i}`, id, i * 2, JSON.stringify({
       vistoInvoiceId: String(i), invoiceNumber: `INV-${i}`, customerCompanyId: `C-${i % 90}`,
       customerName: `Company ${i % 90}`, dueDate: "2026-12-01", totalAmount: 100,
-      paidAmount: 0, openAmount: 100
+      paidAmount: 0, openAmount: 100, currency: "CZK", variableSymbol: String(i)
     }));
     sqlite.exec("COMMIT");
   }
@@ -113,7 +113,7 @@ test("empty completed snapshots and exact page boundaries remain valid", async (
 test("source revision invalidates cached amounts even within the same timestamp", async () => {
   const f = fixture(); f.batch("full", "snapshot", 1); f.invoices("full", 1);
   await f.ready();
-  f.sqlite.prepare(`UPDATE receivable_import_rows SET normalized_json = json_set(normalized_json,'$.openAmount',75)` ).run();
+  f.sqlite.prepare(`UPDATE receivable_import_rows SET normalized_json = json_set(normalized_json,'$.openAmount',75,'$.paidAmount',25)` ).run();
   f.sqlite.prepare(`UPDATE receivable_import_batches SET parser_summary_json = '{"mappingRevision":"new"}'`).run();
   const updated = await f.ready();
   assert.equal(updated.mapping.summary.totalOpenAmount, 75);
@@ -195,4 +195,54 @@ test("transient D1 overload resumes the stored cursor with backoff and unchanged
   const complete = await mapping(f.env, opts);
   assert.equal(complete.mapping.summary.invoiceCount, 2001);
   assert.equal(complete.mapping.summary.totalOpenAmount, 200100);
+});
+
+test("v2 cache cannot reuse pre-validation aggregates", async () => {
+  const f = fixture(); f.batch("full", "snapshot", 1); f.invoices("full", 1);
+  f.objects.set("receivables/ledger-mapping/v2/full.json", JSON.stringify({ result: { apiStatus: "ready", mapping: { summary: { totalOpenAmount: 999 } } } }));
+  const result = await f.ready();
+  assert.equal(result.mapping.summary.totalOpenAmount, 100);
+  assert.equal(f.db.rowQueries, 1);
+  assert.ok(f.objects.has("receivables/ledger-mapping/v3/full.json"));
+});
+
+function installReferences(f, code) {
+  const value = { revision: "stable-envelope", dictionaries: { currency: {
+    status: "verified", field: "Currency_FK", revision: "stable-dictionary", codeById: { "currency-test": code }
+  } } };
+  f.sqlite.prepare(`INSERT INTO receivable_import_batches(id,source,import_kind,status,row_count,parser_summary_json)
+    VALUES('receivable-vistos-finance-references','vistos','vistos_finance_references','verified',0,?)
+    ON CONFLICT(id) DO UPDATE SET parser_summary_json=excluded.parser_summary_json`).run(JSON.stringify(value));
+}
+
+test("dictionary content changes invalidate cached currency even when revisions do not change", async () => {
+  const f = fixture(); f.batch("full", "snapshot", 1); f.invoices("full", 1);
+  const source = { PriceWithTax: 100, AmountPaid: 0, RemainToPay: 100, IsPaid: false, Currency_FK: "currency-test" };
+  f.sqlite.prepare("UPDATE receivable_import_rows SET normalized_json=json_set(normalized_json,'$.raw',json(?))").run(JSON.stringify(source));
+  installReferences(f, "EUR");
+  assert.equal((await f.ready()).mapping.summary.byCurrency[0].currency, "EUR");
+  installReferences(f, "USD");
+  const updated = await f.ready();
+  assert.equal(updated.mapping.summary.byCurrency[0].currency, "USD");
+  assert.equal(f.db.rowQueries, 2);
+});
+
+test("dictionary changes during a page cannot mix currency interpretations", async () => {
+  const f = fixture(); f.batch("full", "snapshot", 1); f.invoices("full", 1);
+  installReferences(f, "EUR");
+  f.db.afterRead = () => { f.db.afterRead = null; installReferences(f, "USD"); };
+  await assert.rejects(f.ready(), { code: "receivables_snapshot_changed" });
+  assert.equal(f.objects.size, 0);
+});
+
+test("currency buckets survive cache pagination without cross-currency summing", async () => {
+  const f = fixture(); f.batch("full", "snapshot", 1001); f.invoices("full", 1001);
+  f.sqlite.prepare("UPDATE receivable_import_rows SET normalized_json=json_set(normalized_json,'$.currency','EUR') WHERE row_number>1000").run();
+  const result = await f.ready();
+  assert.equal(result.mapping.summary.totalOpenAmount, null);
+  assert.deepEqual(result.mapping.summary.byCurrency.map((item) => [item.currency, item.openAmount]), [["CZK", 50000], ["EUR", 50100]]);
+  assert.ok(result.mapping.candidates.every((candidate) => candidate.openAmount === null && candidate.byCurrency.length === 2));
+  const again = await f.ready();
+  assert.deepEqual(again.mapping.summary.byCurrency, result.mapping.summary.byCurrency);
+  assert.equal(f.db.rowQueries, 2);
 });

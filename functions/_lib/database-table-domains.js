@@ -40,6 +40,8 @@ export const DATABASE_TABLES = Object.freeze({
     "receivable_customers",
     "receivable_insolvency_checks",
     "receivable_invoices",
+    "receivable_ledger_publications",
+    "receivable_ledger_publication_reviews",
     "receivable_packages",
     "receivable_payment_matches",
     "receivable_payment_transactions",

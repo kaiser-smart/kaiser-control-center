@@ -10,6 +10,8 @@ import {
   receivablesVistosInvoiceLookbackWindow
 } from "./receivables-vistos-preview.js";
 import { getArchiveDatabase } from "./databases.js";
+import { invoiceAmounts, invoiceStatus, invoiceFlags, invoiceQuality, VISTOS_INVOICE_FINANCE_CONTRACT } from "./receivables-invoice-finance.js";
+import { getReceivablesFinanceReferences, receivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 
 const SNAPSHOT_IMPORT_KIND = "vistos_invoice_snapshot";
 const INCREMENTAL_IMPORT_KIND = "vistos_invoice_incremental";
@@ -141,14 +143,14 @@ function boundedInteger(value, fallback, max) {
 }
 
 function invoiceIssues(invoice = {}) {
-  const issues = [];
-  if (!invoice.vistoInvoiceId) issues.push("missing_vistos_invoice_id");
-  if (!invoice.invoiceNumber) issues.push("missing_invoice_number");
-  if (!invoice.customerId && !invoice.customerName) issues.push("missing_customer_reference");
-  if (!invoice.dueDate) issues.push("missing_due_date");
-  if (!invoice.totalAmount) issues.push("missing_total_amount");
-  if (invoice.remainingAmount === 0 && !invoice.isPaid) issues.push("zero_remaining_amount_unpaid_flag_unknown");
-  return issues;
+  const amounts = invoiceAmounts(invoice);
+  return invoiceQuality(invoiceFlags({}, invoice, amounts), amounts.quality).blockingFlags.map((flag) => flag.toLowerCase());
+}
+
+async function financeOptionsForSnapshot(env, entityName, storedDictionaries = {}) {
+  const references = await getReceivablesFinanceReferences(env);
+  return { ...receivablesFinanceReferenceOptions({ ...storedDictionaries, ...references.dictionaries }),
+    sourceContract: entityName === "InvoiceIssued" ? VISTOS_INVOICE_FINANCE_CONTRACT : null };
 }
 
 function countIssues(rows = []) {
@@ -335,18 +337,31 @@ function rowToBatch(row = {}) {
   };
 }
 
-function rowToSnapshotRow(row = {}) {
+function rowToSnapshotRow(row = {}, financeOptions = null) {
+  let invoice = parseJson(row.normalized_json, {});
+  let currentQuality = null;
+  const raw = parseJson(row.raw_payload, {});
+  if (financeOptions && typeof financeOptions === "object") {
+    invoice = { ...invoice, ...(Object.keys(raw).length ? { raw } : {}) };
+    const amounts = invoiceAmounts(invoice, financeOptions);
+    const flags = invoiceFlags(row, invoice, amounts);
+    currentQuality = invoiceQuality(flags, amounts.quality);
+    invoice = { ...invoice, totalAmount: amounts.totalAmount, paidAmount: amounts.paidAmount, openAmount: amounts.openAmount,
+      currency: amounts.currency, currencyCode: amounts.currencyCode, currencySourceId: amounts.currencySourceId,
+      amountBasis: amounts.amountBasis, dataQualityFlags: flags, quality: currentQuality,
+      status: invoiceStatus(invoice, amounts.paidAmount, amounts.openAmount, { ...financeOptions, amounts }) };
+  }
   return {
     id: clean(row.id),
     batchId: clean(row.batch_id),
     rowNumber: numberValue(row.row_number),
     entityKind: clean(row.entity_kind),
-    previewStatus: clean(row.preview_status),
+    previewStatus: currentQuality ? (currentQuality.status === "review" ? "review" : "ready") : clean(row.preview_status),
     confidence: numberValue(row.confidence),
-    issueCode: clean(row.issue_code),
-    issueMessage: clean(row.issue_message),
-    invoice: parseJson(row.normalized_json, {}),
-    rawPayload: parseJson(row.raw_payload, {}),
+    issueCode: currentQuality ? (currentQuality.blockingFlags[0] || "").toLowerCase() : clean(row.issue_code),
+    issueMessage: currentQuality ? "" : clean(row.issue_message),
+    invoice,
+    rawPayload: raw,
     createdAt: clean(row.created_at)
   };
 }
@@ -520,6 +535,11 @@ export async function getLatestReceivablesVistosInvoiceSnapshot(env, options = {
       db.prepare("SELECT COUNT(*) AS count FROM receivable_import_rows WHERE batch_id = ?").bind(batchRow.id).first()
     ]);
     const batch = rowToBatch(batchRow);
+    const references = await getReceivablesFinanceReferences(env);
+    const dictionaries = { ...(batch.parserSummary.financialDictionaries || {}), ...references.dictionaries };
+    const financeOptions = { ...receivablesFinanceReferenceOptions(dictionaries),
+      ...((batch.parserSummary.invoiceEntity || batch.rawPayload.invoiceEntity) === "InvoiceIssued"
+        ? { sourceContract: VISTOS_INVOICE_FINANCE_CONTRACT } : {}) };
     const totalRows = numberValue(countRow?.count, batch.rowCount);
     return {
       sync: syncRow ? { batch: rowToBatch(syncRow), summary: snapshotSummaryFromBatch(rowToBatch(syncRow)) } : null,
@@ -527,7 +547,7 @@ export async function getLatestReceivablesVistosInvoiceSnapshot(env, options = {
         batch,
         summary: snapshotSummaryFromBatch(batch, totalRows)
       },
-      rows: (rowsResult.results || []).map(rowToSnapshotRow),
+      rows: (rowsResult.results || []).map((row) => rowToSnapshotRow(row, financeOptions)),
       pagination: { page, pageSize, totalRows },
       apiStatus: "ready"
     };
@@ -536,9 +556,9 @@ export async function getLatestReceivablesVistosInvoiceSnapshot(env, options = {
   }
 }
 
-async function storeIncrementalRows(db, batchId, rows, rowOffset = 0) {
+async function storeIncrementalRows(db, batchId, rows, rowOffset = 0, financeOptions = {}) {
   const normalizedRows = rows.map((raw, index) => {
-    const invoice = mapReceivablesVistosInvoice(raw);
+    const invoice = mapReceivablesVistosInvoice(raw, financeOptions);
     const issues = invoiceIssues(invoice);
     return {
       rowNumber: rowOffset + index + 1,
@@ -579,6 +599,8 @@ function incrementalResult(batch, summary) {
 
 async function createReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, options = {}) {
   const db = database(env, true);
+  const reconciliation = await reconciliationApplying(db);
+  if (reconciliation) return reconciliation;
   if (!isVistosExecuteConfigured(env)) {
     throw new ReceivablesVistosInvoiceSnapshotError(
       "Vistos API není nakonfigurováno.",
@@ -649,8 +671,9 @@ async function createReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, op
     const totalRows = incrementalPageTotal(invoiceResult.page);
     const capped = Boolean(invoiceResult.page.rows.length < totalRows);
     const batchId = randomId("receivable-vistos-invoice-incremental");
+    const financeOptions = await financeOptionsForSnapshot(env, invoiceResult.entityName);
     const normalizedRows = invoiceResult.page.rows.map((raw) => {
-      const invoice = mapReceivablesVistosInvoice(raw);
+      const invoice = mapReceivablesVistosInvoice(raw, financeOptions);
       const issues = invoiceIssues(invoice);
       return { invoice, raw, issues, previewStatus: issues.length ? "review" : "ready" };
     });
@@ -717,7 +740,7 @@ async function createReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, op
       safeJson(summary),
       safeJson(rawPayload)
     ).run();
-    await storeIncrementalRows(db, batchId, invoiceResult.page.rows, 0);
+    await storeIncrementalRows(db, batchId, invoiceResult.page.rows, 0, financeOptions);
     await db.prepare("UPDATE receivable_import_batches SET status = ? WHERE id = ?")
       .bind(capped ? "incremental_running" : "incremental_applying", batchId).run();
     if (!capped) return applyInvoiceChanges(db, { id: batchId, parserSummary: summary });
@@ -733,6 +756,8 @@ async function createReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, op
 
 async function advanceReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, options = {}) {
   const db = database(env, true);
+  const reconciliation = await reconciliationApplying(db);
+  if (reconciliation) return reconciliation;
   const batchRow = await latestIncrementalBatch(db, true);
   if (!batchRow) {
     return createReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, options);
@@ -742,6 +767,7 @@ async function advanceReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, o
     const batch = rowToBatch(batchRow);
     if (batch.status === "incremental_applying") return applyInvoiceChanges(db, batch);
     const summary = batch.parserSummary || {};
+    const financeOptions = await financeOptionsForSnapshot(env, summary.invoiceEntity || batch.rawPayload?.invoiceEntity, summary.financialDictionaries);
     const window = summary.modifiedWindow || batch.rawPayload?.modifiedWindow;
     if (!window?.filter || !window?.periodFrom || !window?.periodTo) {
       throw new ReceivablesVistosInvoiceSnapshotError(
@@ -779,7 +805,7 @@ async function advanceReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, o
       totalRows = incrementalPageTotal(pageResult.page, loadedRows, totalRows);
       if (!rows.length) break;
 
-      const storedRows = await storeIncrementalRows(db, batch.id, rows, loadedRows);
+      const storedRows = await storeIncrementalRows(db, batch.id, rows, loadedRows, financeOptions);
       acceptedCount += storedRows.filter((row) => row.previewStatus === "ready").length;
       reviewCount += storedRows.filter((row) => row.previewStatus === "review").length;
       issueCounts = mergeIssueCounts(issueCounts, countIssues(storedRows));
@@ -880,8 +906,9 @@ async function createReceivablesVistosInvoiceSnapshotUnlocked(env, options = {})
       entityName: env?.VISTOS_RECEIVABLES_INVOICE_ENTITY,
       pageSize: options.vistosPageSize ?? options.loadPageSize ?? options.pageSize
     });
+    const financeOptions = await financeOptionsForSnapshot(env, invoiceResult.entityName);
     const normalizedRows = invoiceResult.page.rows.map((raw, index) => {
-      const invoice = mapReceivablesVistosInvoice(raw);
+      const invoice = mapReceivablesVistosInvoice(raw, financeOptions);
       const issues = invoiceIssues(invoice);
       return {
         rowNumber: index + 1,
@@ -1029,6 +1056,7 @@ async function advanceReceivablesVistosInvoiceSnapshotUnlocked(env, options = {}
       now: options.now
     }).filter;
 
+    const financeOptions = await financeOptionsForSnapshot(env, baseEntity, summary.financialDictionaries);
     let loadedRows = loadedBefore;
     let totalRows = knownTotal;
     let acceptedCount = numberValue(currentRowCount?.accepted);
@@ -1065,7 +1093,7 @@ async function advanceReceivablesVistosInvoiceSnapshotUnlocked(env, options = {}
       }
 
       const normalizedRows = rows.map((raw, index) => {
-        const invoice = mapReceivablesVistosInvoice(raw);
+        const invoice = mapReceivablesVistosInvoice(raw, { ...financeOptions, sourceContract: latestEntity === "InvoiceIssued" ? VISTOS_INVOICE_FINANCE_CONTRACT : null });
         const issues = invoiceIssues(invoice);
         return {
           rowNumber: loadedRows + index + 1,
@@ -1176,7 +1204,7 @@ async function advanceReceivablesVistosInvoiceSnapshotUnlocked(env, options = {}
 
 
 const SNAPSHOT_LEASE_ID = "receivables-vistos-full-sync-lease";
-async function withSnapshotLease(env, options, action) {
+export async function withReceivablesVistosInvoiceSnapshotLease(env, options = {}, action) {
   const db = database(env, true);
   const owner = randomId("invoice-sync-owner");
   const now = new Date().toISOString();
@@ -1189,10 +1217,19 @@ async function withSnapshotLease(env, options, action) {
     WHERE receivable_import_batches.updated_at < ?
   `).bind(SNAPSHOT_LEASE_ID, owner, expires, now).run();
   if (!claim.meta?.changes) {
+    if (typeof options.onBusy === "function") return options.onBusy();
     return { ...await getLatestReceivablesVistosInvoiceSnapshot(env, options), syncBusy: true,
       message: "Načítání už běží. Zobrazuji poslední uložené faktury." };
   }
-  try { return await action(env, options); }
+  const lease = { owner, expiresAt: expires, async assertOwned() {
+    const row = await db.prepare("SELECT raw_payload, updated_at FROM receivable_import_batches WHERE id=?")
+      .bind(SNAPSHOT_LEASE_ID).first();
+    if (row?.raw_payload !== owner || row.updated_at <= new Date().toISOString()) {
+      throw new ReceivablesVistosInvoiceSnapshotError("Zámek zdrojových faktur vypršel nebo změnil vlastníka.", 409, "receivables_snapshot_lease_lost");
+    }
+    return true;
+  } };
+  try { return await action(lease); }
   finally {
     await db.prepare("UPDATE receivable_import_batches SET updated_at = '1970-01-01' WHERE id = ? AND raw_payload = ?")
       .bind(SNAPSHOT_LEASE_ID, owner).run();
@@ -1200,18 +1237,27 @@ async function withSnapshotLease(env, options, action) {
 }
 
 export async function createReceivablesVistosInvoiceSnapshot(env, options = {}) {
-  return withSnapshotLease(env, options, createReceivablesVistosInvoiceSnapshotUnlocked);
+  return withReceivablesVistosInvoiceSnapshotLease(env, options, () => createReceivablesVistosInvoiceSnapshotUnlocked(env, options));
 }
 
 export async function advanceReceivablesVistosInvoiceSnapshot(env, options = {}) {
-  return withSnapshotLease(env, options, advanceReceivablesVistosInvoiceSnapshotUnlocked);
+  return withReceivablesVistosInvoiceSnapshotLease(env, options, () => advanceReceivablesVistosInvoiceSnapshotUnlocked(env, options));
 }
 
 export async function createReceivablesVistosInvoiceIncrementalSnapshot(env, options = {}) {
-  return withSnapshotLease(env, options, createReceivablesVistosInvoiceIncrementalSnapshotUnlocked);
+  return withReceivablesVistosInvoiceSnapshotLease(env, options, () => createReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, options));
 }
 export async function advanceReceivablesVistosInvoiceIncrementalSnapshot(env, options = {}) {
-  return withSnapshotLease(env, options, advanceReceivablesVistosInvoiceIncrementalSnapshotUnlocked);
+  return withReceivablesVistosInvoiceSnapshotLease(env, options, () => advanceReceivablesVistosInvoiceIncrementalSnapshotUnlocked(env, options));
+}
+
+async function reconciliationApplying(db) {
+  const row = await db.prepare(`SELECT parser_summary_json FROM receivable_import_batches
+    WHERE source='vistos' AND import_kind='vistos_invoice_snapshot' AND status='snapshot'
+    ORDER BY created_at DESC LIMIT 1`).first();
+  return parseJson(row?.parser_summary_json, {}).reconciliationApplying === true
+    ? { apiStatus: "waiting", syncBusy: true, waitingReason: "reconciliation_applying", writesLedger: false,
+      message: "Změnové načítání čeká na dokončení odsouhlasení faktur." } : null;
 }
 
 // Changes are staged first. Each application page and its cursor commit together.
@@ -1223,6 +1269,7 @@ async function applyInvoiceChanges(db, delta) {
   if (!baseRow) throw new ReceivablesVistosInvoiceSnapshotError(
     "Chybí dokončený počáteční import faktur.", 409, "receivables_incremental_checkpoint_missing");
   const base = rowToBatch(baseRow);
+  if (base.parserSummary.reconciliationApplying === true) return reconciliationApplying(db);
   const summary = delta.parserSummary || {};
   if (summary.appliedToSnapshotId && summary.appliedToSnapshotId !== base.id) {
     throw new ReceivablesVistosInvoiceSnapshotError("Základ importu se změnil během aktualizace.", 409, "receivables_snapshot_changed");
@@ -1251,7 +1298,6 @@ async function applyInvoiceChanges(db, delta) {
     const existing = byId.get(id);
     const modified = rawModifiedDate(row.rawPayload);
     if (existing?.modified && modified && validDate(existing.modified) > modified) continue;
-    if (!existing && row.invoice.issueDate && row.invoice.issueDate < base.parserSummary.invoiceLookback?.fromDate) continue;
     const rowNumber = existing?.row_number || ++lastNumber;
     byId.set(id, { row_number: rowNumber, modified: row.rawPayload.Modified });
     const issues = invoiceIssues(row.invoice);

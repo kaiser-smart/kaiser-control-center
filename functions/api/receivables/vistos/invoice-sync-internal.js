@@ -6,6 +6,7 @@ import {
   createReceivablesVistosInvoiceSnapshot,
   snapshotError
 } from "../../../_lib/receivables-vistos-invoice-snapshot.js";
+import { syncReceivablesVistosLedger, receivablesLedgerSyncError } from "../../../_lib/receivables-ledger-sync.js";
 
 function clean(value) {
   return String(value ?? "").trim();
@@ -58,33 +59,49 @@ export async function onRequestPost({ request, env }) {
     }, 401);
   }
 
+  let publicationAttempted = false;
   try {
     const body = await request.json().catch(() => ({}));
     const action = clean(body.action);
-    const result = await syncAction(env, action, body);
+    let result;
+    if (action === "publish") {
+      publicationAttempted = true;
+      result = await syncReceivablesVistosLedger(env, { persist: true, limit: 250, maxPages: 20 });
+    } else result = await syncAction(env, action, body);
     if (!result) {
       return json({
         error: "Neznámý režim interní synchronizace Pohledávek.",
         code: "receivables_sync_action_invalid"
       }, 400);
     }
+    const sourceStatus = result.batch?.status || result.snapshot?.batch?.status;
+    let publicationResult = action === "publish" ? result : null;
+    // The import lease has been released by this point; publication takes the same
+    // shared lease and cannot race an incremental or historical reconciliation.
+    if (!result.syncBusy && ["snapshot", "incremental"].includes(sourceStatus)) {
+      publicationAttempted = true;
+      publicationResult = await syncReceivablesVistosLedger(env, { persist: true, limit: 250, maxPages: 20 });
+    }
+    const ledgerPublication = publicationResult?.publication || null;
     return json({
-      result,
+      result: { ...result, ...(ledgerPublication ? { ledgerPublication } : {}) },
       action,
       apiStatus: result.apiStatus || "ready",
-      writesLedger: false,
+      writesLedger: publicationResult?.writesLedger === true,
+      ledgerPublication,
+      runnerAcknowledged: publicationResult?.runnerAcknowledged === true,
       calculatesRealRating: false,
       sendsCustomerCommunication: false,
       startsAutomation: false,
       importsKbPayments: false
     });
   } catch (error) {
-    const normalized = snapshotError(error);
+    const normalized = publicationAttempted ? receivablesLedgerSyncError(error) : snapshotError(error);
     return json({
       error: normalized.message,
       code: normalized.code || "receivables_invoice_sync_failed",
       apiStatus: "error",
-      writesLedger: false,
+      writesLedgerMayHaveCommitted: publicationAttempted,
       calculatesRealRating: false,
       sendsCustomerCommunication: false,
       startsAutomation: false,

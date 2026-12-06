@@ -5,6 +5,8 @@ import {
   isVistosExecuteConfigured,
   loginVistosExecute
 } from "./vistos-execute-client.js";
+import { VISTOS_INVOICE_FINANCE_CONTRACT, invoiceAmounts, invoiceFlags, invoiceQuality, invoiceStatus, nullableInvoiceAmount } from "./receivables-invoice-finance.js";
+import { getReceivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 
 const VISTOS_NOT_CONFIGURED_MESSAGE = "Vistos API není nakonfigurováno";
 const RECEIVABLES_VISTOS_PREVIEW_LIMIT = 80;
@@ -29,6 +31,7 @@ const KAISER_INVOICE_COLUMNS = [
   "PriceWithTax",
   "AmountPaid",
   "RemainToPay",
+  "Currency_FK",
   "Status_FK",
   "IsPaid"
 ];
@@ -173,14 +176,6 @@ function firstValue(row, keys) {
   return "";
 }
 
-function numberValue(value, fallback = 0) {
-  const normalized = clean(value)
-    .replace(/\s+/g, "")
-    .replace(",", ".");
-  const number = Number(normalized);
-  return Number.isFinite(number) ? number : fallback;
-}
-
 function recordId(row, baseKey) {
   return firstValue(row, [
     `${baseKey}_RecordId`,
@@ -203,17 +198,6 @@ function caption(row, baseKey) {
 
 function compactDigits(value) {
   return clean(value).replace(/\D/g, "");
-}
-
-function booleanValue(value) {
-  const normalized = clean(value).toLowerCase();
-  if (["true", "1", "ano", "yes", "paid", "uhrazeno"].includes(normalized)) {
-    return true;
-  }
-  if (["false", "0", "ne", "no", "unpaid", "neuhrazeno"].includes(normalized)) {
-    return false;
-  }
-  return null;
 }
 
 function sampleKeys(rows) {
@@ -292,7 +276,7 @@ export function mapReceivablesVistosCompany(row = {}) {
   };
 }
 
-export function mapReceivablesVistosInvoice(row = {}) {
+export function mapReceivablesVistosInvoice(row = {}, options = {}) {
   const customerBranchId = recordId(row, "CustomerBranch_FK");
   const customerCompanyId = recordId(row, "Customer_FK");
   const customerManagerId = recordId(row, "CustomerManager_FK") || recordId(row, "CustomerManager");
@@ -302,9 +286,7 @@ export function mapReceivablesVistosInvoice(row = {}) {
   const customerManagerName = caption(row, "CustomerManager_FK") || caption(row, "CustomerManager");
   const customerName = customerBranchName || customerCompanyName || caption(row, "Directory_FK") || caption(row, "Company_FK");
   const invoiceNumber = firstValue(row, ["InvoiceNumber", "Number", "DocumentNumber", "Cislo"]);
-  const priceWithTax = numberValue(firstValue(row, ["PriceWithTax", "TotalAmount", "TotalPrice", "AmountTotal", "PriceTotal"]));
-  const priceWithoutTax = numberValue(firstValue(row, ["PriceWithoutTax", "AmountWithoutTax"]));
-  return {
+  const invoice = {
     vistoInvoiceId: firstValue(row, ["Id", "InvoiceId"]),
     invoiceNumber,
     variableSymbol: compactDigits(firstValue(row, ["BankReference2", "VariableSymbol", "VS", "VarSymbol"])) || compactDigits(invoiceNumber),
@@ -322,15 +304,23 @@ export function mapReceivablesVistosInvoice(row = {}) {
     dic: firstValue(row, ["CustomerVatNumber", "DIC", "Dic", "VAT", "VatId"]),
     issueDate: firstValue(row, ["IssuedDate", "IssueDate", "InvoiceDate", "DateIssue", "CreatedDate"]),
     dueDate: firstValue(row, ["DueDate", "MaturityDate", "DatumSplatnosti"]),
-    priceWithoutTax,
-    priceWithTax,
-    totalAmount: priceWithTax,
-    paidAmount: numberValue(firstValue(row, ["PaidAmount", "AmountPaid"])),
-    openAmount: numberValue(firstValue(row, ["RemainToPay", "OpenAmount", "RemainingAmount", "AmountOpen"])),
-    currency: caption(row, "Currency_FK") || firstValue(row, ["Currency", "CurrencyCode"]) || "CZK",
     status: caption(row, "Status_FK") || firstValue(row, ["Status", "InvoiceStatus"]),
-    isPaid: booleanValue(firstValue(row, ["IsPaid"])),
+    sourceContract: options.sourceContract || null,
+    sourceKind: options.sourceKind === "detail" ? "detail" : "list",
     raw: row
+  };
+  const amounts = invoiceAmounts(invoice, options);
+  const flags = invoiceFlags({}, invoice, amounts);
+  return { ...invoice,
+    priceWithoutTax: nullableInvoiceAmount(firstValue(row, ["PriceWithoutTax", "AmountWithoutTax"])),
+    priceWithTax: amounts.totalAmount,
+    totalAmount: amounts.totalAmount, paidAmount: amounts.paidAmount, openAmount: amounts.openAmount,
+    sourceOpenAmount: amounts.sourceOpenAmount, isPaid: amounts.sourcePaid,
+    currency: amounts.currency, currencyCode: amounts.currencyCode, currencySourceId: amounts.currencySourceId,
+    currencyVerified: amounts.currencyVerified, currencyEvidence: amounts.currencyEvidence,
+    statusSourceId: amounts.statusSourceId, statusCaption: amounts.statusCaption, statusEvidence: amounts.statusEvidence,
+    amountBasis: amounts.amountBasis, paymentStatus: invoiceStatus(invoice, amounts),
+    dataQualityFlags: flags, quality: invoiceQuality(flags, amounts.quality), financialEvidence: amounts.evidence
   };
 }
 
@@ -349,7 +339,8 @@ function invoiceIssues(invoice) {
   if (!invoice.customerId && !invoice.customerName) issues.push("missing_customer_reference");
   if (!invoice.dueDate) issues.push("missing_due_date");
   if (!invoice.totalAmount) issues.push("missing_total_amount");
-  return issues;
+  issues.push(...(invoice.quality?.blockingFlags || []).map((flag) => flag.toLowerCase()));
+  return [...new Set(issues)];
 }
 
 function issueCounts(items, issueGetter) {
@@ -421,7 +412,10 @@ export async function createReceivablesVistosPreview(env, options = {}) {
 
   const companies = uniqueCompanies(companyResult.page.rows.map(mapReceivablesVistosCompany))
     .slice(0, RECEIVABLES_VISTOS_PREVIEW_LIMIT);
-  const invoices = invoiceResult.page.rows.slice(0, RECEIVABLES_VISTOS_INVOICE_PREVIEW_LIMIT).map(mapReceivablesVistosInvoice);
+  const mappingOptions = { ...(await getReceivablesFinanceReferenceOptions(env)),
+    sourceContract: invoiceResult.entityName === "InvoiceIssued" ? VISTOS_INVOICE_FINANCE_CONTRACT : null };
+  const invoices = invoiceResult.page.rows.slice(0, RECEIVABLES_VISTOS_INVOICE_PREVIEW_LIMIT)
+    .map((row) => mapReceivablesVistosInvoice(row, mappingOptions));
   const issues = [
     ...issueCounts(companies, companyIssues).map((issue) => ({ ...issue, scope: "companies" })),
     ...issueCounts(invoices, invoiceIssues).map((issue) => ({ ...issue, scope: "invoices" }))

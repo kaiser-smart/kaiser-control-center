@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Pohledávky: aktuální úhrady a oddělené měny", text: "Ověřený import z Vistosu se automaticky promítá do přehledu. Částky různých měn se zobrazují samostatně, neověřené faktury vyžadují kontrolu. Přehled ukazuje čas načtení i posledního promítnutí údajů." },
   { title: "Trasy svozu: aktuální podklady a ochrana změn", text: "Obnova z Vistosu ověřuje kapacitu a úplnost dat, neměnné podklady znovu neukládá. Souběžné změny trasy se bezpečně odmítnou; starší trasy najdete v historii." },
   { title: "Pohledávky: spolehlivější přehled faktur", text: "Přehled používá dokončený import. Při prvním otevření ukazuje postup přípravy a úplné výsledky zobrazí až po jejím dokončení." },
   { title: "Datové schránky: přehled a opětovné odeslání", text: "Denní přehled má novou přehlednou úpravu s přímými odkazy a tlačítkem Přeposlat. Správce jej může po kontrole období a příjemců znovu odeslat a ověřit výsledek bez vytvoření další kopie." },

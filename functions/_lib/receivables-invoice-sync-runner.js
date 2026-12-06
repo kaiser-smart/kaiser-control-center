@@ -1,4 +1,6 @@
 import { getModuleDatabase, getArchiveDatabase } from "./databases.js";
+import { getReceivablesFinanceReferences } from "./receivables-finance-references.js";
+import { RECEIVABLES_LEDGER_FINANCE_REVISION } from "./receivables-ledger-sync.js";
 const DB_BINDING = "DB_ARCHIVE / DB_AUDIT";
 const DATABASE_NAME = "smart-odpady";
 const MODULE_KEY = "receivables";
@@ -65,21 +67,49 @@ export function scheduledReceivablesAction(now) {
   return "";
 }
 
-async function pendingAction(db) {
-  const full = await db.prepare(`SELECT status, parser_summary_json FROM receivable_import_batches
+export function mostRecentReceivablesSourceSlot(now) {
+  // Prague's daily slots are outside the DST transition hour. Search UTC instants,
+  // rather than assuming the current UTC offset also applied on the preceding day.
+  let candidate = new Date(now);
+  candidate.setUTCMinutes(30, 0, 0);
+  if (candidate > now) candidate = new Date(candidate.getTime() - 3_600_000);
+  for (let hours = 0; hours < 36; hours += 1) {
+    if (scheduledReceivablesAction(candidate)) return candidate.toISOString();
+    candidate = new Date(candidate.getTime() - 3_600_000);
+  }
+  return null;
+}
+
+async function pendingAction(db, env, now) {
+  const full = await db.prepare(`SELECT id, status, row_count, parser_summary_json FROM receivable_import_batches
     WHERE source = 'vistos' AND import_kind = 'vistos_invoice_snapshot'
     ORDER BY created_at DESC LIMIT 1`).first();
-  if (!full) return "full";
-  if (["snapshot_capped", "snapshot_running", "snapshot_loading"].includes(full.status)) return "continue_full";
+  if (!full) return { action: "full" };
+  if (["snapshot_capped", "snapshot_running", "snapshot_loading"].includes(full.status)) return { action: "continue_full" };
+  let summary = {};
+  try { summary = JSON.parse(full.parser_summary_json || "{}"); } catch {}
+  if (summary.reconciliationApplying === true) return { action: "", waitingReason: "reconciliation_applying" };
   const delta = await db.prepare(`SELECT status FROM receivable_import_batches
     WHERE source = 'vistos' AND import_kind = 'vistos_invoice_incremental'
       AND status IN ('incremental_loading', 'incremental_running', 'incremental_applying')
     ORDER BY created_at DESC LIMIT 1`).first();
-  if (delta) return "continue_incremental";
-  // Existing complete imports get one catch-up pass after rollout, then follow the normal schedule.
-  let summary = {};
-  try { summary = JSON.parse(full.parser_summary_json || "{}"); } catch {}
-  return full.status === "snapshot" && !summary.syncedThrough ? "incremental" : "";
+  if (delta) return { action: "continue_incremental" };
+  if (full.status !== "snapshot") return { action: "", waitingReason: "source_snapshot_not_complete" };
+  const planned = mostRecentReceivablesSourceSlot(now);
+  if (!summary.syncedThrough || !Number.isFinite(Date.parse(summary.syncedThrough))
+      || Date.parse(summary.syncedThrough) < Date.parse(planned)) return { action: "incremental" };
+  const references = await getReceivablesFinanceReferences(env);
+  const dictionaries = { ...(summary.financialDictionaries || {}), ...references.dictionaries };
+  const published = summary.ledgerPublication || {};
+  const current = summary.mappingRevision && published.mappingRevision === summary.mappingRevision
+    && published.syncedThrough === summary.syncedThrough
+    && published.financeRevision === RECEIVABLES_LEDGER_FINANCE_REVISION
+    && (published.referencesRevision || null) === (references.revision || null)
+    && Number(published.totalRows) === Number(full.row_count)
+    && (published.dictionaryRevision || null) === (dictionaries.currency?.revision || null)
+    && (published.statusDictionaryRevision || null) === (dictionaries.status?.revision || null)
+    && ["published", "published_with_review"].includes(published.status);
+  return { action: current ? "" : "publish" };
 }
 
 function isUniqueDedupeError(error) {
@@ -169,7 +199,10 @@ export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
     return { mode: "staging-only", status: "blocked", moduleKey: MODULE_KEY, action: "",
       capacityGuard: true, message: "Import faktur čeká na ověření volné kapacity archivu." };
   }
-  let action = await pendingAction(db) || scheduledReceivablesAction(now);
+  const pending = await pendingAction(db, env, now);
+  if (pending.waitingReason) return { mode: "mirror-sync", status: "waiting", moduleKey: MODULE_KEY,
+    action: "", waitingReason: pending.waitingReason, writesLedger: false };
+  let action = pending.action;
   if (!action && options.ensureInitialSync === true) {
     const previousSuccess = await db.prepare(`SELECT id FROM module_automation_runner_runs
       WHERE runner_name = ? AND triggered_by = ? AND status = 'dry_run'
@@ -194,7 +227,7 @@ export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
     triggeredBy: clean(options.triggeredBy) || "cloudflare-cron",
     cron: clean(options.cron) || "*/15 * * * *",
     dedupeKey: [RUNNER_NAME, action, actionKey].join(":"),
-    message: `Staging-only Vistos invoice sync spuštěn: ${action}. Ledger, ratingy, ISIR a komunikace jsou vypnuté.`
+    message: `Načítání a publikace faktur Vistos: ${action}. Ratingy, ISIR a komunikace jsou vypnuté.`
   };
 
   try {
@@ -231,10 +264,13 @@ export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
     const summary = result.summary || result.snapshot?.summary || {};
     const batch = result.batch || result.snapshot?.batch || {};
     const complete = ["snapshot", "incremental"].includes(batch.status) && !result.syncBusy;
-    const message = `Vistos faktury ${complete ? "synchronizovány" : "rozpracovány"}: ${action}, batch ${batch.id || "-"}, řádků ${summary.loadedRows ?? batch.rowCount ?? 0}/${summary.totalRows ?? batch.rowCount ?? 0}.`;
+    const publication = pages.payload.ledgerPublication || result.ledgerPublication || result.publication;
+    const message = publication
+      ? `Publikace faktur ${publication.status}: ${publication.processedRows}/${publication.totalRows}, ke kontrole ${publication.reviewCount}.`
+      : `Vistos faktury ${complete ? "synchronizovány" : "rozpracovány"}: ${action}, batch ${batch.id || "-"}, řádků ${summary.loadedRows ?? batch.rowCount ?? 0}/${summary.totalRows ?? batch.rowCount ?? 0}.`;
     await finishRuns(db, run, { finishedAt, status: "dry_run", message, errorCode: "" });
     return {
-      mode: "staging-only",
+      mode: "mirror-sync",
       status: "dry_run",
       moduleKey: MODULE_KEY,
       action,
@@ -243,7 +279,8 @@ export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
       rowCount: summary.loadedRows ?? batch.rowCount ?? 0,
       totalRows: summary.totalRows ?? batch.rowCount ?? 0,
       message,
-      writesLedger: false,
+      writesLedger: pages.payload.writesLedger === true || result.writesLedger === true,
+      ledgerPublication: publication || null,
       calculatesRealRating: false,
       sendsCustomerCommunication: false,
       startsAutomation: false,
@@ -251,7 +288,7 @@ export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
     };
   } catch (error) {
     const finishedAt = new Date().toISOString();
-    const message = "Staging-only Vistos invoice sync selhal; ledger, ratingy a komunikace zůstaly beze změny.";
+    const message = "Načítání nebo publikace faktur selhaly; další běh naváže na uložený postup.";
     await finishRuns(db, run, { finishedAt, status: "error", message, errorCode: "receivables_invoice_sync_failed" });
     throw error;
   }

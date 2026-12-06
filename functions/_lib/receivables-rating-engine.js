@@ -1,3 +1,5 @@
+import { invoiceCurrency } from "./receivables-invoice-finance.js";
+
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export const PAYMENT_RATING_CALCULATION_VERSION = "payment-rating-v1";
@@ -139,10 +141,12 @@ function invoiceStatus(invoice) {
 }
 
 function acceptedMatchedPayments(invoice = {}) {
+  const currency = invoice.currencyVerified === false ? null : invoiceCurrency(invoice).currencyCode;
   const source = Array.isArray(invoice.matchedPayments)
     ? invoice.matchedPayments
     : Array.isArray(invoice.matched_payments) ? invoice.matched_payments : [];
   return source
+    .filter((payment) => currency && payment.currencyVerified !== false && invoiceCurrency(payment).currencyCode === currency)
     .filter((payment) => ACCEPTED_MATCH_STATUSES.has(cleanString(payment?.status || payment?.matchStatus).toLowerCase()))
     .map((payment) => ({
       id: cleanString(payment?.paymentId || payment?.payment_id || payment?.id || payment?.paymentTransactionId),

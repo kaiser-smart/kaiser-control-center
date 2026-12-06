@@ -72,6 +72,7 @@ const invoice = {
   variableSymbol: "2601101477",
   dueDate: "2026-06-01",
   totalAmount: 1210,
+  currency: "CZK",
   openAmount: 1210,
   status: "unpaid"
 };
@@ -176,6 +177,7 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
 {
   const result = matchReceivablePayments([invoice], [{
     id: "payment-1",
+    currency: "CZK",
     amount: 1210,
     variableSymbol: "2601101477",
     bookingDate: "2026-06-03",
@@ -188,8 +190,8 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
 
 {
   const state = calculateInvoicePaymentState(invoice, [
-    { amount: 500, bookingDate: "2026-06-03", status: "auto_matched" },
-    { amount: 710, bookingDate: "2026-06-05", status: "auto_matched" }
+    { amount: 500, currency: "CZK", bookingDate: "2026-06-03", status: "auto_matched" },
+    { amount: 710, currency: "CZK", bookingDate: "2026-06-05", status: "auto_matched" }
   ]);
   assert.equal(state.status, "paid");
   assert.equal(state.paidAmount, 1210);
@@ -199,7 +201,7 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
 
 {
   const state = calculateInvoicePaymentState(invoice, [
-    { amount: 1300, bookingDate: "2026-06-03", status: "auto_matched" }
+    { amount: 1300, currency: "CZK", bookingDate: "2026-06-03", status: "auto_matched" }
   ]);
   assert.equal(state.status, "overpaid");
   assert.equal(state.openAmount, 0);
@@ -247,6 +249,8 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
     {
       previewStatus: "ready",
       invoice: {
+        vistoInvoiceId: "mapping-1477",
+        currency: "CZK",
         invoiceNumber: "2601101477",
         variableSymbol: "2601101477",
         customerBranchId: "BR-1",
@@ -263,6 +267,8 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
       previewStatus: "review",
       issueCode: "missing_due_date",
       invoice: {
+        vistoInvoiceId: "mapping-1478",
+        currency: "CZK",
         invoiceNumber: "2601101478",
         customerBranchId: "BR-1",
         customerName: "Firma Alfa s.r.o.",
@@ -274,7 +280,10 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
     {
       previewStatus: "ready",
       invoice: {
+        vistoInvoiceId: "mapping-1479",
+        currency: "CZK",
         invoiceNumber: "2601101479",
+        variableSymbol: "2601101479",
         customerCompanyId: "C-2",
         customerName: "Beta a.s.",
         dueDate: "2026-07-01",
@@ -301,6 +310,7 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
 {
   const result = matchReceivablePayments([invoice], [{
     id: "payment-no-vs",
+    currency: "CZK",
     amount: 1210,
     variableSymbol: "",
     bookingDate: "2026-06-03",
@@ -314,6 +324,7 @@ assert.match(buildIsirCuzkIcoRequest("26274906"), /<maxRelevanceVysledku>2<\/max
 {
   const result = matchReceivablePayments([invoice, { ...invoice, id: "invoice-2", invoiceNumber: "2601101478", variableSymbol: "2601101478" }], [{
     id: "payment-1",
+    currency: "CZK",
     amount: 1210,
     variableSymbol: "2601101477",
     bookingDate: "2026-06-03"
@@ -615,6 +626,7 @@ function ratingInvoiceFixture(index, delayDays = 0, overrides = {}) {
     customerId: "rating-customer",
     issueDate: `2026-01-${String(index).padStart(2, "0")}`,
     dueDate: due.toISOString().slice(0, 10),
+    currency: "CZK",
     totalAmount: 10000,
     paidAmount: 10000,
     openAmount: 0,
@@ -696,7 +708,7 @@ function finalRatingInput(invoices, extra = {}) {
 }
 
 {
-  const state = calculateInvoicePaymentState(invoice, [{ amount: 500, bookingDate: "2026-06-03", status: "auto_matched" }]);
+  const state = calculateInvoicePaymentState(invoice, [{ amount: 500, currency: "CZK", bookingDate: "2026-06-03", status: "auto_matched" }]);
   assert.equal(state.status, "partially_paid");
   assert.equal(state.openAmount, 710);
   assert.equal(state.paidDate, "");
@@ -708,8 +720,8 @@ function finalRatingInput(invoices, extra = {}) {
     totalAmount: 1000,
     openAmount: 0,
     matchedPayments: [
-      { id: "part-1", amount: 400, bookingDate: "2026-06-03", status: "auto_matched" },
-      { id: "part-2", amount: 600, bookingDate: "2026-06-05", status: "auto_matched" }
+      { id: "part-1", currency: "CZK", amount: 400, bookingDate: "2026-06-03", status: "auto_matched" },
+      { id: "part-2", currency: "CZK", amount: 600, bookingDate: "2026-06-05", status: "auto_matched" }
     ]
   });
   assert.equal(state.status, "paid");
@@ -725,7 +737,7 @@ function finalRatingInput(invoices, extra = {}) {
     status: "paid",
     paidDate: "",
     matchedPayments: [
-      { id: "partial-authoritative", amount: 400, bookingDate: "2026-06-03", status: "auto_matched" }
+      { id: "partial-authoritative", currency: "CZK", amount: 400, bookingDate: "2026-06-03", status: "auto_matched" }
     ]
   });
   assert.equal(state.status, "partially_paid");
@@ -844,6 +856,7 @@ function finalRatingInput(invoices, extra = {}) {
   ];
   const matching = matchReceivablePayments(sameVsInvoices, [{
     id: "ambiguous-payment",
+    currency: "CZK",
     amount: 1210,
     variableSymbol: "12345",
     bookingDate: "2026-06-03"

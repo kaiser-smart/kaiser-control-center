@@ -2,8 +2,9 @@ import { getModuleDatabase } from "./databases.js";
 import {
   invoiceAmounts,
   invoiceFlags,
-  invoiceStatus
-} from "./receivables-ledger-sync.js";
+  invoiceStatus, invoiceQuality, nullableInvoiceAmount, VISTOS_INVOICE_FINANCE_CONTRACT
+} from "./receivables-invoice-finance.js";
+import { getReceivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 
 const IMPORT_KIND = "vistos_invoice_incremental";
 const SOURCE = "vistos";
@@ -53,9 +54,12 @@ function database(env) {
   return db;
 }
 
-function expectedInvoice(row = {}) {
-  const invoice = parseJson(row.normalized_json ?? row.normalizedJson, {});
-  const amounts = invoiceAmounts(invoice);
+function expectedInvoice(row = {}, referenceOptions = {}) {
+  const normalized = parseJson(row.normalized_json ?? row.normalizedJson, {});
+  const raw = parseJson(row.raw_payload ?? row.rawPayload, normalized.raw || null);
+  const invoice = { ...normalized, ...(raw && Object.keys(raw).length ? { raw } : {}) };
+  const options = { ...referenceOptions, sourceContract: VISTOS_INVOICE_FINANCE_CONTRACT };
+  const amounts = invoiceAmounts(invoice, options);
   const companyId = clean(invoice.customerCompanyId || invoice.customerFk);
   const invoiceId = clean(invoice.vistoInvoiceId || invoice.invoiceId);
   const flags = invoiceFlags(row, invoice, amounts);
@@ -71,8 +75,10 @@ function expectedInvoice(row = {}) {
     totalAmount: amounts.totalAmount,
     paidAmount: amounts.paidAmount,
     openAmount: amounts.openAmount,
-    currency: clean(invoice.currency || "CZK"),
-    status: invoiceStatus(invoice, amounts.paidAmount, amounts.openAmount),
+    currency: amounts.currency,
+    quality: invoiceQuality(flags, amounts.quality),
+    amountBasis: amounts.amountBasis,
+    status: invoiceStatus(invoice, amounts.paidAmount, amounts.openAmount, { ...options, amounts }),
     branchId: clean(invoice.customerBranchId),
     managerId: clean(invoice.customerManagerId),
     managerName: clean(invoice.customerManagerName),
@@ -85,22 +91,28 @@ function textChanged(left, right) {
 }
 
 function amountChanged(left, right) {
-  return Math.abs(numberValue(left) - numberValue(right)) > 0.01;
+  const before = nullableInvoiceAmount(left);
+  const after = nullableInvoiceAmount(right);
+  if (before === null || after === null) return before !== after;
+  return Math.abs(before - after) > 0.01000001;
 }
 
 function addChange(changes, key, label, before, after, category) {
   changes.push({ key, label, before, after, category });
 }
 
-export function buildReceivablesIncrementalDiffRow(stagingRow = {}, ledgerRow = null) {
-  const expected = expectedInvoice(stagingRow);
+export function buildReceivablesIncrementalDiffRow(stagingRow = {}, ledgerRow = null, referenceOptions = {}) {
+  const expected = expectedInvoice(stagingRow, referenceOptions);
+  const publication = parseJson(ledgerRow?.raw_payload, {})._ledgerPublication || {};
+  const holds = new Set(["disputed", "legal_handoff", "insolvency_hold"]);
+  const retainedManualStatus = holds.has(clean(publication.manualStatus)) ? clean(publication.manualStatus)
+    : holds.has(clean(ledgerRow?.status)) && clean(ledgerRow?.status) !== clean(publication.sourcePaymentStatus) ? clean(ledgerRow.status) : null;
+  const sourcePaymentStatus = expected.status;
+  if (retainedManualStatus && expected.quality.status !== "review") expected.status = retainedManualStatus;
   const conflictReasons = [];
   if (!expected.invoiceId) conflictReasons.push("MISSING_VISTOS_INVOICE_ID");
   if (!expected.companyId) conflictReasons.push("CUSTOMER_LINK_NOT_RELIABLE");
-  if (clean(stagingRow.preview_status ?? stagingRow.previewStatus) !== "ready") {
-    conflictReasons.push(clean(stagingRow.issue_code ?? stagingRow.issueCode) || "STAGING_ROW_REQUIRES_REVIEW");
-  }
-  if (expected.flags.includes("MISSING_INVOICE_AMOUNT")) conflictReasons.push("MISSING_INVOICE_AMOUNT");
+  conflictReasons.push(...expected.quality.blockingFlags);
 
   const changes = [];
   if (ledgerRow && !conflictReasons.length) {
@@ -146,6 +158,10 @@ export function buildReceivablesIncrementalDiffRow(stagingRow = {}, ledgerRow = 
     paidAmount: expected.paidAmount,
     openAmount: expected.openAmount,
     status: expected.status,
+    currency: expected.currency,
+    quality: expected.quality,
+    amountBasis: expected.amountBasis,
+    sourcePaymentStatus, retainedManualStatus,
     changes,
     conflictReasons: [...new Set(conflictReasons)],
     dataQualityFlags: expected.flags,
@@ -175,7 +191,7 @@ async function ledgerRowsByInvoiceIds(db, invoiceIds) {
     const result = await db.prepare(`
       SELECT visto_invoice_id, invoice_number, variable_symbol, customer_id, issue_date, due_date,
              total_amount, paid_amount, open_amount, currency, status, visto_branch_id,
-             customer_manager_id, customer_manager_name, data_quality_flags_json, updated_at
+             customer_manager_id, customer_manager_name, data_quality_flags_json, raw_payload, updated_at
       FROM receivable_invoices
       WHERE visto_invoice_id IN (${placeholders})
     `).bind(...chunk).all();
@@ -206,26 +222,27 @@ export async function getReceivablesIncrementalLedgerDiff(env, options = {}) {
 
   const [rowsResult, allRowsResult] = await Promise.all([
     db.prepare(`
-      SELECT row_number, preview_status, issue_code, normalized_json
+      SELECT row_number, preview_status, issue_code, normalized_json, raw_payload
       FROM receivable_import_rows
       WHERE batch_id = ?
       ORDER BY row_number ASC
       LIMIT ? OFFSET ?
     `).bind(batch.id, pageSize, offset).all(),
     db.prepare(`
-      SELECT row_number, preview_status, issue_code, normalized_json
+      SELECT row_number, preview_status, issue_code, normalized_json, raw_payload
       FROM receivable_import_rows
       WHERE batch_id = ?
       ORDER BY row_number ASC
     `).bind(batch.id).all()
   ]);
+  const referenceOptions = await getReceivablesFinanceReferenceOptions(env);
   const allStagingRows = allRowsResult.results || [];
-  const invoiceIds = [...new Set(allStagingRows.map((row) => expectedInvoice(row).invoiceId).filter(Boolean))];
+  const invoiceIds = [...new Set(allStagingRows.map((row) => expectedInvoice(row, referenceOptions).invoiceId).filter(Boolean))];
   const ledgerRows = await ledgerRowsByInvoiceIds(db, invoiceIds);
   const ledgerByInvoiceId = new Map(ledgerRows.map((row) => [clean(row.visto_invoice_id), row]));
   const allDiffRows = allStagingRows.map((row) => {
-    const invoiceId = expectedInvoice(row).invoiceId;
-    return buildReceivablesIncrementalDiffRow(row, ledgerByInvoiceId.get(invoiceId) || null);
+    const invoiceId = expectedInvoice(row, referenceOptions).invoiceId;
+    return buildReceivablesIncrementalDiffRow(row, ledgerByInvoiceId.get(invoiceId) || null, referenceOptions);
   });
   const pageNumbers = new Set((rowsResult.results || []).map((row) => numberValue(row.row_number)));
   const rows = allDiffRows.filter((row) => pageNumbers.has(row.rowNumber));

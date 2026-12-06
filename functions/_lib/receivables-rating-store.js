@@ -86,7 +86,7 @@ function invoiceFromRow(row, matchedPayments = []) {
     totalAmount: numberValue(row.total_amount),
     paidAmount: row.paid_amount === null || row.paid_amount === undefined ? null : numberValue(row.paid_amount),
     openAmount: row.open_amount === null || row.open_amount === undefined ? null : numberValue(row.open_amount),
-    currency: cleanString(row.currency || "CZK"),
+    currency: cleanString(row.currency || "UNKNOWN"),
     status: cleanString(row.status),
     paidDate: cleanString(row.paid_date),
     paidDateReliable: Boolean(cleanString(row.paid_date)),
@@ -103,6 +103,7 @@ function paymentFromRow(row) {
     paymentId: cleanString(row.payment_transaction_id || row.id),
     bookingDate: cleanString(row.booking_date),
     amount: numberValue(row.matched_amount ?? row.amount),
+    currency: cleanString(row.currency || "UNKNOWN"),
     variableSymbol: cleanString(row.variable_symbol),
     counterpartyAccount: cleanString(row.counterparty_account),
     counterpartyName: cleanString(row.counterparty_name),
@@ -125,6 +126,7 @@ function unmatchedPaymentFromRow(row) {
     paymentId: cleanString(row.id),
     bookingDate: cleanString(row.booking_date),
     amount: numberValue(row.amount),
+    currency: cleanString(row.currency || "UNKNOWN"),
     variableSymbol: cleanString(row.variable_symbol),
     counterpartyAccount: cleanString(row.counterparty_account),
     counterpartyName: cleanString(row.counterparty_name),
@@ -144,15 +146,17 @@ async function sourceFingerprint(input) {
     invoice.totalAmount,
     invoice.paidAmount,
     invoice.openAmount,
+    invoice.currency,
     invoice.status,
     invoice.paidDate,
-    ...(invoice.matchedPayments || []).map((payment) => `${payment.id}:${payment.bookingDate}:${payment.amount}:${payment.status}`)
+    ...(invoice.matchedPayments || []).map((payment) => `${payment.id}:${payment.bookingDate}:${payment.amount}:${payment.currency}:${payment.status}`)
   ]);
   const promises = (input.promises || []).map((promise) => [promise.id, promise.status, promise.promisedDate]);
   const payments = (input.payments || []).map((payment) => [
     payment.id,
     payment.bookingDate,
     payment.amount,
+    payment.currency,
     payment.matchedInvoiceId,
     payment.status,
     payment.confidence

@@ -1,0 +1,129 @@
+# Verified Vistos invoice publication
+
+## Flow and schedule
+
+The dedicated invoice runner reads changes from Vistos at **06:30, 10:30,
+14:30 and 18:30 Europe/Prague** every day. Its existing 15-minute Cloudflare cron
+also resumes interrupted imports, finishes publication, and catches a missed
+source slot. Catch-up compares the source watermark with the most recent planned
+slot, including across a daylight-saving transition. It does not require a page
+visit. A resumed or scheduled incremental import waits while historical invoice
+reconciliation is merging into the master snapshot. The same guard is enforced
+on the server, including manually invoked incremental operations.
+
+The source import is read-only in Vistos. Its completed master lives in ARCHIVE.
+Publication copies validated invoice values into the Smart CORE invoice mirror.
+It does not post a payment to Vistos, import bank payments, calculate a live
+rating, activate collection workflows, or send customer communication.
+
+The worker retains **DB_ARCHIVE and DB_AUDIT only**. The existing authenticated
+Pages endpoint performs CORE writes. No new worker binding or token is needed.
+The archive capacity guard and constant-time runner token comparison remain in
+place. The additive CORE migration is
+`migrations/modular/core/0011_receivable_ledger_publications.sql`.
+
+## Finance interpretation
+
+Preview, publication, reconciliation, payment matching and rating adapters use
+the shared `receivables-invoice-finance.js` interpretation. Raw source fields take
+precedence over old normalized zeroes. Missing, invalid and contradictory values
+remain visible as evidence. They cannot fabricate a zero balance or a paid state.
+An explicit `AmountPaid: null` may mean no recorded payment only for the proven
+InvoiceIssued contract with `IsPaid: false`; a missing field does not acquire
+that meaning.
+
+Currency and invoice status reference IDs are resolved only from source-proven
+reference dictionaries. Unresolved currency IDs stay in distinct `VISTOS:<id>`
+groups. A missing remaining amount that can be derived from known total and paid
+amounts, and an unresolved currency identifier, are warnings rather than automatic
+review items. They do not silently acquire an ISO currency code.
+
+Unknown or contradictory new invoice money is held only in the publication review
+table. For an existing invoice, the previous numeric values are preserved as
+historical evidence and its status becomes `needs_review`; these values are not
+verified current KPI totals. A failed source detail read adds
+`SOURCE_DETAIL_UNAVAILABLE` and uses the same quarantine rule. Known amounts with
+missing required metadata can be mirrored with `needs_review` and an explanation.
+
+Manual `disputed`, `legal_handoff` and `insolvency_hold` states are preserved with
+explicit provenance in `_ledgerPublication.manualStatus`. The original source
+payment status is recorded separately. Consequently a source-derived dispute can
+follow a later source payment, while an operator's hold survives both a source
+update and a temporary quarantine.
+
+## Durable publication
+
+`POST /api/receivables/ledger/sync-vistos` with
+`{"persist":true,"limit":250,"maxPages":20}` publishes or resumes the current
+completed master. Existing receivables manage permission is required. A caller's
+offset cannot skip work: continuation always uses the durable CORE cursor.
+Without `persist:true`, the endpoint remains a read-only paginated preview.
+An explicit preview batch must exist and be complete. A persisted batch must be
+the current completed master.
+
+Each invocation processes at most 20 pages, each at most 250 source rows, subject
+to a soft 20-second work budget. Source reads and bulk JSON write payloads each
+have a 1.5 MB UTF-8 ceiling. An oversized individual row stops with a reviewable
+error rather than being silently skipped. Source reads use keyset pagination.
+Bulk `json_each` statements avoid per-invoice query and bind-parameter growth.
+
+The source version hashes the completed batch, source mapping revision, source
+watermark, row count, finance revision and verified reference dictionaries. Thus
+a payment change within the same master batch invalidates the publication.
+
+Source imports, reference changes, historical reconciliation and publication
+share an ARCHIVE lease. Publication additionally claims a CORE lease. Every
+customer, invoice, quarantine, review and cursor write checks the source version,
+CORE lease owner, expiry and revision. Each page's invoice writes and checkpoint
+commit in one CORE transaction. A rolled-back page advances neither money nor
+cursor; a lost response after commit resumes after that committed cursor. Cleanup
+cannot release another invocation's lease.
+
+Completion is recorded only after all expected source rows have been processed
+and the source version is checked again. Reviews are retained for the current
+version and the last completed version, rather than accumulating indefinitely.
+Source snapshots, raw invoice evidence and invoice records are not deleted by
+this retention rule.
+
+After CORE commits completion, an ARCHIVE acknowledgement records the published
+source and finance revisions and statistics. The worker can therefore decide
+whether another publication pass is needed without CORE access. If this final
+acknowledgement fails, the response distinguishes `done:true` from
+`runnerAcknowledged:false`; the next pass retries the acknowledgement without
+replaying invoice writes.
+
+## Status and recovery
+
+`GET /api/receivables/status` includes `ledgerPublication` and the Prague source
+schedule. Publication status reports current and last published source versions,
+watermarks, processed/published/excluded/review counts, cursor, last publication
+time, waiting reason and last error. A missing migration, pending source import,
+active reconciliation merge or changed source is explicitly stale. A completed
+publication with reviews is `published_with_review`; completion does not certify
+quarantined records as valid.
+
+The internal authenticated runner endpoint accepts `publish` and automatically
+starts publication after a completed source pass. Its response reports actual
+ledger progress and whether writes occurred. If publication fails after work may
+have committed, it reports `writesLedgerMayHaveCommitted:true`, allowing a caller
+to inspect the durable state instead of assuming no writes happened.
+
+Publication can be retried without resetting its cursor. A new source version
+automatically restarts progress for that version while preserving the previous
+publication's watermark and review evidence. An unfinished reconciliation merge
+must finish before an incremental import or publication proceeds.
+
+## Verification
+
+Synthetic SQLite tests in `scripts/receivables-ledger-publication.test.mjs` cover
+bounded cursor resume, raw-over-legacy interpretation, source-version changes,
+atomic rollback, lost committed responses, lease loss, acknowledgement recovery,
+manual hold provenance, unavailable source detail, review retention, source merge
+barriers, read-only GET normalization, UTF-8 limits and internal authentication.
+
+`scripts/receivables-invoice-sync-runner.test.mjs` covers all daily Prague slots,
+both DST transitions, a blocked 06:30 slot caught at 06:45 without another 07:00
+source request, initial activation retries, publication-only resume, same-slot
+deduplication and the existing capacity guard. Source import recovery tests retain
+coverage of interrupted staging, atomic master application and complete invoice
+pagination.
