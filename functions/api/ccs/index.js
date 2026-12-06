@@ -1,5 +1,5 @@
 import { json, requireUserPermission, requireAdmin } from '../../_lib/auth.js';
-import { ccsStatus, enqueueCcs, runCcsQueue, ccsError } from '../../_lib/ccs-store.js';
+import { ccsStatus, enqueueCcs, ccsError } from '../../_lib/ccs-store.js';
 import { ccsReport, ccsDetail, ccsOptions, ccsCsv, resolveCcsObservation, saveCcsCardAssignment } from '../../_lib/ccs-report.js';
 const safeErrors = new Set(['ccs_invalid_query','ccs_not_found','ccs_resolution_evidence_required','ccs_resolution_conflict','ccs_vehicle_not_found','ccs_driver_not_found','ccs_duplicate_target_invalid','ccs_assignment_overlap','ccs_invalid_interval','ccs_export_limit','ccs_sum_overflow']);
 function failure(error) {
@@ -24,7 +24,7 @@ export async function onRequestGet({ request, env }) {
     return json(await ccsReport(env, params));
   } catch (e) { return failure(e); }
 }
-export async function onRequestPost({ request, env, waitUntil }) {
+export async function onRequestPost({ request, env }) {
   const { user, response } = await requireAdmin(env, request);
   if (response) return response;
   if (request.headers.get('Origin') !== new URL(request.url).origin || !request.headers.get('Content-Type')?.startsWith('application/json')) return json({ error: 'Neplatný původ požadavku.' }, 403);
@@ -34,7 +34,10 @@ export async function onRequestPost({ request, env, waitUntil }) {
     for (;;) { const next = await reader.read(); if (next.done) break; size += next.value.length; if (size > 8192) { await reader.cancel(); return json({ error:'Příliš velký požadavek.' }, 413); } chunks.push(next.value); }
     const bytes = new Uint8Array(size); let off = 0; for (const chunk of chunks) { bytes.set(chunk, off); off += chunk.length; }
     let input; try { input = JSON.parse(new TextDecoder().decode(bytes)); } catch { return json({ error:'Neplatné zadání.' }, 400); }
-    if (input.action === 'sync') { const result = await enqueueCcs(env, { actor: user.id }); waitUntil(runCcsQueue(env).catch(() => {})); return json(result, 202); }
+    // Only the dedicated scheduled Worker owns source credentials and a browser.
+    // A Pages request persists the same monthly job; it never starts a second
+    // acquisition in the short HTTP lifetime or needs a copy of the secrets.
+    if (input.action === 'sync') return json(await enqueueCcs(env, { actor: user.id }), 202);
     if (input.action === 'card_assignment') return json(await saveCcsCardAssignment(env, input, user.id));
     return json(await resolveCcsObservation(env, input, user.id));
   } catch (e) { return failure(e); }

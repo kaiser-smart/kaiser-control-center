@@ -1,7 +1,11 @@
 name = "kaiser-ccs-sync-runner"
 main = "workers/ccs-sync-runner.js"
 compatibility_date = "2026-10-27"
+compatibility_flags = ["nodejs_compat"]
 workers_dev = false
+
+[browser]
+binding = "BROWSER"
 
 [[d1_databases]]
 binding = "DB_CORE"
@@ -18,7 +22,9 @@ binding = "R2_ARCHIVE"
 bucket_name = "smart-odpady-archive"
 
 [triggers]
-crons = ["7 */4 * * *", "*/15 * * * *"]
+# The monthly handler selects 08:00 Europe/Prague (CET/CEST) and deduplicates
+# the period. Recovery can catch a missed monthly tick and retry queued work.
+crons = ["0 6,7 5 * *", "*/15 * * * *"]
 
 [observability]
 enabled = true
