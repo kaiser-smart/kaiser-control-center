@@ -1,3 +1,4 @@
+import { fccOperatingWindow } from "./collectionRouteFccSchedule.js";
 export const COLLECTION_ROUTES_READONLY_CALCULATOR_VERSION = "1.0";
 
 const SERVICE_MINUTES_BY_VOLUME = Object.freeze({
@@ -57,9 +58,9 @@ const OPERATING_WINDOWS = Object.freeze({
     note: "Ve svátek nepracuje; sváteční režim tento pilot neověřuje."
   }),
   PLAST: Object.freeze({
-    label: "FCC Brno · čas nepotvrzen",
-    status: "blocked",
-    note: "Interní a veřejná provozní doba jsou v rozporu."
+    label: "FCC Brno · Po–Pá 06:00–14:00 · mimo svátky",
+    status: "confirmed",
+    note: "Provozní čas potvrzen vlastníkem."
   }),
   BIO: Object.freeze({
     label: "BIO Brno · výsyp nepotvrzen",
@@ -212,11 +213,12 @@ function assignStop(vehicle, stop) {
   }
 }
 
-function operatingWindow(wasteType) {
+function operatingWindow(wasteType, routeDate) {
+  if (wasteType === "PLAST") return fccOperatingWindow(routeDate);
   return OPERATING_WINDOWS[wasteType] || OPERATING_WINDOWS.OSTATNI;
 }
 
-function summarizedWaste(vehicle, waste) {
+function summarizedWaste(vehicle, waste, routeDate) {
   const capacityTons = vehicleCapacity(vehicle, waste.wasteType);
   const loadEquivalent = capacityTons && waste.knownWeightTons > 0
     ? rounded(waste.knownWeightTons / capacityTons, 2)
@@ -228,11 +230,11 @@ function summarizedWaste(vehicle, waste) {
     capacityKnown: Boolean(capacityTons),
     loadEquivalent,
     estimatedDumpCount: loadEquivalent ? Math.max(1, Math.ceil(loadEquivalent - 1e-9)) : null,
-    operatingWindow: operatingWindow(waste.wasteType)
+    operatingWindow: operatingWindow(waste.wasteType, routeDate)
   };
 }
 
-function summarizedVehicle(vehicle) {
+function summarizedVehicle(vehicle, routeDate) {
   return {
     code: vehicle.code,
     registration: vehicle.registration,
@@ -243,7 +245,7 @@ function summarizedVehicle(vehicle) {
     knownWeightTons: rounded(vehicle.knownWeightTons),
     unknownWeightStopCount: vehicle.unknownWeightStopCount,
     wasteSummaries: [...vehicle.waste.values()]
-      .map((waste) => summarizedWaste(vehicle, waste))
+      .map((waste) => summarizedWaste(vehicle, waste, routeDate))
       .sort((left, right) => WASTE_ORDER.indexOf(left.wasteType) - WASTE_ORDER.indexOf(right.wasteType)),
     stops: vehicle.stops.map((stop) => ({ ...stop }))
   };
@@ -328,7 +330,7 @@ export function calculateCollectionRoutesReadonlyPlan({
   if (unknownService) blockers.push(`${unknownService} stanovišť používá nepotvrzený objem nádoby, takže chybí čas obsluhy.`);
   for (const wasteType of WASTE_ORDER) {
     if (!presentWasteTypes.has(wasteType)) continue;
-    const window = operatingWindow(wasteType);
+    const window = operatingWindow(wasteType, routeDate || dateInfo.routeDate);
     if (window.status === "blocked") blockers.push(`${WASTE_LABELS[wasteType] || wasteType}: ${window.note}`);
     const capacityMissing = availableVehicles.some((vehicle) => !vehicleCapacity(vehicle, wasteType));
     if (capacityMissing) blockers.push(`${WASTE_LABELS[wasteType] || wasteType}: chybí potvrzená hmotnostní kapacita vozidel.`);
@@ -351,7 +353,7 @@ export function calculateCollectionRoutesReadonlyPlan({
     routeDate: cleanString(routeDate || dateInfo?.routeDate),
     dateInfo: { ...dateInfo },
     totals,
-    vehicles: vehicles.map(summarizedVehicle),
+    vehicles: vehicles.map((vehicle) => summarizedVehicle(vehicle, routeDate || dateInfo.routeDate)),
     blockers: unique(blockers),
     limitations: [
       "Čas znamená pouze čistou obsluhu nádob; neobsahuje přejezdy, výsypy, přestávky ani dopravní rezervu.",
