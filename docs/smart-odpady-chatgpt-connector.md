@@ -60,7 +60,7 @@ OAuth ukládá jen SHA-256 hashe náhodných neprůhledných tokenů. Access tok
 
 ## Nasazení a kontrola
 
-Vše běží v existující cloudové aplikaci. Není potřeba nový secret ani binding. Idempotentní inicializace vytváří pouze vlastní tabulky `smart_connector_*` v existujícím `DB_CORE`; nepřevádí obchodní data ani nemění práva uživatelů. Původní `/mcp`, `/authorize`, `/oauth/token` a globální metadata patří Forpsi a zůstávají zachována.
+Vše běží v existující cloudové aplikaci. Není potřeba nový secret ani binding. Idempotentní inicializace konektoru vytváří vlastní tabulky `smart_connector_*` v existujícím `DB_CORE`; nepřevádí obchodní data ani nemění práva uživatelů. Osobní kontroly oznámení používají samostatnou tabulku `notification_reviews` v existujícím `DB_MESSAGES` podle migrace `migrations/modular/messages/0011_notification_reviews.sql`. Tabulka se může idempotentně vytvořit při prvním platném oprávněném zápisu ke skutečně existujícímu oznámení. Čtení ji nevytváří. Komunikace používá existující tabulky a novou migraci nepotřebuje. Původní `/mcp`, `/authorize`, `/oauth/token` a globální metadata patří Forpsi a zůstávají zachována.
 
 ```sh
 npm run test:smart-connector
@@ -73,3 +73,46 @@ npm run build
 Generovaný katalog je součástí repozitáře. Při změně API spusťte `node scripts/generate-smart-connector-catalog.mjs`. CI a build používají `--check`, takže nový endpoint nelze tiše vynechat. Všechny konektorové testy běží i ve stávajícím produkčním deploy guardu. Nasazení probíhá přes existující Cloudflare Git integration z aktuální čisté větve `main` a `scripts/pages-cloud-build.mjs`; guard se neobchází.
 
 Po nasazení ověřte metadata, MCP initialize/tools/list, odmítnutí neoprávněného tools/call a skutečné OAuth připojení. Úspěšný build sám o sobě nedokazuje přihlášení konkrétního uživatele. Integrační testy zápisu používají izolovanou SQLite databázi, nikoli produkční obchodní záznamy.
+
+## Zápis v Komunikaci a Oznámeních
+
+Od verze 0.1.912 konektor zpřístupňuje také provozní zpracování nespárovaných odpovědí a osobní kontroly oznámení. Všechny níže uvedené PATCH operace patří do `smart_odpady_write`, vyžadují `smart:write` a jedinečné `requestId`. Současně se kontroluje aktuální aktivní uživatel a aplikační oprávnění. Zápisy přijímají pouze JSON, vyžadují vlastní Origin a odmítají neznámá pole.
+
+### Komunikace: nespárované odpovědi
+
+| Operace | Vstup a výsledek |
+| --- | --- |
+| `GET /api/communication/unmatched-replies` | `status`: `manual_queue` (výchozí), `reviewed` nebo `all`; `limit`: 1–100 (výchozí 50); `offset`: 0–100000. Vrací `items`, `total`, `limit`, `offset`, `nextOffset`. |
+| `GET /api/communication/unmatched-replies/{id}` | Vrací `item`, jeho `updatedAt` a bezpečně omezený `lastReview` s poslední poznámkou, autorem a časem kontroly. |
+| `PATCH /api/communication/unmatched-replies/{id}` | Vyžaduje `expectedUpdatedAt` z aktuálního načtení a alespoň jednu skutečnou změnu nebo poznámku. Vrací uložený `item` a `auditId`. |
+
+Čtení vyžaduje `settings:view`, zápis současně `settings:view` a `settings:manage`. Před mutací se oprávnění znovu ověří v živém adresáři; výpadek adresáře nepovolí náhradní identitu.
+
+Povolená pole PATCH:
+
+- `expectedUpdatedAt`: poslední načtená hodnota `item.updatedAt`; chybějící hodnota vrací 428 a zastaralá 409.
+- `assignedToUserId`: ID aktivního uživatele z adresáře; `null` ruší přiřazení. Jméno doplní server.
+- `status`: `manual_queue` nebo `reviewed`. Přechod do `reviewed` vyžaduje neprázdnou `note`.
+- `note`: poznámka do 2000 znaků.
+
+Změna fronty a její auditní událost se ukládají atomicky v `DB_MESSAGES`. Souběžně zastaralý zápis se odmítne a nevytvoří falešný audit. Původní přijatá zpráva, důvod nespárování a provider data se nepřepisují. Konektor neodhaluje `raw_payload` ani neotevírá poskytovatelské webhooky. Označení `reviewed` eviduje lidské posouzení; automaticky zprávu nepáruje a nic neodesílá.
+
+### Oznámení: vlastní kontrola a poznámka
+
+| Operace | Vstup a výsledek |
+| --- | --- |
+| `GET /api/notifications/{id}/review` | Vrací vlastní `review` přihlášeného uživatele. Bez uložené kontroly vrací `reviewed: false`, prázdnou poznámku a `revision: 0`. Oznámení musí existovat. |
+| `PATCH /api/notifications/{id}/review` | Vyžaduje `expectedRevision` a alespoň `reviewed` nebo `note`. Vrací uloženou vlastní `review`. |
+| `GET /api/notifications` | U každé položky vrací také vlastní `review`; původní filtry a stránkování zůstávají platné. |
+
+Čtení vyžaduje `reports:view`, zápis navíc `reports:edit`. Platí také původní omezení centrálních oznámení na role `admin`, `management` a `kancelar`. Samotné právo číst nezakládá právo zapisovat.
+
+Povolená pole PATCH:
+
+- `expectedRevision`: nezáporné celé číslo z posledního načtení, pro první kontrolu `0`. Souběžně změněná revize vrací 409.
+- `reviewed`: skutečná logická hodnota `true` nebo `false`.
+- `note`: text do 2000 znaků; prázdný řetězec poznámku vymaže.
+
+Identitu autora určuje přihlášení; tělo nesmí obsahovat `userId`. Každý uživatel má vlastní kontrolu a poznámku. Vynechaná pole se zachovají. Změny nezasahují do `notification_logs`, stavu doručení, příjemců, počtu pokusů ani obsahu zprávy a nespouštějí opětovné odeslání. Při nejistém výsledku nejprve načtěte vlastní kontrolu; při opakování téhož MCP požadavku zachovejte stejné `requestId`.
+
+Testy obou oblastí pokrývají skutečné uložení a následné načtení v izolované SQLite databázi, oprávnění, odmítnutí cizího Origin, konflikt revizí, izolaci osobních kontrol a atomický audit. Integrační test navíc provádí oba zápisy i čtení přes skutečnou OAuth/MCP transportní vrstvu a ověřuje idempotentní opakování. Testování neposílá zprávy ani nemění produkční záznamy.

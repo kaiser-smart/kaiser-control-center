@@ -1,5 +1,6 @@
 import { isFullAccessRole, normalizeRole } from "../../src/permissions.js";
 import { getCoreDatabase, getMessagesDatabase } from "./databases.js";
+import { emptyNotificationReview, notificationReviewsForUser } from "./notification-review-store.js";
 
 const CHANNELS = new Set(["email", "sms", "rcs_sms_auto_fallback"]);
 const STATUSES = new Set(["sent", "not_sent", "pending", "failed"]);
@@ -291,7 +292,7 @@ function rowToNotification(row) {
   };
 }
 
-export async function listNotifications(env, params) {
+export async function listNotifications(env, params, userId = "") {
   const db = notificationsDatabase(env, true);
   const filters = normalizeFilters(params);
   const columns = await notificationLogColumns(db);
@@ -359,11 +360,16 @@ export async function listNotifications(env, params) {
   const absenceById = new Map(absenceRows.map((row) => [cleanString(row.id), row]));
   const enrichedRows = rows.map((row) => ({
     ...row,
-    ...(absenceById.get(cleanString(row.related_entity_id)) || {})
+    ...(absenceById.get(cleanString(row.related_entity_id)) || {}),
+    id: row.id
   }));
+  const reviews = await notificationReviewsForUser(env, rows.map((row) => row.id), userId);
 
   return {
-    items: enrichedRows.map(rowToNotification),
+    items: enrichedRows.map((row) => ({
+      ...rowToNotification(row),
+      ...(userId ? { review: reviews.get(row.id) || emptyNotificationReview(row.id, userId) } : {})
+    })),
     total: Number(countResult?.total || 0),
     page: filters.page,
     pageSize: filters.pageSize,

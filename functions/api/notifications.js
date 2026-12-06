@@ -27,7 +27,7 @@ export async function onRequestGet({ request, env }) {
 
   try {
     const url = new URL(request.url);
-    const result = await listNotifications(env, url.searchParams);
+    const result = await listNotifications(env, url.searchParams, user.id);
     return json({ ...result, apiStatus: "ready" });
   } catch (error) {
     return notificationsError(error);
