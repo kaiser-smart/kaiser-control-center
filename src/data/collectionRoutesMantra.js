@@ -160,7 +160,7 @@ Papír:
 Hamburger Recycling CZ s.r.o., Pratecká 788/12, 620 00 Brno-Tuřany. Interně uvedený provoz 6:00–14:30, ve svátky nepracuje. Před ostrou trasou ověř platný provozní kalendář.
 
 Plast:
-FCC Česká republika, provozovna Brno, Líšeňská 2755/35, 636 00 Brno. Vjezd nákladních vozidel z ulice Křtinská. Interní a veřejně uvedená provozní doba jsou nyní v rozporu. Dokud administrátor nepotvrdí smluvní čas, jde o blokaci ostré trasy.
+FCC Česká republika, provozovna Brno, Líšeňská 2755/35, 636 00 Brno. Vjezd nákladních vozidel z ulice Křtinská. Vlastníkem potvrzený provozní čas: pouze pracovní dny pondělí–pátek 6:00–14:00, časové pásmo Europe/Prague. V sobotu, neděli a ve všech českých státních i ostatních svátcích je zavřeno. Výsyp musí být naplánovaný do tohoto okna; potvrzení času neznamená fyzické ověření vjezdu.
 
 BIO Blansko:
 Kompostárna Fertia, Blansko. Jiné výsypné místo pro BIO Blansko není schválené.
