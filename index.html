@@ -14,12 +14,13 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="SMART ODPADY" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <base href="/" />
     <script>
       const pathParts = location.pathname.split("/").filter(Boolean);
       const basePath = location.hostname.endsWith("github.io") && pathParts.length > 0
         ? `/${pathParts[0]}/`
         : "/";
-      document.write(`<base href="${basePath}">`);
+      document.querySelector("base").href = basePath;
     </script>
     <link rel="icon" href="favicon.ico?v=kaiser-original-2" sizes="16x16 32x32 48x48 64x64" />
     <link rel="icon" type="image/svg+xml" href="favicon.svg?v=kaiser-original-2" sizes="any" />

@@ -17,6 +17,7 @@ on:
       - 'index.html'
       - 'scripts/customer-directory-*.mjs'
       - 'scripts/build.mjs'
+      - 'scripts/pwa.test.mjs'
       - 'scripts/receivables-ui-source.mjs'
       - 'scripts/receivables-ui-source.test.mjs'
       - 'scripts/receivables-finance-ui.test.mjs'
