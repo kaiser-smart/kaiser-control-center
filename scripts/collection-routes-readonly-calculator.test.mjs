@@ -1,3 +1,4 @@
+import "./collection-route-fcc-schedule.test.mjs";
 import assert from "node:assert/strict";
 import {
   calculateCollectionRoutesReadonlyPlan,
@@ -45,10 +46,10 @@ assert.equal(calculation.sendsNotifications, false);
 
 const wasteSummaries = calculation.vehicles.flatMap((vehicle) => vehicle.wasteSummaries);
 assert.ok(wasteSummaries.some((waste) => waste.wasteType === "SKO" && waste.capacityKnown));
-assert.ok(wasteSummaries.some((waste) => waste.wasteType === "PLAST" && waste.operatingWindow.status === "blocked"));
+assert.ok(wasteSummaries.some((waste) => waste.wasteType === "PLAST" && waste.operatingWindow.status === "confirmed"));
 assert.ok(wasteSummaries.some((waste) => waste.wasteType === "BIO" && !waste.capacityKnown));
 assert.ok(calculation.blockers.some((message) => message.includes("Fertia")));
-assert.ok(calculation.blockers.some((message) => message.includes("Interní a veřejná provozní doba")));
+assert.ok(!calculation.blockers.some((message) => message.includes("Interní a veřejná provozní doba")));
 assert.ok(calculation.limitations.some((message) => message.includes("Neurčuje pořadí ulic ani optimální trasu")));
 assert.deepEqual(
   calculation,
