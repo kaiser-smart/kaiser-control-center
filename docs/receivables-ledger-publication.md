@@ -188,3 +188,7 @@ each update from the bounded JSON page and look up its target by index, rather
 than scan the full ledger once for every JSON row. Customer lookups use the same
 predicates. This changes query planning only: the atomic batch, source-version
 CAS, lease ownership, financial validation and durable cursor are unchanged.
+
+The summary review deduplication and customer association use the same partial
+source-ID index predicates. The customer predicates stay in the LEFT JOIN ON
+clause so reviews without an assigned customer remain visible in the totals.

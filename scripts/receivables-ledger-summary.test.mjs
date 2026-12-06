@@ -6,15 +6,20 @@ import { getReceivablesLedgerTotals, getReceivablesCustomerTotals, receivablesTo
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec('CREATE TABLE receivable_invoices (id TEXT, customer_id TEXT, currency TEXT, open_amount REAL, due_date TEXT, status TEXT, visto_invoice_id TEXT)');
-  sqlite.exec('CREATE TABLE receivable_customers (id TEXT PRIMARY KEY, visto_company_id TEXT UNIQUE)');
+  sqlite.exec('CREATE TABLE receivable_invoices (id TEXT PRIMARY KEY, customer_id TEXT, currency TEXT, open_amount REAL, due_date TEXT, status TEXT, visto_invoice_id TEXT)');
+  sqlite.exec('CREATE TABLE receivable_customers (id TEXT PRIMARY KEY, visto_company_id TEXT)');
+  sqlite.exec(`CREATE UNIQUE INDEX idx_receivable_invoices_visto_invoice ON receivable_invoices(visto_invoice_id)
+    WHERE visto_invoice_id IS NOT NULL AND visto_invoice_id <> '';
+    CREATE UNIQUE INDEX idx_receivable_customers_visto_company ON receivable_customers(visto_company_id)
+    WHERE visto_company_id IS NOT NULL AND visto_company_id <> '';
+    CREATE INDEX idx_receivable_invoices_customer_status ON receivable_invoices(customer_id,status,due_date);`);
   sqlite.exec(readFileSync(new URL('../migrations/modular/core/0011_receivable_ledger_publications.sql', import.meta.url), 'utf8'));
   const bindings = [];
   const db = { prepare(sql) {
     let values = [];
     return { bind(...args) { values = args; bindings.push(args.length); return this; },
-      async all() { return { results: sqlite.prepare(sql).all(...values) }; },
-      async first() { return sqlite.prepare(sql).get(...values) || null; }
+      async all() { if (db.inspectQuery) db.inspectQuery(sql, values); return { results: sqlite.prepare(sql).all(...values) }; },
+      async first() { if (db.inspectQuery) db.inspectQuery(sql, values); return sqlite.prepare(sql).get(...values) || null; }
     };
   }};
   const add = (...values) => sqlite.prepare('INSERT INTO receivable_invoices VALUES (?,?,?,?,?,?,?)').run(...values.slice(0, 6), values[6] || values[0]);
@@ -31,6 +36,62 @@ function fixture() {
   }
   return { sqlite, db, add, bindings, customer, publication, review };
 }
+
+test('33k ledger review coverage uses source-ID indexes and preserves all financial and review boundaries', async () => {
+  const { sqlite, db, publication, review } = fixture();
+  try {
+    sqlite.exec(`BEGIN;
+      WITH RECURSIVE n(v) AS(VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4000)
+      INSERT INTO receivable_customers(id,visto_company_id) SELECT 'c'||v,'company-'||v FROM n;
+      WITH RECURSIVE n(v) AS(VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<33000)
+      INSERT INTO receivable_invoices(id,customer_id,currency,open_amount,due_date,status,visto_invoice_id)
+      SELECT 'core-'||v,'c'||(v%4000+1),CASE WHEN v%2=0 THEN 'CZK' ELSE 'EUR' END,
+        CASE WHEN v BETWEEN 101 AND 200 THEN 0 WHEN v%2=0 THEN 100 ELSE 25 END,'2026-12-01',
+        CASE WHEN v<=100 THEN 'needs_review' WHEN v<=200 THEN 'paid' ELSE 'unpaid' END,'source-invoice-'||v FROM n;
+      COMMIT;`);
+    publication('current', 'previous');
+    for (let n=1; n<=100; n++) review('current', n, `source-invoice-${n}`, `company-${n%4000+1}`);
+    for (let n=101; n<=150; n++) review('previous', n, `source-invoice-${n}`, 'company-1');
+    for (let n=151; n<=300; n++) review('previous', n, `new-${n}`, 'company-1');
+    for (let n=301; n<=450; n++) review('current', n, `new-${n-150}`, 'company-2');
+    for (let n=451; n<=500; n++) review('current', n, `extra-${n}`, 'company-1');
+    for (let n=501; n<=520; n++) review('previous', n, `unassigned-${n}`, 'unmapped-company');
+    for (let n=521; n<=530; n++) review('current', n, null, null);
+    for (let n=531; n<=540; n++) review('previous', n, null, 'company-1');
+    for (let n=541; n<=552; n++) review('obsolete', n, `obsolete-${n}`, 'company-1');
+    sqlite.exec('ANALYZE');
+    const beforeChanges = sqlite.prepare('SELECT total_changes() count').get().count;
+    const reviewedPlans = [];
+    db.inspectQuery = (sql, values) => {
+      if (!sql.includes('WITH publication_reviews')) return;
+      const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values).map(row=>row.detail).join('\n');
+      assert.match(plan, /SEARCH i USING (?:COVERING )?INDEX idx_receivable_invoices_visto_invoice \(visto_invoice_id=\?\)/);
+      assert.doesNotMatch(plan, /SCAN i(?:\s|$)/, 'no full ledger scan per publication review');
+      assert.doesNotMatch(plan, /SCAN c(?:\s|$)/, 'no full customer scan per unassigned review');
+      if (!values.length) {
+        assert.match(plan, /SEARCH c USING (?:COVERING )?INDEX idx_receivable_customers_visto_company \(visto_company_id=\?\) LEFT-JOIN/);
+      }
+      reviewedPlans.push(plan);
+    };
+    const global = await getReceivablesLedgerTotals(db, '2026-12-06');
+    assert.equal(global.invoiceCount, 32800, 'paid and review money remains outside verified subtotals');
+    assert.equal(global.reviewInvoiceCount, 340, 'CORE reviews own their state; current diagnostics win and obsolete ones stay excluded');
+    assert.equal(global.unassignedReviewInvoiceCount, 30, 'LEFT JOIN retains unresolved companies and distinct missing-ID rows');
+    assert.equal(global.complete, false); assert.equal(global.totalOpen, null); assert.equal(global.totalOverdue, null);
+    assert.equal(global.byCurrency.find(row=>row.currency==='CZK').totalOpen, 1640000);
+    assert.equal(global.byCurrency.find(row=>row.currency==='EUR').totalOpen, 410000);
+    const customers = await getReceivablesCustomerTotals(db, ['c1','c2','c4000'], '2026-12-06');
+    assert.equal(customers.get('c1').reviewInvoiceCount, 60); assert.equal(customers.get('c1').totalOpen, null);
+    assert.equal(customers.get('c1').byCurrency[0].totalOpen, 800);
+    assert.equal(customers.get('c2').reviewInvoiceCount, 151, 'current publication ownership overrides previous customer assignment');
+    assert.equal(customers.get('c2').totalOpen, null); assert.equal(customers.get('c2').byCurrency[0].totalOpen, 200);
+    assert.equal(customers.get('c4000').reviewInvoiceCount, 0); assert.equal(customers.get('c4000').complete, true);
+    assert.equal(customers.get('c4000').currency, 'EUR'); assert.equal(customers.get('c4000').totalOpen, 200);
+    assert.equal(reviewedPlans.length, 2, 'both global and customer queries use the indexed plan');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) count FROM receivable_ledger_publication_reviews').get().count, 552);
+    assert.equal(sqlite.prepare('SELECT total_changes() count').get().count, beforeChanges, 'summary reads never mutate evidence');
+  } finally { sqlite.close(); }
+});
 
 test('whole-ledger sums cover more than 5000 rows and never combine currencies', async () => {
   const {db,add} = fixture();
