@@ -1,5 +1,8 @@
 import { capacityState, estimateDaysToFull } from "./database-capacity.js";
 import {
+  COLLECTION_ARCHIVE_REFRESH_CEILING, COLLECTION_ROUTES_REFRESH_MAX_BYTES
+} from "./collection-routes-refresh-capacity.js";
+import {
   getArchiveDatabase,
   getAuditDatabase,
   getCoreDatabase,
@@ -67,14 +70,15 @@ async function pageStats(db) {
   };
 }
 
-async function priorSamples(auditDb, domain, nowIso) {
+async function priorSamples(auditDb, domain, nowIso, databaseId) {
   const result = await auditDb.prepare(`
     SELECT size_bytes AS sizeBytes, recorded_at AS recordedAt
     FROM database_capacity_snapshots
     WHERE database_domain = ?
       AND recorded_at >= datetime(?, '-25 hours')
+      AND (? IS NULL OR database_id = ?)
     ORDER BY recorded_at ASC
-  `).bind(domain, nowIso).all();
+  `).bind(domain, nowIso, databaseId ?? null, databaseId ?? null).all();
   return result.results || [];
 }
 
@@ -157,7 +161,11 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
   const auditDb = getAuditDatabase(env);
   const results = [];
 
-  for (const definition of DATABASES) {
+  const dedicated = env.DB_COLLECTION_ARCHIVE && env.COLLECTION_ARCHIVE_DATABASE_ID ? [{
+    domain: "collection-archive", name: "SMART_ODPADY_COLLECTION_ARCHIVE",
+    id: env.COLLECTION_ARCHIVE_DATABASE_ID, get: () => env.DB_COLLECTION_ARCHIVE
+  }] : [];
+  for (const definition of [...DATABASES, ...dedicated]) {
     if (definition.domain === "legacy" && !legacyProbeDue) {
       results.push({
         ok: true,
@@ -173,12 +181,21 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
       const db = definition.get(env);
       const [pages, history, tables, indexes] = await Promise.all([
         pageStats(db),
-        priorSamples(auditDb, definition.domain, recordedAt),
+        priorSamples(auditDb, definition.domain, recordedAt, definition.domain === "collection-archive" ? definition.id : null),
         objectStats(db, definition.domain),
         indexInventory(db)
       ]);
-      const state = capacityState(pages.sizeBytes);
       const samples = [...history, { recordedAt, sizeBytes: pages.sizeBytes }];
+      const dedicatedArchive = definition.domain === "collection-archive";
+      const ceiling = dedicatedArchive ? COLLECTION_ARCHIVE_REFRESH_CEILING : undefined;
+      const state = capacityState(pages.sizeBytes, ceiling);
+      const projectedCeiling = dedicatedArchive ? ceiling - 6 * COLLECTION_ROUTES_REFRESH_MAX_BYTES : undefined;
+      const estimatedDaysToFull = estimateDaysToFull(samples, projectedCeiling);
+      if (dedicatedArchive) {
+        state.level = pages.sizeBytes >= projectedCeiling ? "blocked"
+          : pages.sizeBytes >= 6_500_000_000 || (estimatedDaysToFull !== null && estimatedDaysToFull < 3) ? "critical"
+          : pages.sizeBytes >= 5_500_000_000 ? "warning" : "ok";
+      }
       const firstSize = Number(samples[0]?.sizeBytes || pages.sizeBytes);
       const snapshot = {
         id: id("capacity-snapshot"),
@@ -189,7 +206,7 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
         ...pages,
         ...state,
         growthBytes24h: pages.sizeBytes - firstSize,
-        estimatedDaysToFull: estimateDaysToFull(samples)
+        estimatedDaysToFull
       };
       await persistSnapshot(auditDb, snapshot, [...tables, ...indexes]);
       results.push({ ok: true, ...snapshot, objectCount: tables.length + indexes.length });

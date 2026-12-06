@@ -20,6 +20,9 @@ VISTOS_PAYMENT_WRITE_ENABLED = "false"
 VISTOS_JOB_EXECUTION_ENABLED = "false"
 D1_CAPACITY_BLOCK_BULK_WRITES = "true"
 COLLECTION_ROUTES_BOUNDED_REFRESH_ENABLED = "true"
+COLLECTION_ARCHIVE_MODE = "copying"
+COLLECTION_ARCHIVE_MIGRATION_ID = "collection-archive-20261206-v1"
+COLLECTION_ARCHIVE_DATABASE_ID = "e5dc0e36-e009-4dfc-86b1-beb8631fc83d"
 COLLECTION_ROUTES_ADDRESS_PLACE_GEOCODING_ENABLED = "true"
 ALLOWED_EMAIL_DOMAIN = "kaiserservis.cz"
 APP_ENV = "production"
@@ -52,6 +55,11 @@ database_name = "SMART_ODPADY_AUDIT"
 database_id = "b10566be-ebb1-414c-beab-eac03f1a909b"
 binding = "DB_ARCHIVE"
 database_name = "SMART_ODPADY_ARCHIVE"
+
+[[env.production.d1_databases]]
+database_id = "e5dc0e36-e009-4dfc-86b1-beb8631fc83d"
+binding = "DB_COLLECTION_ARCHIVE"
+database_name = "SMART_ODPADY_COLLECTION_ARCHIVE"
 
 [[env.production.d1_databases]]
 database_id = "756d7ab4-515a-48ce-a9d7-e77614be4b04"

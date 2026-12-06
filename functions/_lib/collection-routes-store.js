@@ -1,5 +1,6 @@
 import { assertCollectionRoutesRefreshCapacity } from "./collection-routes-refresh-capacity.js";
 import { getModuleDatabase } from "./databases.js";
+import { getCollectionArchiveDatabase } from "./collection-archive-storage.js";
 const VISTOS_NOT_CONFIGURED_MESSAGE = "Vistos API není nakonfigurováno";
 export const COLLECTION_ROUTES_MANUAL_IMPORT_MAX_FILE_SIZE_BYTES = 1024 * 1024;
 const COLLECTION_ROUTES_VISTOS_MAX_ROWS = 1000;
@@ -620,7 +621,8 @@ function nowIso() {
 }
 
 function collectionRoutesDatabase(env, required = false) {
-  const db = getModuleDatabase(env, { moduleName: "collection-routes-store", allowedDomains: ["archive","core"], defaultDomain: "archive", required: false });
+  const archive = getCollectionArchiveDatabase(env, { required: false });
+  const db = getModuleDatabase({ ...env, DB_ARCHIVE: archive }, { moduleName: "collection-routes-store", allowedDomains: ["archive","core"], defaultDomain: "archive", required: false });
 
   if (!db && required) {
     throw new CollectionRoutesStoreError(

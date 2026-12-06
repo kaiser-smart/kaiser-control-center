@@ -19,6 +19,8 @@ import {
 
 const TEST_DB_BINDING = "COLLECTION_ROUTES_TEST_DB";
 const DOCUMENT_BUCKET_BINDING = "SMART_ODPADY_DOCUMENTS";
+const DAILY_DRAFT_PREPARATION_RULE = "collection-routes-daily-draft-preparation-phase1b";
+const DAILY_DRAFT_PREPARATION_RUNNER = "collection-routes-daily-draft-preparation-15m";
 export const COLLECTION_DAILY_ROUTE_SCOPE_PRODUCTION = "production";
 export const COLLECTION_DAILY_ROUTE_SCOPE_TEST = "test";
 export const COLLECTION_DAILY_ROUTE_TEST_MODE_STATIONARY_FIELD = "stationary-field-test";
@@ -1042,6 +1044,104 @@ function collectionDailyRouteStopInsertStatements(db, {
   `).bind(...valueChunk.flat()));
 }
 
+function buildCollectionDailyRouteDraft(db, { user, requestedTitle, automationMetadata, preview, routeKey, sourceRows }) {
+  const runId = randomId("collection-daily-route");
+  const createdAt = nowIso();
+  const { scope, testMode } = preview;
+  const stationaryFieldTest = testMode === COLLECTION_DAILY_ROUTE_TEST_MODE_STATIONARY_FIELD;
+  const actorId = cleanString(user?.id);
+  const actorName = cleanString(user?.name || user?.email || user?.phone);
+  if (stationaryFieldTest && !actorId) {
+    throw new CollectionDailyRoutesError(
+      "Přihlášenému terénnímu testerovi chybí jednoznačné uživatelské ID.",
+      409,
+      "collection_daily_route_field_tester_id_missing"
+    );
+  }
+  const testerAddressingName = stationaryFieldTest
+    ? cleanString(userDynamicVariablesForAi(user).user_first_name_friendly_vocative)
+    : "";
+  const title = cleanString(requestedTitle) || (stationaryFieldTest
+    ? `Stacionární TEST GPS · ${preview.dateInfo.routeDate} · Firma test 501`
+    : `${preview.dateInfo.dayLabel} ${preview.dateInfo.routeDate} · ${preview.vehicle.label}`);
+  const runInsert = db.prepare(`
+    INSERT INTO collection_daily_route_runs (
+      id, route_key, source_batch_id, source_mode, route_date, route_day_code, route_week_mode,
+      vehicle_code, vehicle_registration, vehicle_label, title, status, stop_count, excluded_count,
+      metadata_json, created_by_user_id, created_by_name, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    runId,
+    routeKey,
+    preview.sourceBatchId,
+    preview.sourceMode,
+    preview.dateInfo.routeDate,
+    preview.dateInfo.dayCode,
+    preview.dateInfo.weekMode,
+    preview.vehicle.code,
+    preview.vehicle.registration,
+    preview.vehicle.label,
+    title,
+    preview.eligibleCount,
+    preview.excludedCount,
+    jsonString({
+      dataScope: scope,
+      testMode,
+      sourceBatchCreatedAt: preview.sourceBatchCreatedAt,
+      selectedCount: preview.selectedCount,
+      excludedRows: preview.excludedRows.map((row) => ({ sourceRowId: row.sourceRowId, reason: row.reason })),
+      automation: safeAutomationMetadata(automationMetadata),
+      ...(stationaryFieldTest ? {
+        fieldTestSourceId: COLLECTION_DAILY_ROUTE_FIELD_TEST_SOURCE_ID,
+        fieldTesterUserId: actorId,
+        fieldTesterName: actorName,
+        fieldTesterRole: normalizeRole(user?.role),
+        fieldTesterAddressingName: testerAddressingName,
+        scheduleBypassedForPhysicalTest: true,
+        scheduleBypassReason: "Fyzický GPS test tabletu; uložený svozový den stanoviště se nemění.",
+        createsOperationalRoute: false,
+        sendsNotifications: false
+      } : {})
+    }),
+    actorId,
+    actorName,
+    createdAt,
+    createdAt
+  );
+  const stopInserts = collectionDailyRouteStopInsertStatements(db, {
+    preview,
+    sourceRows,
+    runId,
+    createdAt
+  });
+  const createdEvent = {
+    runId, actorId, actorName, createdAt, testMode,
+    sourceBatchId: preview.sourceBatchId,
+    stopCount: preview.eligibleCount,
+    excludedCount: preview.excludedCount
+  };
+  return { runId, statements: [runInsert, ...stopInserts], createdEvent };
+}
+
+function collectionDailyRouteCreatedEvent(db, event) {
+  const { runId, actorId, actorName, createdAt, ...payload } = event;
+  return db.prepare(`
+    INSERT INTO collection_daily_route_events (
+      id, run_id, event_type, before_status, after_status, idempotency_key,
+      actor_user_id, actor_name, created_at, payload_json
+    ) VALUES (?, ?, 'route_created', '', 'draft', ?, ?, ?, ?, ?)
+    ON CONFLICT(idempotency_key) DO NOTHING
+  `).bind(
+    randomId("collection-daily-event"),
+    runId,
+    `route-created:${runId}`,
+    actorId,
+    actorName,
+    createdAt,
+    jsonString(payload)
+  );
+}
+
 export async function createCollectionDailyRouteDraft(env, user, input = {}) {
   assertManage(user);
   const scope = collectionDailyRouteScope(input.scope);
@@ -1067,7 +1167,6 @@ export async function createCollectionDailyRouteDraft(env, user, input = {}) {
         "collection_daily_route_empty"
       );
     }
-    const routeKey = requestedRouteKey;
     const snapshot = await snapshotForScope(env, user, scope);
     if (snapshot.batch?.id !== preview.sourceBatchId) {
       throw new CollectionDailyRoutesError("Zdrojový snapshot se během uložení změnil. Návrh znovu ověřte.", 409, "collection_daily_route_snapshot_changed");
@@ -1079,93 +1178,11 @@ export async function createCollectionDailyRouteDraft(env, user, input = {}) {
       }
     }
     const sourceRows = new Map(snapshot.rows.map((row) => [cleanString(row.id), row]));
-    const runId = randomId("collection-daily-route");
-    const createdAt = nowIso();
-    const actorId = cleanString(user?.id);
-    const actorName = cleanString(user?.name || user?.email || user?.phone);
-    if (stationaryFieldTest && !actorId) {
-      throw new CollectionDailyRoutesError(
-        "Přihlášenému terénnímu testerovi chybí jednoznačné uživatelské ID.",
-        409,
-        "collection_daily_route_field_tester_id_missing"
-      );
-    }
-    const testerAddressingName = stationaryFieldTest
-      ? cleanString(userDynamicVariablesForAi(user).user_first_name_friendly_vocative)
-      : "";
-    const title = cleanString(input.title) || (stationaryFieldTest
-      ? `Stacionární TEST GPS · ${preview.dateInfo.routeDate} · Firma test 501`
-      : `${preview.dateInfo.dayLabel} ${preview.dateInfo.routeDate} · ${preview.vehicle.label}`);
-    const runInsert = db.prepare(`
-      INSERT INTO collection_daily_route_runs (
-        id, route_key, source_batch_id, source_mode, route_date, route_day_code, route_week_mode,
-        vehicle_code, vehicle_registration, vehicle_label, title, status, stop_count, excluded_count,
-        metadata_json, created_by_user_id, created_by_name, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      runId,
-      routeKey,
-      preview.sourceBatchId,
-      preview.sourceMode,
-      preview.dateInfo.routeDate,
-      preview.dateInfo.dayCode,
-      preview.dateInfo.weekMode,
-      preview.vehicle.code,
-      preview.vehicle.registration,
-      preview.vehicle.label,
-      title,
-      preview.eligibleCount,
-      preview.excludedCount,
-      jsonString({
-        dataScope: scope,
-        testMode,
-        sourceBatchCreatedAt: preview.sourceBatchCreatedAt,
-        selectedCount: preview.selectedCount,
-        excludedRows: preview.excludedRows.map((row) => ({ sourceRowId: row.sourceRowId, reason: row.reason })),
-        automation: safeAutomationMetadata(input.automationMetadata),
-        ...(stationaryFieldTest ? {
-          fieldTestSourceId: COLLECTION_DAILY_ROUTE_FIELD_TEST_SOURCE_ID,
-          fieldTesterUserId: actorId,
-          fieldTesterName: actorName,
-          fieldTesterRole: normalizeRole(user?.role),
-          fieldTesterAddressingName: testerAddressingName,
-          scheduleBypassedForPhysicalTest: true,
-          scheduleBypassReason: "Fyzický GPS test tabletu; uložený svozový den stanoviště se nemění.",
-          createsOperationalRoute: false,
-          sendsNotifications: false
-        } : {})
-      }),
-      actorId,
-      actorName,
-      createdAt,
-      createdAt
-    );
-    const stopInserts = collectionDailyRouteStopInsertStatements(db, {
-      preview,
-      sourceRows,
-      runId,
-      createdAt
+    const { runId, statements, createdEvent } = buildCollectionDailyRouteDraft(db, {
+      user, requestedTitle: input.title, automationMetadata: input.automationMetadata,
+      preview, routeKey: requestedRouteKey, sourceRows
     });
-    const eventInsert = db.prepare(`
-      INSERT INTO collection_daily_route_events (
-        id, run_id, event_type, before_status, after_status, idempotency_key,
-        actor_user_id, actor_name, created_at, payload_json
-      ) VALUES (?, ?, 'route_created', '', 'draft', ?, ?, ?, ?, ?)
-    `).bind(
-      randomId("collection-daily-event"),
-      runId,
-      `route-created:${runId}`,
-      actorId,
-      actorName,
-      createdAt,
-      jsonString({
-        sourceBatchId: preview.sourceBatchId,
-        stopCount: preview.eligibleCount,
-        excludedCount: preview.excludedCount,
-        testMode
-      })
-    );
-    await runCrossDatabaseBatch(env, db, [runInsert, ...stopInserts, eventInsert], {
+    await runCrossDatabaseBatch(env, db, [...statements, collectionDailyRouteCreatedEvent(db, createdEvent)], {
       workflowType: "collection-daily-route-create",
       idempotencyKey: `collection-daily-route-create:${runId}`,
       payload: { runId, stopCount: preview.eligibleCount },
@@ -1175,6 +1192,53 @@ export async function createCollectionDailyRouteDraft(env, user, input = {}) {
   } catch (error) {
     throw dbError(error);
   }
+}
+
+async function commitPreparedCollectionDay(db, routeDate, existing, drafts) {
+  const guardId = randomId("collection-day-preparation");
+  const expected = existing.map(({ id, status, driver_user_id, updated_at, metadata_json }) =>
+    ({ id, status, driver_user_id, updated_at, metadata_json }));
+  try {
+    await db.batch([
+      db.prepare(`
+        INSERT INTO collection_route_mutation_guards (id, matched)
+        SELECT ?, COUNT(*) = ? AND COUNT(*) = COUNT(expected.value)
+        FROM collection_daily_route_runs AS current
+        LEFT JOIN json_each(?) AS expected
+          ON current.id = json_extract(expected.value, '$.id')
+          AND current.status = json_extract(expected.value, '$.status')
+          AND current.driver_user_id = json_extract(expected.value, '$.driver_user_id')
+          AND current.updated_at = json_extract(expected.value, '$.updated_at')
+          AND current.metadata_json = json_extract(expected.value, '$.metadata_json')
+        WHERE current.route_date = ? AND current.vehicle_code IN ('A', 'B', 'C')
+      `).bind(guardId, expected.length, jsonString(expected), routeDate),
+      ...drafts.flatMap((draft) => draft.statements),
+      db.prepare("DELETE FROM collection_route_mutation_guards WHERE id = ?").bind(guardId)
+    ]);
+  } catch (error) {
+    throw dbError(error);
+  }
+}
+
+async function reconcilePreparedCollectionDayAudit(db, existing) {
+  if (!existing.length) return;
+  const result = await db.prepare(`
+    SELECT run_id FROM collection_daily_route_events
+    WHERE idempotency_key IN (SELECT 'route-created:' || value FROM json_each(?))
+  `).bind(jsonString(existing.map((row) => row.id))).all();
+  const recorded = new Set((result.results || []).map((row) => row.run_id));
+  const missing = existing.filter((row) => !recorded.has(row.id));
+  if (!missing.length) return;
+  await db.batch(missing.map((row) => collectionDailyRouteCreatedEvent(db, {
+    runId: row.id,
+    actorId: row.created_by_user_id,
+    actorName: row.created_by_name,
+    createdAt: row.created_at,
+    testMode: "",
+    sourceBatchId: row.source_batch_id,
+    stopCount: row.stop_count,
+    excludedCount: row.excluded_count
+  })));
 }
 
 export async function prepareCollectionDailyRouteDraftsAutomation(env, options = {}) {
@@ -1225,45 +1289,60 @@ export async function prepareCollectionDailyRouteDraftsAutomation(env, options =
   const dateResults = [];
   let createdRuns = 0;
   let createdStops = 0;
+  const availableVehicleCodes = COLLECTION_DAILY_ROUTE_VEHICLES.map((vehicle) => vehicle.code);
+  const sourceRows = new Map(snapshot.rows.map((row) => [cleanString(row.id), row]));
 
   for (const routeDate of routeDates) {
     const existingResult = await db.prepare(`
-      SELECT vehicle_code, id, status
+      SELECT id, vehicle_code, status, source_batch_id, created_by_user_id, driver_user_id,
+        created_by_name, created_at, updated_at, stop_count, excluded_count, metadata_json
       FROM collection_daily_route_runs
       WHERE route_date = ? AND vehicle_code IN ('A', 'B', 'C')
     `).bind(routeDate).all();
-    const existingCodes = new Set((existingResult.results || []).map((row) => cleanString(row.vehicle_code)));
-    if (existingCodes.size) {
+    const existing = existingResult.results || [];
+    // Core and audit are separate databases. Recover missing creation events
+    // from the durable route rows if an earlier run lost the audit batch.
+    await reconcilePreparedCollectionDayAudit(db, existing.filter((row) =>
+      row.created_by_user_id === systemUser.id
+      && parseJson(row.metadata_json, {})?.automation?.ruleId === DAILY_DRAFT_PREPARATION_RULE));
+    if (existing.some((row) => {
+      const automation = parseJson(row.metadata_json, {})?.automation;
+      return row.status !== "draft" || row.driver_user_id || row.source_batch_id !== snapshot.batch.id
+        || row.created_by_user_id !== systemUser.id || automation?.ruleId !== DAILY_DRAFT_PREPARATION_RULE
+        || automation.runner !== DAILY_DRAFT_PREPARATION_RUNNER
+        || automation.planVersion !== COLLECTION_ROUTES_READONLY_CALCULATOR_VERSION;
+    })) {
       dateResults.push({
         routeDate,
         status: "skipped",
         reason: "date_already_prepared",
-        message: "Pro tento den už existuje denní trasa. Cloud ji kvůli bezpečnosti nepřepisuje ani nedoplňuje z novějšího snapshotu.",
+        message: "Pro tento den existují trasy, které nelze bezpečně doplnit z aktuálního snapshotu.",
         createdRuns: 0,
         createdStops: 0
       });
       continue;
     }
-    const availableVehicleCodes = COLLECTION_DAILY_ROUTE_VEHICLES.map((vehicle) => vehicle.code);
 
-    const preview = await previewCollectionDailyRoute(env, systemUser, {
-      scope: COLLECTION_DAILY_ROUTE_SCOPE_PRODUCTION,
-      routeDate,
-      vehicleCode: availableVehicleCodes[0],
-      sourceBatchId: snapshot.batch.id
-    });
-    if (!preview.eligibleRows.length) {
+    const existingIds = new Set(existing.map((row) => row.id));
+    const scheduled = await scheduledStopsForDate(db, routeDate);
+    const dateInfo = collectionDailyRouteDateInfo(routeDate);
+    const eligibleRows = snapshot.rows.map((row) => {
+      const runId = scheduled.get(cleanString(row.id)) || "";
+      return eligibility(row, dateInfo, existingIds.has(runId) ? "" : runId);
+    }).filter((row) => row.eligible);
+    if (!eligibleRows.length && !existing.length) {
       dateResults.push({ routeDate, status: "empty", reason: "no_eligible_stops", createdRuns: 0, createdStops: 0 });
       continue;
     }
     const plan = calculateCollectionRoutesReadonlyPlan({
       routeDate,
-      dateInfo: preview.dateInfo,
-      eligibleRows: preview.eligibleRows,
+      dateInfo,
+      eligibleRows,
       sourceRows: snapshot.rows,
       vehicleCodes: availableVehicleCodes
     });
-    if (!plan.vehicles.length) {
+    const vehicles = plan.vehicles.filter((vehicle) => vehicle.stops.length);
+    if (!vehicles.length && !existing.length) {
       dateResults.push({ routeDate, status: "skipped", reason: "no_available_vehicle", createdRuns: 0, createdStops: 0 });
       continue;
     }
@@ -1279,39 +1358,85 @@ export async function prepareCollectionDailyRouteDraftsAutomation(env, options =
       continue;
     }
 
-    let dateCreatedRuns = 0;
-    let dateCreatedStops = 0;
-    for (const vehicle of plan.vehicles.filter((item) => item.stops.length)) {
-      try {
-        const route = await createCollectionDailyRouteDraft(env, systemUser, {
-          scope: COLLECTION_DAILY_ROUTE_SCOPE_PRODUCTION,
-          routeDate,
-          vehicleCode: vehicle.code,
-          sourceBatchId: snapshot.batch.id,
-          sourceRowIds: vehicle.stops.map((stop) => stop.sourceRowId),
-          title: `Automatický návrh · ${preview.dateInfo.dayLabel} ${routeDate} · ${vehicle.label}`,
-          automationMetadata: {
-            ruleId: "collection-routes-daily-draft-preparation-phase1b",
-            runner: "collection-routes-daily-draft-preparation-15m",
-            generatedAt,
-            planVersion: COLLECTION_ROUTES_READONLY_CALCULATOR_VERSION,
-            planStatus: plan.status,
-            blockers: plan.blockers,
-            limitations: plan.limitations
-          }
-        });
-        dateCreatedRuns += 1;
-        dateCreatedStops += Number(route.run?.stopCount || route.stops?.length || 0);
-      } catch (error) {
-        if (error?.code !== "collection_daily_route_already_exists") throw error;
-      }
+    // Older runs committed one vehicle at a time. Resume only when their original
+    // allocation can be reconstructed from the same source and planner version.
+    const plannedIds = new Map(vehicles.map((vehicle) =>
+      [vehicle.code, new Set(vehicle.stops.map((stop) => stop.sourceRowId))]));
+    const storedCounts = new Map();
+    const existingCodes = new Map(existing.map((row) => [row.id, row.vehicle_code]));
+    const matchesAllocation = [...scheduled].every(([sourceRowId, runId]) => {
+      if (!existingIds.has(runId)) return true;
+      storedCounts.set(runId, (storedCounts.get(runId) || 0) + 1);
+      return plannedIds.get(existingCodes.get(runId))?.has(sourceRowId);
+    }) && existing.every((row) => storedCounts.get(row.id) === plannedIds.get(row.vehicle_code)?.size
+      && storedCounts.has(row.id));
+    if (!matchesAllocation) {
+      dateResults.push({
+        routeDate, status: "skipped", reason: "existing_drafts_differ",
+        message: "Uložené zastávky neodpovídají výpočtu ze stejného snapshotu. Rozpracovaný den vyžaduje kontrolu dispečera.",
+        createdRuns: 0, createdStops: 0
+      });
+      continue;
     }
+    const occupiedVehicles = new Set(existingCodes.values());
+    const missingVehicles = vehicles.filter((vehicle) => !occupiedVehicles.has(vehicle.code));
+    if (!missingVehicles.length) {
+      dateResults.push({ routeDate, status: "skipped", reason: "date_already_prepared", createdRuns: 0, createdStops: 0 });
+      continue;
+    }
+
+    const latest = await snapshotForScope(env, null, COLLECTION_DAILY_ROUTE_SCOPE_PRODUCTION);
+    if (latest.batch?.id !== snapshot.batch.id) {
+      throw new CollectionDailyRoutesError("Zdrojový snapshot se během uložení změnil. Přípravu spusťte znovu.", 409, "collection_daily_route_snapshot_changed");
+    }
+    const health = collectionRoutesSnapshotHealth(latest.batch.sourceVerifiedAt || latest.batch.createdAt);
+    if (!health.canCreateDraft) {
+      throw new CollectionDailyRoutesError(health.message, 409, "collection_daily_route_snapshot_stale");
+    }
+
+    const drafts = missingVehicles.map((vehicle) => {
+      const stops = eligibleRows.filter((row) => plannedIds.get(vehicle.code).has(row.sourceRowId));
+      const preview = {
+        scope: COLLECTION_DAILY_ROUTE_SCOPE_PRODUCTION,
+        testMode: "",
+        dateInfo,
+        vehicle: vehicleByCode(vehicle.code),
+        sourceBatchId: snapshot.batch.id,
+        sourceBatchCreatedAt: latest.batch.sourceVerifiedAt || latest.batch.createdAt,
+        sourceMode: snapshot.sourceMode,
+        selectedCount: stops.length,
+        eligibleCount: stops.length,
+        excludedCount: 0,
+        eligibleRows: stops,
+        excludedRows: []
+      };
+      return buildCollectionDailyRouteDraft(db, {
+        user: systemUser,
+        routeKey: `${routeDate}|${vehicle.code}`,
+        preview,
+        sourceRows,
+        requestedTitle: `Automatický návrh · ${dateInfo.dayLabel} ${routeDate} · ${vehicle.label}`,
+        automationMetadata: {
+          ruleId: DAILY_DRAFT_PREPARATION_RULE,
+          runner: DAILY_DRAFT_PREPARATION_RUNNER,
+          generatedAt,
+          planVersion: COLLECTION_ROUTES_READONLY_CALCULATOR_VERSION,
+          planStatus: plan.status,
+          blockers: plan.blockers,
+          limitations: plan.limitations
+        }
+      });
+    });
+    await commitPreparedCollectionDay(db, routeDate, existing, drafts);
+    await db.batch(drafts.map(({ createdEvent }) => collectionDailyRouteCreatedEvent(db, createdEvent)));
+    const dateCreatedRuns = drafts.length;
+    const dateCreatedStops = missingVehicles.reduce((count, vehicle) => count + vehicle.stops.length, 0);
     createdRuns += dateCreatedRuns;
     createdStops += dateCreatedStops;
     dateResults.push({
       routeDate,
-      status: dateCreatedRuns ? "prepared" : "skipped",
-      reason: dateCreatedRuns ? "drafts_created" : "no_new_drafts",
+      status: "prepared",
+      reason: existing.length ? "drafts_resumed" : "drafts_created",
       createdRuns: dateCreatedRuns,
       createdStops: dateCreatedStops,
       planStatus: plan.status,

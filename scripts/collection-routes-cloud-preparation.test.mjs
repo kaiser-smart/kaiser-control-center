@@ -20,6 +20,7 @@ class D1Database {
   constructor(database) { this.database = database; }
   prepare(sql) { return new D1Statement(this.database, sql); }
   async batch(statements) {
+    this.beforeBatch?.(statements);
     this.database.exec("BEGIN");
     try {
       const results = [];
@@ -100,8 +101,23 @@ assert.equal(future.status, 'skipped');
 assert.equal(future.reason, 'snapshot_stale');
 assert.equal(sqlite.prepare('SELECT count(*) AS n FROM collection_daily_route_runs').get().n, 0);
 sqlite.prepare("UPDATE collection_import_batches SET created_at = ? WHERE id = 'batch-phase1b'").run('2026-07-16T08:00:00.000Z');
-const first = await runCollectionDailyRoutePreparationAutomation(env, {
+sqlite.exec(`
+  CREATE TRIGGER fail_second_vehicle BEFORE INSERT ON collection_daily_route_runs
+  WHEN NEW.vehicle_code = 'B'
+  BEGIN SELECT RAISE(ABORT, 'Test interruption while writing the second vehicle'); END;
+`);
+await assert.rejects(runCollectionDailyRoutePreparationAutomation(env, {
   scheduledTime,
+  triggeredBy: "test"
+}), { code: "collection_daily_routes_store_failed" });
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count, 0);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_stops").get().count, 0);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_events").get().count, 0);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_route_mutation_guards").get().count, 0);
+sqlite.exec("DROP TRIGGER fail_second_vehicle");
+
+const first = await runCollectionDailyRoutePreparationAutomation(env, {
+  scheduledTime: scheduledTime + 15 * 60 * 1000,
   cron: "*/15 * * * *",
   triggeredBy: "test"
 });
@@ -113,19 +129,94 @@ assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_rout
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs WHERE status = 'draft'").get().count, 3);
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs WHERE confirmed_at IS NOT NULL OR started_at IS NOT NULL OR completed_at IS NOT NULL").get().count, 0);
 assert.equal(sqlite.prepare("SELECT COUNT(DISTINCT source_row_id) AS count FROM collection_daily_route_stops").get().count, 9);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_events").get().count, 3);
 const metadata = JSON.parse(sqlite.prepare("SELECT metadata_json FROM collection_daily_route_runs ORDER BY vehicle_code LIMIT 1").get().metadata_json);
 assert.equal(metadata.automation.ruleId, "collection-routes-daily-draft-preparation-phase1b");
 assert.equal(metadata.automation.autoConfirmed, false);
 assert.equal(metadata.automation.sendsNotifications, false);
 
 const second = await runCollectionDailyRoutePreparationAutomation(env, {
-  scheduledTime,
+  scheduledTime: scheduledTime + 15 * 60 * 1000,
   cron: "*/15 * * * *",
   triggeredBy: "test"
 });
 assert.equal(second.status, "skipped");
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count, 3);
-assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM module_automation_runs WHERE rule_id = 'collection-routes-daily-draft-preparation-phase1b'").get().count, 1);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM module_automation_runs WHERE rule_id = 'collection-routes-daily-draft-preparation-phase1b'").get().count, 2);
+
+// Model an incomplete day left by the former per-vehicle writer.
+function keepOnlyFirstVehicle() {
+  for (const table of ["collection_daily_route_stops", "collection_daily_route_events"]) {
+    sqlite.exec(`DELETE FROM ${table} WHERE run_id IN (SELECT id FROM collection_daily_route_runs WHERE vehicle_code != 'A')`);
+  }
+  sqlite.exec("DELETE FROM collection_daily_route_runs WHERE vehicle_code != 'A'");
+}
+keepOnlyFirstVehicle();
+const storedRoute = () => sqlite.prepare("SELECT * FROM collection_daily_route_runs WHERE vehicle_code = 'A'").get();
+const storedStops = () => sqlite.prepare("SELECT * FROM collection_daily_route_stops WHERE run_id = ? ORDER BY route_order")
+  .all(storedRoute().id);
+sqlite.exec("UPDATE collection_daily_route_runs SET driver_user_id = 'assigned-driver' WHERE vehicle_code = 'A'");
+const protectedRoute = storedRoute();
+const protectedResult = await prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) });
+assert.equal(protectedResult.createdRuns, 0);
+assert.deepEqual(storedRoute(), protectedRoute);
+sqlite.exec("UPDATE collection_daily_route_runs SET driver_user_id = '' WHERE vehicle_code = 'A'");
+db.beforeBatch = (statements) => {
+  if (!statements[0]?.sql.includes("INSERT INTO collection_route_mutation_guards")) return;
+  delete db.beforeBatch;
+  sqlite.exec("UPDATE collection_daily_route_runs SET driver_user_id = 'concurrent-driver' WHERE vehicle_code = 'A'");
+};
+await assert.rejects(prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) }),
+  { code: "collection_daily_route_concurrent_change" });
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count, 1);
+assert.equal(storedRoute().driver_user_id, "concurrent-driver");
+sqlite.exec("UPDATE collection_daily_route_runs SET driver_user_id = '' WHERE vehicle_code = 'A'");
+const routeBeforeResume = storedRoute();
+const stopsBeforeResume = storedStops();
+sqlite.prepare("UPDATE collection_daily_route_stops SET source_row_id = ? WHERE id = ?").run(
+  sqlite.prepare(`SELECT id FROM collection_import_rows
+    WHERE id NOT IN (SELECT source_row_id FROM collection_daily_route_stops)
+    ORDER BY row_number LIMIT 1`).get().id,
+  stopsBeforeResume[0].id
+);
+const changedAllocation = await prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) });
+assert.equal(changedAllocation.dateResults[0].reason, "existing_drafts_differ");
+assert.equal(changedAllocation.createdRuns, 0);
+sqlite.prepare("UPDATE collection_daily_route_stops SET source_row_id = ? WHERE id = ?")
+  .run(stopsBeforeResume[0].source_row_id, stopsBeforeResume[0].id);
+
+sqlite.exec(`
+  CREATE TRIGGER fail_route_creation_audit BEFORE INSERT ON collection_daily_route_events
+  WHEN NEW.event_type = 'route_created'
+  BEGIN SELECT RAISE(ABORT, 'Test interruption while writing audit events'); END;
+`);
+await assert.rejects(prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) }),
+  /Test interruption while writing audit events/);
+sqlite.exec("DROP TRIGGER fail_route_creation_audit");
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count, 3);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_events").get().count, 1);
+const auditRetry = await prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) });
+assert.equal(auditRetry.createdRuns, 0);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_events").get().count, 3);
+// Restore the legacy incomplete state to assert the normal runner response.
+keepOnlyFirstVehicle();
+const resumed = await runCollectionDailyRoutePreparationAutomation(env, {
+  scheduledTime: scheduledTime + 30 * 60 * 1000,
+  triggeredBy: "test"
+});
+assert.equal(resumed.dateResults[0].reason, "drafts_resumed");
+assert.equal(resumed.createdRuns, 2);
+assert.equal(resumed.createdStops, 9 - stopsBeforeResume.length);
+assert.deepEqual(storedRoute(), routeBeforeResume);
+assert.deepEqual(storedStops(), stopsBeforeResume);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_runs").get().count, 3);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_stops").get().count, 9);
+assert.equal(sqlite.prepare("SELECT COUNT(DISTINCT source_row_id) AS count FROM collection_daily_route_stops").get().count, 9);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM collection_daily_route_events").get().count, 3);
+const repeat = await prepareCollectionDailyRouteDraftsAutomation(env, { now: new Date(scheduledTime) });
+assert.equal(repeat.createdRuns, 0);
+assert.equal(repeat.createdStops, 0);
+assert.equal(repeat.dateResults[0].reason, "date_already_prepared");
 
 console.log("collection routes cloud preparation tests passed");
 

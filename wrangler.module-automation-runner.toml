@@ -14,6 +14,8 @@ MODULE_AUTOMATION_MODE = "dry-run"
 APP_BASE_URL = "https://smart-odpady.ai"
 D1_CAPACITY_BLOCK_BULK_WRITES = "true"
 COLLECTION_ROUTES_BOUNDED_REFRESH_ENABLED = "true"
+COLLECTION_ARCHIVE_MODE = "isolated"
+COLLECTION_ARCHIVE_MIGRATION_ID = "collection-archive-20261206-v1"
 
 [[d1_databases]]
 binding = "DB_CORE"
@@ -34,6 +36,11 @@ database_id = "5abc8fa4-c155-4bf0-9c46-2db73d6d98e0"
 binding = "DB_ARCHIVE"
 database_name = "SMART_ODPADY_ARCHIVE"
 database_id = "b10566be-ebb1-414c-beab-eac03f1a909b"
+
+[[d1_databases]]
+binding = "DB_COLLECTION_ARCHIVE"
+database_name = "SMART_ODPADY_COLLECTION_ARCHIVE"
+database_id = "e5dc0e36-e009-4dfc-86b1-beb8631fc83d"
 
 [[r2_buckets]]
 binding = "R2_ARCHIVE"

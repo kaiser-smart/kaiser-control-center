@@ -9,7 +9,7 @@ function valueOrUnknown(value, fallback = UNKNOWN) {
 
 export const versionInfo = {
   appName: "Smart odpady",
-  version: valueOrUnknown(buildMeta.version, "v0.1.919"),
+  version: valueOrUnknown(buildMeta.version, "v0.1.920"),
   status: "development",
   backupName: "Pneumatiky v KCC – chráněná evidence",
   backupNote: "Evidence Pneumatik je součástí KCC; data, změny i audit jsou vedené přes chráněné API a D1.",
@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Trasy svozu: samostatný archiv a obnova denních návrhů", text: "Svozové podklady mají vlastní kapacitní dohled. Při výpadku během vytváření denních návrhů se celý zápis bezpečně vrátí zpět a plánovač jej může zopakovat." },
   { title: "CCS: příprava měsíčního načítání", text: "Import předchozího měsíce ověřuje počet transakcí i celkovou částku a brání opakovanému načtení dokončeného období. Přehled rozlišuje konfiguraci, skutečné připojení a chybu vyžadující zásah správce. Automatický provoz vyžaduje samostatnou aktivaci a úspěšný cloudový běh." },
   { title: "Zákazníci: seznam firem a kontaktů", text: "Zákaznický adresář má samostatné seznamy firem a kontaktů pod srozumitelnou adresou /zakaznici. Čtení z Vistosu ověřuje stránkování a přesné filtry; chybějící údaje a neověřené vazby jsou označené. Původní zákaznické odkazy zůstávají použitelné." },
   { title: "Trasy svozu: potvrzený provoz FCC", text: "FCC Brno přijímá v pracovní dny od 6:00 do 14:00. V sobotu, neděli a o českých svátcích je zavřeno; plánování výsypu tento režim respektuje." },

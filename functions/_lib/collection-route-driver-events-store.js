@@ -1,4 +1,5 @@
 import { getModuleDatabase } from "./databases.js";
+import { getCollectionArchiveDatabase } from "./collection-archive-storage.js";
 
 const DRIVER_EVENT_ACTIONS = new Set(["done", "problem", "dump", "break"]);
 
@@ -43,7 +44,8 @@ function nowIso() {
 }
 
 function database(env, required = false) {
-  const db = getModuleDatabase(env, { moduleName: "collection-route-driver-events-store", allowedDomains: ["archive","core","audit"], defaultDomain: "archive", required: false });
+  const archive = getCollectionArchiveDatabase(env, { required: false });
+  const db = getModuleDatabase({ ...env, DB_ARCHIVE: archive }, { moduleName: "collection-route-driver-events-store", allowedDomains: ["archive","core","audit"], defaultDomain: "archive", required: false });
   if (!db && required) {
     throw new CollectionRouteDriverEventsError(
       "Databáze řidičských akcí Svozových tras není nastavená. Chybí D1 binding DB_ARCHIVE / DB_CORE / DB_AUDIT.",

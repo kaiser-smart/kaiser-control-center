@@ -6,7 +6,7 @@ import {
   CollectionRoutesStoreError,
   createCollectionRoutesVistosKommunalPreviewExport
 } from "./collection-routes-store.js";
-import { getArchiveDatabase } from "./databases.js";
+import { getCollectionArchiveDatabase } from "./collection-archive-storage.js";
 
 export const COLLECTION_ROUTE_SOURCE_MAX_FILE_SIZE_BYTES = 8 * 1024 * 1024;
 export const COLLECTION_ROUTE_SOURCE_MAX_FILES = 20;
@@ -223,7 +223,7 @@ function nowIso() {
 }
 
 function routeSourcesDatabase(env, required = false) {
-  const db = getArchiveDatabase(env, { required: false });
+  const db = getCollectionArchiveDatabase(env, { required: false });
   if (!db && required) {
     throw new CollectionRouteSourcesError(
       "Archiv zdrojů Tras svozu není nastavený. Chybí D1 binding DB_ARCHIVE.",

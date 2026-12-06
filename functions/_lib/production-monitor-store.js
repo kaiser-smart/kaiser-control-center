@@ -93,6 +93,12 @@ async function countRows(db, sql, ...bindings) {
   return Number(row?.count || 0);
 }
 
+function monitoredCapacityDomains(env) {
+  const domains = ["core", "messages", "audit", "archive"];
+  if (env.DB_COLLECTION_ARCHIVE) domains.push("collection-archive");
+  return domains;
+}
+
 async function latestDatabaseCapacity(env) {
   const auditDb = getAuditDatabase(env, { required: false });
   if (!auditDb) return { status: "NEOVĚŘENO", databases: [], legacyDatabase: null, note: "Chybí binding DB_AUDIT." };
@@ -110,8 +116,10 @@ async function latestDatabaseCapacity(env) {
       ORDER BY s.usage_percent DESC
     `).all();
     const allDatabases = result.results || [];
+    const expectedDomains = monitoredCapacityDomains(env);
     const databases = allDatabases.filter((item) =>
-      ["core", "messages", "audit", "archive"].includes(cleanString(item.database_domain).toLowerCase())
+      expectedDomains.includes(cleanString(item.database_domain).toLowerCase())
+      && (item.database_domain !== "collection-archive" || item.database_id === env.COLLECTION_ARCHIVE_DATABASE_ID)
     );
     const legacyDatabase = allDatabases.find((item) =>
       cleanString(item.database_domain).toLowerCase() === "legacy"
@@ -126,12 +134,12 @@ async function latestDatabaseCapacity(env) {
       status,
       databases,
       legacyDatabase,
-      modularComplete: databases.length === 4,
+      modularComplete: databases.length === expectedDomains.length,
       recordedAt: databases.reduce((latest, item) =>
         cleanString(item.recorded_at) > latest ? cleanString(item.recorded_at) : latest, ""),
-      note: databases.length === 4
+      note: databases.length === expectedDomains.length
         ? ""
-        : `Kapacitní cron má ${databases.length} ze 4 modulárních databází.`
+        : `Kapacitní cron má ${databases.length} z celkových ${expectedDomains.length} modulárních databází.`
     };
   } catch (error) {
     return {
@@ -189,6 +197,7 @@ async function latestCronHealth(env) {
   }
 
   try {
+    const expectedCapacityDomains = monitoredCapacityDomains(env);
     const [
       runnersResult,
       nonTerminalCounts,
@@ -239,11 +248,12 @@ async function latestCronHealth(env) {
       auditDb.prepare(`
         SELECT recorded_at, COUNT(DISTINCT database_domain) AS database_count
         FROM database_capacity_snapshots
-        WHERE database_domain IN ('core', 'messages', 'audit', 'archive')
+        WHERE database_domain IN (SELECT value FROM json_each(?))
+          AND (database_domain <> 'collection-archive' OR database_id = ?)
         GROUP BY recorded_at
         ORDER BY recorded_at DESC
         LIMIT 1
-      `).first()
+      `).bind(JSON.stringify(expectedCapacityDomains), env.COLLECTION_ARCHIVE_DATABASE_ID || "").first()
     ]);
 
     const items = [
@@ -266,7 +276,7 @@ async function latestCronHealth(env) {
       ),
       cronItem("database-capacity", "Kapacita databází", capacityResult
         ? {
-            status: Number(capacityResult.database_count || 0) === 4 ? "completed" : "partial_failure",
+            status: Number(capacityResult.database_count || 0) === expectedCapacityDomains.length ? "completed" : "partial_failure",
             recorded_at: capacityResult.recorded_at
           }
         : null, { schedule: "*/15 * * * *" })

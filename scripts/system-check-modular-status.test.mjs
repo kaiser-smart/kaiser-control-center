@@ -7,7 +7,9 @@ const frontend = readFileSync("src/app.js", "utf8");
 for (const domain of ["core", "messages", "audit", "archive"]) {
   assert.match(backend, new RegExp(`["']${domain}["']`));
 }
-assert.match(backend, /modularComplete:\s*databases\.length === 4/);
+assert.match(backend, /if \(env\.DB_COLLECTION_ARCHIVE\) domains\.push\("collection-archive"\)/);
+assert.match(backend, /modularComplete:\s*databases\.length === expectedDomains\.length/);
+assert.match(backend, /Number\(capacityResult\.database_count \|\| 0\) === expectedCapacityDomains\.length/);
 assert.match(backend, /legacyDatabase/);
 assert.match(backend, /nonTerminalCount/);
 assert.match(backend, /nonTerminalBySource/);

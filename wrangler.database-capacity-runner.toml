@@ -3,6 +3,9 @@ main = "workers/database-capacity-runner.js"
 compatibility_date = "2026-06-26"
 workers_dev = true
 
+[vars]
+COLLECTION_ARCHIVE_DATABASE_ID = "e5dc0e36-e009-4dfc-86b1-beb8631fc83d"
+
 [[d1_databases]]
 binding = "SMART_ODPADY_DB"
 database_name = "smart-odpady"
@@ -27,6 +30,11 @@ database_id = "5abc8fa4-c155-4bf0-9c46-2db73d6d98e0"
 binding = "DB_ARCHIVE"
 database_name = "SMART_ODPADY_ARCHIVE"
 database_id = "b10566be-ebb1-414c-beab-eac03f1a909b"
+
+[[d1_databases]]
+binding = "DB_COLLECTION_ARCHIVE"
+database_name = "SMART_ODPADY_COLLECTION_ARCHIVE"
+database_id = "e5dc0e36-e009-4dfc-86b1-beb8631fc83d"
 
 [[r2_buckets]]
 binding = "R2_ARCHIVE"
