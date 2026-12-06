@@ -359,7 +359,7 @@ export function calculateCollectionRoutesReadonlyPlan({
       "Čas znamená pouze čistou obsluhu nádob; neobsahuje přejezdy, výsypy, přestávky ani dopravní rezervu.",
       "Rozdělení A/B/C vyrovnává známé hmotnosti podle kapacity a ostatní práci podle času. Neurčuje pořadí ulic ani optimální trasu.",
       "Kilometry, silniční časy, Waze, uzavírky a aktuální doprava se v této fázi nepočítají.",
-      "Dostupnost řidičů a vozidel, dovolené, poruchy, svátky a mimořádné pokyny dispečerky se v této fázi neověřují."
+      "Dostupnost řidičů a vozidel, dovolené, poruchy a mimořádné pokyny dispečerky se v této fázi neověřují. Kalendář pracovních dnů a českých svátků FCC je zohledněn; výjimky ostatních zařízení vyžadují ověření."
     ],
     createsRoute: false,
     writesData: false,
