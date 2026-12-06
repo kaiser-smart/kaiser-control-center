@@ -119,6 +119,35 @@ test('CCS discovery includes every filter read by the delegated query builder', 
   assert.ok(operation.queryParams.includes('id'));
 });
 
+test('communication and notification reviews expose exact write contracts and permissions', () => {
+  const communication = byId.get('PATCH /api/communication/unmatched-replies/{id}');
+  assert.equal(communication.action, 'write');
+  assert.equal(communication.module, 'communication');
+  assert.deepEqual(communication.pathParams, ['id']);
+  assert.deepEqual(communication.bodyFields, ['assignedToUserId', 'expectedUpdatedAt', 'note', 'status']);
+  assert.deepEqual(communication.permissions, [{ module: 'settings', action: 'view' }, { module: 'settings', action: 'manage' }]);
+  assert.match(communication.metadataNote, /428.*409/);
+  assert.match(communication.metadataNote, /atomic audit/);
+  const notifications = byId.get('PATCH /api/notifications/{id}/review');
+  assert.equal(notifications.action, 'write');
+  assert.equal(notifications.module, 'notifications');
+  assert.deepEqual(notifications.bodyFields, ['expectedRevision', 'note', 'reviewed']);
+  assert.deepEqual(notifications.permissions, [{ module: 'reports', action: 'view' }, { module: 'reports', action: 'edit' }]);
+  assert.match(notifications.metadataNote, /authenticated user's review/);
+  assert.match(notifications.metadataNote, /does not send or retry/);
+  for (const id of ['GET /api/communication/unmatched-replies', 'GET /api/communication/unmatched-replies/{id}', 'GET /api/notifications/{id}/review']) {
+    assert.equal(byId.get(id).action, 'read', id);
+    assert.deepEqual(byId.get(id).bodyFields, [], id);
+    assert.equal(byId.get(id).permissions.length, 1, id);
+    assert.equal(byId.get(id).permissions[0].action, 'view', id);
+  }
+  assert.deepEqual(byId.get('GET /api/communication/unmatched-replies').queryParams, ['limit', 'offset', 'status']);
+  assert.deepEqual(byId.get('GET /api/notifications').queryParams, ['channel', 'dateFrom', 'dateTo', 'employeeId', 'managerId', 'page', 'pageSize', 'search', 'status', 'type']);
+  // The summary intentionally clears list filters. Do not promise filters that
+  // are ignored by its handler.
+  assert.deepEqual(byId.get('GET /api/notifications/summary').queryParams, ['dateFrom', 'dateTo']);
+});
+
 test('new API methods make --check stale and unreviewed generic handlers fail closed', async () => {
   const root = await mkdtemp(resolve(tmpdir(), 'smart-catalog-'));
   try {
