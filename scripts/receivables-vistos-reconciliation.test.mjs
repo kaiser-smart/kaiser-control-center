@@ -19,13 +19,19 @@ const proof = () => ({ financialDictionaries: { currency: currency(), status: st
 function database(archive = false) {
   const sqlite = new DatabaseSync(':memory:');
   if (archive) sqlite.exec(readFileSync(new URL('../migrations/0028_create_receivable_import_preview.sql', import.meta.url), 'utf8'));
-  else sqlite.exec(`CREATE TABLE receivable_customers(id TEXT PRIMARY KEY,visto_company_id TEXT UNIQUE);
-    CREATE TABLE receivable_invoices(id TEXT PRIMARY KEY,visto_invoice_id TEXT UNIQUE,invoice_number TEXT,variable_symbol TEXT,
-    customer_id TEXT,visto_branch_id TEXT,issue_date TEXT,due_date TEXT,total_amount REAL,paid_amount REAL,open_amount REAL,currency TEXT,status TEXT,raw_payload TEXT DEFAULT '{}');`);
+  else sqlite.exec(`CREATE TABLE receivable_customers(id TEXT PRIMARY KEY,visto_company_id TEXT);
+    CREATE UNIQUE INDEX idx_receivable_customers_visto_company ON receivable_customers(visto_company_id)
+      WHERE visto_company_id IS NOT NULL AND visto_company_id <> '';
+    CREATE TABLE receivable_invoices(id TEXT PRIMARY KEY,visto_invoice_id TEXT,invoice_number TEXT,variable_symbol TEXT,
+    customer_id TEXT,visto_branch_id TEXT,issue_date TEXT,due_date TEXT,total_amount REAL,paid_amount REAL,open_amount REAL,currency TEXT,status TEXT,raw_payload TEXT DEFAULT '{}');
+    CREATE UNIQUE INDEX idx_receivable_invoices_visto_invoice ON receivable_invoices(visto_invoice_id)
+      WHERE visto_invoice_id IS NOT NULL AND visto_invoice_id <> '';
+    CREATE INDEX idx_receivable_invoices_customer_status ON receivable_invoices(customer_id,status,due_date);`);
   const db = { sqlite, failBatch: false, prepare(sql) {
     let values = [];
     return { sql, bind(...args) { assert.ok(args.length <= 100, 'D1 binding limit'); values = args; this.values = args; return this; },
-      async first() { return sqlite.prepare(sql).get(...values) || null; }, async all() { return { results: sqlite.prepare(sql).all(...values) }; },
+      async first() { if (db.inspectQuery) db.inspectQuery(sql, values); return sqlite.prepare(sql).get(...values) || null; },
+      async all() { if (db.inspectQuery) db.inspectQuery(sql, values); return { results: sqlite.prepare(sql).all(...values) }; },
       async run() { const result = sqlite.prepare(sql).run(...values); return { meta: { changes: Number(result.changes) } }; } };
   }, async batch(statements) {
     assert.ok(statements.length < 1000, 'D1 query budget'); sqlite.exec('BEGIN');
@@ -104,6 +110,46 @@ async function until(ctx, batchId, predicate = value => value.complete, options 
 }
 const masterRows = ctx => ctx.archive.sqlite.prepare("SELECT * FROM receivable_import_rows WHERE batch_id='master' ORDER BY row_number").all();
 const masterState = ctx => JSON.parse(ctx.archive.sqlite.prepare("SELECT parser_summary_json FROM receivable_import_batches WHERE id='master'").get().parser_summary_json);
+
+test('comparison of a full 80-row page uses the partial source-ID index on a 33k ledger without changing audit semantics', () => fixture(async ctx => {
+  ctx.core.sqlite.exec(`BEGIN;
+    WITH RECURSIVE n(v) AS(VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4000)
+    INSERT INTO receivable_customers(id,visto_company_id) SELECT 'company-'||v,CAST(v AS TEXT) FROM n;
+    WITH RECURSIVE n(v) AS(VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<33000)
+    INSERT INTO receivable_invoices(id,visto_invoice_id,invoice_number,customer_id,total_amount,paid_amount,open_amount,currency,status)
+    SELECT 'core-'||v,CAST(v AS TEXT),'SYN-'||v,'company-11',100,100,0,'CZK','paid' FROM n;
+    COMMIT;`);
+  ctx.source = Array.from({ length: 80 }, (_, index) => invoice(index + 1));
+  for (const row of ctx.source) ctx.ledger(row);
+  ctx.ledger(invoice(1), { id: 'noncanonical-core-id' });
+  ctx.ledger(invoice(78), { status: 'disputed', raw: { _ledgerPublication: { sourcePaymentStatus: 'unpaid' } } });
+  ctx.core.sqlite.prepare("UPDATE receivable_invoices SET due_date='2027-01-01' WHERE visto_invoice_id='79'").run();
+  ctx.core.sqlite.prepare("DELETE FROM receivable_invoices WHERE visto_invoice_id='80'").run();
+  ctx.core.sqlite.exec('ANALYZE');
+  const beforeChanges = ctx.core.sqlite.prepare('SELECT total_changes() count').get().count;
+  const plans = [];
+  ctx.core.inspectQuery = (sql, values) => {
+    if (!sql.includes('reconciliation_company_source_id')) return;
+    assert.equal(values.length, 80, 'exercise the actual maximum comparison page');
+    const plan = ctx.core.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values).map(row => row.detail).join('\n');
+    assert.match(plan, /SEARCH i USING (?:COVERING )?INDEX idx_receivable_invoices_visto_invoice \(visto_invoice_id=\?\)/);
+    assert.doesNotMatch(plan, /SCAN i(?:\s|$)/, 'comparison must not scan the full ledger for each source page');
+    assert.match(plan, /SEARCH c USING (?:COVERING )?INDEX .*\(id=\?\) LEFT-JOIN/);
+    plans.push(plan);
+  };
+  const started = await start(ctx);
+  const result = await until(ctx, started.batchId, value => value.phase === 'merge');
+  assert.equal(plans.length, 1);
+  assert.equal(result.compareCursor, 80);
+  assert.equal(result.comparison.comparedRows, 80); assert.equal(result.comparison.verifiedRows, 80);
+  assert.equal(result.comparison.reviewRows, 0); assert.equal(result.comparison.missingInCore, 1);
+  assert.equal(result.comparison.changedInCore, 1); assert.equal(result.comparison.fieldDifferences.dueDate, 1);
+  assert.equal(result.comparison.retainedManualHolds, 1);
+  assert.equal(result.comparison.byCurrency.CZK.sourceOpenAmount, '8000.00');
+  assert.equal(result.comparison.byCurrency.CZK.matchedCoreOpenAmount, '7900.00');
+  assert.equal(ctx.core.sqlite.prepare("SELECT id FROM receivable_invoices WHERE visto_invoice_id='1'").get().id, 'noncanonical-core-id');
+  assert.equal(ctx.core.sqlite.prepare('SELECT total_changes() count').get().count, beforeChanges, 'comparison is read-only in CORE');
+}));
 
 test('superseded full imports allow reconciliation start and merge while an equally dated active full still blocks merge', () => fixture(async ctx => {
   ctx.master(invoice(1));

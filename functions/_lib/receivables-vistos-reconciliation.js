@@ -401,7 +401,8 @@ async function comparePage(env, db, lease, batch, state) {
   const core = getCoreDatabase(env);
   const present = valid.length ? rowsOf(await core.prepare(`SELECT i.*,c.visto_company_id AS reconciliation_company_source_id
     FROM receivable_invoices i LEFT JOIN receivable_customers c ON c.id=i.customer_id
-    WHERE i.visto_invoice_id IN(${valid.map(() => '?').join(',')})`).bind(...valid).all()) : [];
+    WHERE i.visto_invoice_id IS NOT NULL AND i.visto_invoice_id<>''
+      AND i.visto_invoice_id IN(${valid.map(() => '?').join(',')})`).bind(...valid).all()) : [];
   const byId = new Map(present.map(row => [clean(row.visto_invoice_id), row]));
   const comparison = state.comparison || emptyComparison(state);
   for (const invoice of invoices) {
