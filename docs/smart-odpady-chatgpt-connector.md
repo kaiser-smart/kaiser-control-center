@@ -18,7 +18,7 @@ ChatGPT může spojit základní, výchozí a nástrojové scopes bez odstraněn
 
 HTML formulář souhlasu používá `Referrer-Policy: same-origin`, aby prohlížeč při stejnodoménovém POST zachoval správný `Origin`. Cizí a neprůhledné (`null`) původy se nadále odmítají; jednorázový souhlas zůstává svázaný s uživatelem a zabezpečenou cookie. JSON, tokenové odpovědi a přesměrování používají `no-referrer`.
 
-CSP `form-action` dovoluje vlastní origin a přesně `https://chatgpt.com`, protože prohlížeč kontroluje i následné přesměrování formuláře. Bez tohoto povolení by zablokoval úspěšný OAuth callback. Server samostatně vyžaduje přesnou registrovanou callback URL z pevného seznamu podporovaných cest ChatGPT.
+OAuth podporuje také Cloudflare MCP Portal s DCR a PKCE S256. Pro server `smart-odpady-api` v účtu Smart-odpady používá správce přesný callback dashboardu a uživatel `https://mcp-portal.smart-odpady.ai/servers-callback`. Volba sdíleného callbacku Cloudflare je pro tento server vypnutá. Server kontroluje přesnou shodu s povolenými adresami i s registrací konkrétního klienta. CSP formuláře souhlasu povoluje pro dané přihlášení odpovídající návrat do portálu či dashboardu, nebo stávající návrat do ChatGPT.
 
 ## Rozsah
 
