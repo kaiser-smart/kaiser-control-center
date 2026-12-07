@@ -5,6 +5,10 @@ export const SMART_CONNECTOR_ISSUER = 'https://smart-odpady.ai/smart-oauth';
 export const SMART_CONNECTOR_RESOURCE = 'https://smart-odpady.ai/smart-mcp';
 export const SMART_CONNECTOR_SCOPES = Object.freeze(['smart:read', 'smart:write', 'offline_access']);
 const ORIGIN = 'https://smart-odpady.ai';
+const PORTAL_CALLBACKS = new Set([
+  'https://mcp-portal.smart-odpady.ai/servers-callback',
+  'https://dash.cloudflare.com/3b25838c1e15dbfe5f3ac0c273826576/one/access-controls/ai-controls/mcp-server/oauth-callback/smart-odpady-api'
+]);
 const ACCESS_TTL = 3600;
 const GRANT_TTL = 30 * 24 * 3600;
 const TRANSIENT_TTL = 600;
@@ -75,17 +79,15 @@ function json(request, value, status = 200, extraHeaders = {}) {
   for (const [key, value] of Object.entries(extraHeaders)) headers.set(key, value);
   return new Response(JSON.stringify(value), { status, headers });
 }
-function html(request, title, body, extraHeaders = {}) {
+function html(request, title, body, extraHeaders = {}, formDestination = '') {
   const headers = commonHeaders(request);
   headers.set('Content-Type', 'text/html; charset=utf-8');
   // A no-referrer document makes non-CORS form POSTs send Origin: null.
   // Keep the real origin for this same-origin consent POST without sending
   // referrers to other origins. Token, JSON and redirect responses stay private.
   headers.set('Referrer-Policy', 'same-origin');
-  // Chromium also checks form-action after the consent POST redirects. Allow
-  // only ChatGPT's exact HTTPS origin; registered redirect URIs remain exact-
-  // matched on the server before consent and again during code exchange.
-  headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self' https://chatgpt.com; base-uri 'none'; frame-ancestors 'none'");
+  // The consent POST redirects to the exact URI already checked against both allowlists.
+  headers.set('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'${formDestination ? ' ' + formDestination : ''}; base-uri 'none'; frame-ancestors 'none'`);
   for (const [key, value] of Object.entries(extraHeaders)) headers.set(key, value);
   return new Response(`<!doctype html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><link rel="icon" type="image/png" href="/icons/icon-192.png"><style>body{font:16px system-ui;max-width:42rem;margin:3rem auto;padding:1.2rem;line-height:1.6;color:#18232c}button{font:inherit;padding:.8rem 1.2rem;margin:.5rem .5rem .5rem 0;border:1px solid #b8c2c9;border-radius:.5rem;cursor:pointer}button[value=approve]{background:#a3ca30;color:#152000;border-color:#a3ca30}a{color:#345c06}img{max-width:16rem;max-height:5rem;object-fit:contain}</style></head><body><img src="/smart-odpady-logo.png" alt="Smart-odpady"><h1>${escape(title)}</h1>${body}</body></html>`, { status: 200, headers });
 }
@@ -173,7 +175,7 @@ function scopes(value) {
   return values.join(' ');
 }
 export function isSmartConnectorRedirect(value) {
-  return value === 'https://chatgpt.com/connector_platform_oauth_redirect' ||
+  return PORTAL_CALLBACKS.has(value) || value === 'https://chatgpt.com/connector_platform_oauth_redirect' ||
     /^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(value);
 }
 async function client(db, clientId) {
@@ -287,8 +289,10 @@ export async function handleSmartAuthorize(request, env) {
         'smart:write': 'Vytvářet, upravovat a odstraňovat údaje a provádět dostupné akce.',
         'offline_access': 'Udržet připojení pomocí obnovovacího tokenu po dobu nejvýše 30 dní.'
       };
-      return html(request, 'Připojit Smart-odpady k ChatGPT?', `<p>Připojuje se <strong>${escape(registered.client_name)}</strong> k účtu <strong>${escape(user.name || user.email || user.id)}</strong>.</p><ul>${scope.split(' ').map(item => `<li>${escape(descriptions[item])}</li>`).join('')}</ul><p>Přístup odpovídá aktuálním právům vašeho účtu Smart-odpady. Každá operace stále prochází kontrolami příslušného modulu.</p><form method="post"><input type="hidden" name="handle" value="${handle}"><button name="decision" value="approve">Připojit a povolit přístup</button><button name="decision" value="deny">Zrušit</button></form>`,
-        { 'Set-Cookie': `${cookie}=${browser}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${TRANSIENT_TTL}` });
+      const viaPortal = PORTAL_CALLBACKS.has(redirectUri);
+      const title = viaPortal ? 'Připojit účet k portálu Smart-odpady?' : 'Připojit Smart-odpady k ChatGPT?';
+      return html(request, title, `<p>Připojuje se <strong>${escape(registered.client_name)}</strong> k účtu <strong>${escape(user.name || user.email || user.id)}</strong>.</p><ul>${scope.split(' ').map(item => `<li>${escape(descriptions[item])}</li>`).join('')}</ul><p>Přístup odpovídá aktuálním právům vašeho účtu Smart-odpady. Každá operace stále prochází kontrolami příslušného modulu.</p><form method="post"><input type="hidden" name="handle" value="${handle}"><button name="decision" value="approve">Připojit a povolit přístup</button><button name="decision" value="deny">Zrušit</button></form>`,
+        { 'Set-Cookie': `${cookie}=${browser}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${TRANSIENT_TTL}` }, viaPortal ? redirectUri : 'https://chatgpt.com');
     }
     const params = await body(request, 'application/x-www-form-urlencoded');
     const handle = one(params, 'handle', true);

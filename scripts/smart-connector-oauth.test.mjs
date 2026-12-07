@@ -133,7 +133,7 @@ test('namespaced metadata advertises exact resource, public PKCE, issuer respons
   assert.deepEqual(smartProtectedResourceMetadata().authorization_servers, [SMART_CONNECTOR_ISSUER]);
 });
 
-test('DCR admits only exact official ChatGPT callback patterns and rejects arbitrary redirects', async t => {
+test('DCR accepts official ChatGPT callback patterns and rejects arbitrary redirects', async t => {
   const ctx = await setup(t);
   for (const uri of ['https://evil.test/callback', `${callback}?attacker=1`, `${callback}#frag`,
     'https://chatgpt.com.evil.test/connector/oauth/xyz', 'https://chatgpt.com@evil.test/connector/oauth/xyz',
@@ -147,6 +147,35 @@ test('DCR admits only exact official ChatGPT callback patterns and rejects arbit
   assert.match(clientId, /^smart_[A-Za-z0-9_-]{43}$/);
   const response = await handleSmartRegister(req('register', { redirect_uris: [callback], token_endpoint_auth_method: 'client_secret_post' }, { 'CF-Connecting-IP': ctx.ip }), ctx.env);
   assert.equal(response.status, 400);
+});
+
+test('portal DCR keeps dashboard and user callbacks bound to the registered URI', async t => {
+  const ctx = await setup(t);
+  const dashboard = 'https://dash.cloudflare.com/3b25838c1e15dbfe5f3ac0c273826576/one/access-controls/ai-controls/mcp-server/oauth-callback/smart-odpady-api';
+  const portal = 'https://mcp-portal.smart-odpady.ai/servers-callback';
+  for (const uri of [portal + '/', portal + '?next=other', dashboard.replace('smart-odpady-api', 'other-server'),
+    dashboard.replace('3b25838c1e15dbfe5f3ac0c273826576', '0'.repeat(32))]) {
+    const registration = await handleSmartRegister(req('register', { redirect_uris: [uri] }), ctx.env);
+    assert.equal(registration.status, 400);
+  }
+  for (const uri of [dashboard, portal]) {
+    const clientId = await register(ctx, { client_name: 'Kaiser MCP Portal', redirect_uris: [uri] });
+    const unregistered = await handleSmartAuthorize(new Request(authorizationUrl(clientId, {
+      redirect_uri: uri === dashboard ? portal : dashboard
+    }), { headers: { cookie: ctx.cookie } }), ctx.env);
+    assert.equal(unregistered.status, 400);
+    const pending = await consent(ctx, clientId, { redirect_uri: uri });
+    assert.ok(pending.headers.get('content-security-policy').includes(`form-action 'self' ${uri};`));
+    const approved = await approve(ctx, pending);
+    assert.equal(approved.status, 302);
+    const target = new URL(approved.headers.get('location'));
+    assert.equal(target.origin + target.pathname, uri);
+    assert.equal(target.searchParams.get('state'), 'test-state');
+    const result = await exchange(ctx, clientId, target.searchParams.get('code'), { redirect_uri: uri });
+    assert.equal(result.status, 200);
+    const tokens = await result.json();
+    assert.equal((await authenticate(ctx, tokens.access_token)).userId, ctx.user.id);
+  }
 });
 
 test('authorization requires a real app session and an exact resource/redirect/PKCE/scope', async t => {
