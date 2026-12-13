@@ -12,7 +12,7 @@ export async function runVistosJobsPayments(env,{now=new Date(),maxBatches=12,on
   const {results:ruleRows=[]}=await db.prepare("SELECT id FROM module_rules WHERE id IN ('jobs-vistos-read','jobs-tcars-evidence','receivables-vistos-writer') AND status='active'").all();
   const active=new Set(ruleRows.map(r=>r.id));
   const deadline=Date.now()+JOBS_RUN_BUDGET_MS;
-  let batches=0;
+  let batches=0,capacityBlocked=false;
   for(const {installation}of contracts){
     const contract=await loadIntegrationContract(db,installation);
     const safe=async(name,fn)=>{try{return {name,...await fn()};}catch(error){return {name,status:'blocked',code:/^[a-z0-9_]+$/.test(error.code||'')?error.code:'vistos_operation_unavailable'};}};
@@ -26,6 +26,12 @@ export async function runVistosJobsPayments(env,{now=new Date(),maxBatches=12,on
         if((contract.entities?.ServiceList?.readVerified||contract.entities?.ServiceListItem?.readVerified)&&batches<maxBatches&&Date.now()+10000<deadline){
           const reads=await runJobsReadQueue(env,db,contract,{maxBatches:maxBatches-batches,deadline});
           summary.reads.push(...reads);batches+=reads.length;
+          // A capacity-blocked tick must not bypass the queue guard through
+          // detail refreshes, execution or the final ARCHIVE audit delivery.
+          if(reads.some(read=>read.status==='blocked'&&(read.preflight||['vistos_target_capacity_exceeded','d1_bulk_capacity_blocked'].includes(read.code)))) {
+            capacityBlocked=true;
+            continue;
+          }
         }
       }
       for(const entity of (onlyJobs?[]:['ServiceList','ServiceListItem','InvoiceIssued','Payment'])) {
@@ -59,5 +65,7 @@ export async function runVistosJobsPayments(env,{now=new Date(),maxBatches=12,on
         await db.prepare('INSERT INTO vistos_execution_checks(job_id,checked_at,error_code) VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET checked_at=excluded.checked_at,error_code=excluded.error_code').bind(job.id,now.toISOString(),outcome.code||null).run();}
     }
   }
-  await flushIntegrationAudit(db,{onlyJobs});return summary;
+  if(!capacityBlocked)await flushIntegrationAudit(db,{onlyJobs});
+  if(summary.reads.length&&summary.reads.every(read=>read.status==='blocked'))summary.status='blocked';
+  return summary;
 }

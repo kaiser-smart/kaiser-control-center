@@ -380,10 +380,10 @@ test('jobs queue drains multiple parents, bounds backlog, scopes companies and j
  const {db,contract}=queueFixture(81);let clock=1000000;const calls=[];
  const options={deadline:clock+80000,clock:()=>clock,maxBatches:4,syncBatch:async(env,args)=>{
   assert.equal(env.syncRequestDeadline,1080000);calls.push(args);
-  assert.deepEqual(await runJobsReadQueue({},db,contract,{deadline:clock+80000,clock:()=>clock}),[]);
+  assert.deepEqual(await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{deadline:clock+80000,clock:()=>clock}),[]);
   clock+=1000;return {status:'compared'};
  }};
- const result=await runJobsReadQueue({},db,contract,options);
+ const result=await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,options);
  assert.equal(result.length,4);assert.ok(calls.every(c=>c.entity==='ServiceListItem'&&c.mode!=='parent:9999'));
  assert.equal(new Set(calls.map(c=>c.mode)).size,4);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);
  db.sqlite.close();
@@ -391,11 +391,11 @@ test('jobs queue drains multiple parents, bounds backlog, scopes companies and j
 test('jobs queue shares a run deadline and stops on provider or capacity limits',async()=>{
  for(const code of ['vistos_request_budget_exhausted','vistos_target_capacity_exceeded']){
   const {db,contract}=queueFixture();const calls=[];
-  const reads=await runJobsReadQueue({},db,contract,{syncBatch:async(_env,args)=>{calls.push(args);throw Object.assign(Error(code),{code});}});
+  const reads=await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{syncBatch:async(_env,args)=>{calls.push(args);throw Object.assign(Error(code),{code});}});
   assert.equal(calls.length,1);assert.equal(reads[0].code,code);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);db.sqlite.close();
  }
  const {db,contract}=queueFixture();let clock=1000000,calls=0;
- await runJobsReadQueue({},db,contract,{deadline:clock+80000,clock:()=>clock,syncBatch:async()=>{calls++;clock+=75000;return {status:'partial'};}});
+ await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{deadline:clock+80000,clock:()=>clock,syncBatch:async()=>{calls++;clock+=75000;return {status:'partial'};}});
  assert.equal(calls,1);db.sqlite.close();
 });
 test('jobs progress remains visible with empty filters and cannot include another company',async()=>{
@@ -410,7 +410,7 @@ test('jobs runner stops backlog counting at the header gate without weakening it
  const {db,contract}=queueFixture(120),prepare=db.prepare.bind(db),counts=[];
  db.prepare=sql=>{const statement=prepare(sql),first=statement.first.bind(statement);statement.first=async()=>{const result=await first();if(sql.startsWith('SELECT COUNT(*) AS count FROM (SELECT 1'))counts.push(result.count);return result;};return statement;};
  const calls=[];
- await runJobsReadQueue({},db,contract,{maxBatches:3,syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}});
+ await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{maxBatches:3,syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}});
  assert.deepEqual(counts,[80]);
  assert.equal(calls.length,3);assert.ok(calls.every(call=>call.entity==='ServiceListItem'));
  assert.equal(db.sqlite.prepare("SELECT COUNT(*) count FROM vistos_source_records WHERE company_id='1'").get().count,120);
@@ -424,7 +424,7 @@ test('parent queue covering index preserves pending/stale selection and exact sc
    insert.run('cp'+id,'parent:'+id,status,at,JSON.stringify({parentFingerprint:fp}),now);
  const prepare=db.prepare.bind(db),queries=[];
  db.prepare=sql=>{const statement=prepare(sql),bind=statement.bind.bind(statement);statement.bind=(...values)=>{if(sql.includes('LEFT JOIN vistos_sync_checkpoints c'))queries.push({sql,values});return bind(...values);};return statement;};
- const selection=async()=>{const calls=[];await runJobsReadQueue({},db,contract,{deadline:Date.parse(now)+80000,clock:()=>Date.parse(now),syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}});return calls;};
+ const selection=async()=>{const calls=[];await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{deadline:Date.parse(now)+80000,clock:()=>Date.parse(now),syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}});return calls;};
  const before=await selection();
  db.sqlite.exec(readFileSync(new URL('../migrations/modular/archive/20261205_vistos_job_parent_queue_cover.sql',import.meta.url),'utf8'));
  queries.length=0;const after=await selection();

@@ -725,3 +725,52 @@ test('migration API authorizes before database work and cannot bypass quiescence
   assert.equal(tooEarly.ok, false);
   assert.equal(snapshot(f.target).vistos_source_records.length, 0);
 });
+
+test('a fresh migration after abandonment uses a new empty target and preserves the old manifest and partial copy', async t => {
+  const f=fixture();t.after(()=>f.close());
+  const partial=await advance(f,await begin(f),'copy');
+  const abandon=f.target.sqlite.prepare(`UPDATE vistos_archive_migration_state
+    SET phase='abandoned',revision=revision+1,updated_at=?
+    WHERE id='active' AND migration_id=? AND phase='copying' AND revision=?
+      AND writes_started_at IS NULL AND lease_owner IS NULL AND lease_until IS NULL`);
+  assert.equal(abandon.run('2026-12-05T19:04:00.000Z',MIGRATION_ID,partial.revision).changes,1);
+  const oldState=await getVistosArchiveMigrationStatus(f.env),oldCopy=snapshot(f.target);
+  // Shared source legitimately changed after the old snapshot was abandoned.
+  f.source.sqlite.prepare("UPDATE vistos_source_records SET fields_json=? WHERE id='record-1'").run('{"fresh":"current source"}');
+  f.source.sqlite.prepare(`INSERT INTO vistos_source_records
+    (id,installation,entity,source_id,company_id,fields_json,fingerprint,received_at,mapping_version)
+    VALUES('record-6','test','ServiceList','6','1','{}','new-record','2026-12-05T19:05:00Z','fixture-v1')`).run();
+  const freshSource=snapshot(f.source),newId=MIGRATION_ID+'-fresh';
+  await assert.rejects(()=>beginVistosArchiveMigration(f.env,{migrationId:newId,now:START}),codeMatches(/migration_exists/));
+  for(const phase of ['copy','verify'])await assert.rejects(()=>advance(f,oldState,phase),codeMatches(/phase_conflict/));
+  const nonempty=new TestD1('nonempty-new-target'),fresh=new TestD1('fresh-new-target');
+  t.after(()=>{nonempty.sqlite.close();fresh.sqlite.close();});
+  for(const target of [nonempty,fresh])target.sqlite.exec(targetSchema);
+  nonempty.sqlite.prepare(`INSERT INTO vistos_source_records
+    (id,installation,entity,source_id,fields_json,fingerprint,received_at,mapping_version)
+    VALUES('unexpected','test','ServiceList','99','{}','x','2026-12-05','fixture-v1')`).run();
+  await assert.rejects(()=>beginVistosArchiveMigration({...f.env,DB_VISTOS_ARCHIVE:nonempty},{migrationId:newId,now:START}),codeMatches(/target_not_empty/));
+  assert.equal(nonempty.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').get().n,1);
+  const env={...f.env,DB_VISTOS_ARCHIVE:fresh},start='2026-12-05T19:10:00.000Z',quiet='2026-12-05T19:13:01.000Z';
+  let state=await beginVistosArchiveMigration(env,{migrationId:newId,now:start});
+  assert.equal(state.migrationId,newId);assert.notEqual(state.migrationId,oldState.migrationId);
+  assert.equal(state.revision,0);assert.ok(state.tables.every(table=>table.copiedRows===0&&table.verifiedRows===0));
+  for(let pages=0;state.phase==='copying';pages++){
+    assert.ok(pages<100);state=await advanceVistosArchiveMigration(env,{migrationId:newId,expectedRevision:state.revision,phase:'copy',limit:2,now:quiet});
+  }
+  for(let pages=0;['copied','verifying'].includes(state.phase);pages++){
+    assert.ok(pages<100);state=await advanceVistosArchiveMigration(env,{migrationId:newId,expectedRevision:state.revision,phase:'verify',limit:2,now:quiet});
+  }
+  assert.equal(state.phase,'verified');
+  assert.equal(state.tables.find(table=>table.name==='vistos_source_records').expectedRows,6);
+  assert.ok(state.tables.every(table=>table.copyHash===table.verifyHash&&table.copiedRows===table.verifiedRows));
+  await assert.rejects(()=>approveVistosArchiveCutover(env,{migrationId:MIGRATION_ID,expectedRevision:state.revision,now:quiet}),codeMatches(/migration_not_found/));
+  state=await approveVistosArchiveCutover(env,{migrationId:newId,expectedRevision:state.revision,now:quiet});
+  assert.equal(state.phase,'ready');
+  assert.deepEqual(snapshot(fresh),freshSource,'new generation uses current source rows, never the stale partial target');
+  assert.deepEqual(snapshot(f.source),freshSource,'copy and verify never mutate the authoritative source');
+  assert.deepEqual(snapshot(f.target),oldCopy,'abandoned data remains available for review');
+  assert.deepEqual(await getVistosArchiveMigrationStatus(f.env),oldState,'abandoned hashes, cursor, revision and marker stay unchanged');
+  const isolated=createVistosIntegrationDatabase({...env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:newId});
+  assert.equal((await isolated.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').first()).n,6);
+});
