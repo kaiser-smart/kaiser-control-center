@@ -64,7 +64,9 @@ Použít stávající kopírovací a ověřovací protokol z
    přečíst uložený stav; neopakovat mutaci s novým request ID.
 6. Dokončit samostatný průchod `verify-page`: všechny sloupce, SHA-256 řetězce,
    přesné počty a stabilní zmrazený zdroj. Teprve poté `approve-cutover`.
-   Server nepovolí neprázdný target, staré ID jiné migrace ani reset abandoned markeru.
+   Server odmítne neprázdný target, ID odlišné od aktivního markeru a reset
+   abandoned markeru. Nové odlišné migration ID na prázdném targetu zajistí
+   tento schválený provozní postup; nový target sám staré ID nezná.
 7. Nasadit `isolated` s novým ID a zpočátku vypnutým runnerem. Ověřit počty,
    seznamy, detaily, položky a kapacitní readiness na novém targetu.
    Reaktivovat pouze čtecí runner a pravidlo; finanční a execution writers zůstanou vypnuté.
@@ -80,7 +82,10 @@ snapshotů z legacy a zdroj nemaže; sám tuto blokaci sdíleného ARCHIVE nevy�
 
 Před první změnou v izolovaném targetu je původní sdílený zdroj zachovaný.
 Po vzniku `writes_started_at` nelze přepnout zpět na zastaralou kopii:
-je potřeba zvláštní ověřené zpětné srovnání. Žádné databáze ani checkpointy nemazat.
+je potřeba zvláštní ověřené zpětné srovnání. Při návratu kódu zachovat nový
+binding `DB_VISTOS_ARCHIVE` a nové migration ID; nevracet celý starý wrangler ani
+nepřipojovat abandoned target. Ochrana `writes_started_at` čte právě připojenou
+databázi. Žádné databáze ani checkpointy nemazat.
 
 CI pokrývá opakované i souběžné blokované tickování bez ARCHIVE mutací,
 okamžité zotavení bez duplicit, selhání auditu, index posledního běhu,

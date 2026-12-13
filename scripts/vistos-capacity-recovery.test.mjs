@@ -23,7 +23,7 @@ class TestD1 {
 }
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 function fixture(t) {
-  const core=new TestD1(363000000),archive=new TestD1(8010354688),audit=new TestD1(3540000000);
+  const core=new TestD1(100000000),archive=new TestD1(8100000000),audit=new TestD1(200000000);
   t.after(()=>{for(const db of [core,archive,audit])db.sqlite.close();});
   core.sqlite.exec(read('migrations/modular/core/0006_vistos_integration_controls.sql'));
   core.sqlite.exec("CREATE TABLE module_rules(id TEXT PRIMARY KEY,status TEXT NOT NULL);INSERT INTO module_rules VALUES('jobs-vistos-read','active');");
@@ -65,7 +65,7 @@ test('persistent capacity block touches no parent, lease or source and resumes t
   clock=Date.parse('2026-12-13T04:00:00Z')+CAPACITY_AUDIT_INTERVAL_MS+1;
   await runJobsReadQueue(f.env,f.archive,f.contract,options());
   assert.equal(capacityRuns(f.audit).length,2,'long incidents retain periodic evidence');
-  f.archive.sizeBytes=2490000000;
+  f.archive.sizeBytes=1000000000;
   clock+=1000;
   // Real integrationDb routes source/checkpoints to ARCHIVE and runs to AUDIT.
   const {integrationDb}=await import('../functions/_lib/vistos-integration-store.js');
@@ -77,7 +77,7 @@ test('persistent capacity block touches no parent, lease or source and resumes t
   await runJobsReadQueue(f.env,db,f.contract,options());
   assert.equal(sourceCalls,1,'already compared checkpoint must not import again');
   assert.equal(JSON.stringify(f.contract),contractBefore,'preflight cannot alter approvals or capacity limits');
-  f.archive.sizeBytes=8010354688;clock+=1000;
+  f.archive.sizeBytes=8100000000;clock+=1000;
   const blockedAgain=await runJobsReadQueue(f.env,db,f.contract,options());
   assert.equal(blockedAgain[0].status,'blocked');
   assert.equal(capacityRuns(f.audit).length,3,'a new failure after a successful run is recorded immediately');

@@ -735,6 +735,7 @@ test('a fresh migration after abandonment uses a new empty target and preserves 
       AND writes_started_at IS NULL AND lease_owner IS NULL AND lease_until IS NULL`);
   assert.equal(abandon.run('2026-12-05T19:04:00.000Z',MIGRATION_ID,partial.revision).changes,1);
   const oldState=await getVistosArchiveMigrationStatus(f.env),oldCopy=snapshot(f.target);
+  const oldControl={...f.target.sqlite.prepare("SELECT * FROM vistos_archive_migration_state WHERE id='active'").get()};
   // Shared source legitimately changed after the old snapshot was abandoned.
   f.source.sqlite.prepare("UPDATE vistos_source_records SET fields_json=? WHERE id='record-1'").run('{"fresh":"current source"}');
   f.source.sqlite.prepare(`INSERT INTO vistos_source_records
@@ -771,6 +772,7 @@ test('a fresh migration after abandonment uses a new empty target and preserves 
   assert.deepEqual(snapshot(f.source),freshSource,'copy and verify never mutate the authoritative source');
   assert.deepEqual(snapshot(f.target),oldCopy,'abandoned data remains available for review');
   assert.deepEqual(await getVistosArchiveMigrationStatus(f.env),oldState,'abandoned hashes, cursor, revision and marker stay unchanged');
+  assert.deepEqual({...f.target.sqlite.prepare("SELECT * FROM vistos_archive_migration_state WHERE id='active'").get()},oldControl,'all abandoned control columns, including lease owner and updated_at, stay unchanged');
   const isolated=createVistosIntegrationDatabase({...env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:newId});
   assert.equal((await isolated.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').first()).n,6);
 });

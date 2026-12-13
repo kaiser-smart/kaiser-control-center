@@ -254,6 +254,8 @@ test('Vistos log names the failure and measured capacity without claiming succes
  assert.ok(html.includes(new Intl.NumberFormat('cs-CZ').format(7999500000)+' B'));
  assert.ok(html.includes(new Intl.NumberFormat('cs-CZ').format(8000000000)+' B'));
  assert.ok(!html.includes('Kapacita umožňuje pokračovat'));
+ const shared=renderVistosCapacity({...capacity,storageMode:'shared'});
+ assert.match(shared,/Sdílený archiv/);assert.match(shared,/Poslední kontrola:/);assert.ok(!shared.includes('Ověřeno:'));
  const unavailable=renderVistosCapacity(capacityContractStatus({capacityEvidence:evidence},{}));
  assert.match(unavailable,/nepodařilo ověřit/);assert.match(unavailable,/Neověřeno/);
 });

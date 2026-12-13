@@ -30,13 +30,13 @@ export function renderVistosSyncLog(runs=[]) {
 
 export function renderVistosCapacity(capacity) {
   if(!capacity)return '<section class="vj-panel"><h2>Kapacita načítání</h2><p>Aktuální kapacita není ověřená.</p></section>';
-  const entries=[['core','Provozní data'],['archive','Archiv Vistos'],['audit','Auditní záznamy']];
+  const entries=[['core','Provozní data'],['archive',capacity.storageMode==='shared'?'Sdílený archiv':'Archiv Vistos'],['audit','Auditní záznamy']];
   const failed=entries.map(([key])=>capacity.domains?.[key]).filter(row=>!row?.allowed);
   const reason=failed.find(row=>row?.code)?.code;
   return `<section class="vj-panel" data-vistos-capacity><h2>Kapacita načítání</h2>
     <p${capacity.allowed?'':' role="alert" class="vj-sync-reason"'}>${escape(capacity.allowed?'Kapacita umožňuje pokračovat v načítání.':vistosSyncErrorText(reason))}</p>
     <dl class="vj-capacity-list">${entries.map(([key,label])=>{const row=capacity.domains?.[key];return `<div><dt>${label}</dt><dd>${escape(size(row?.sizeBytes))} z limitu ${escape(size(row?.maxSizeBytes))}${row?.allowed===false?' · Vyžaduje řešení':''}</dd></div>`;}).join('')}</dl>
-    <p class="vj-meta">Ověřeno: ${escape(time(capacity.measuredAt))}</p>
+    <p class="vj-meta">Poslední kontrola: ${escape(time(capacity.measuredAt))}</p>
     ${capacity.allowed?'':'<p>Kapacita se při dalším plánovaném běhu znovu ověří. Uložený postup načítání zůstává zachovaný.</p>'}
     <details><summary>Přesné údaje o kapacitě</summary>${entries.map(([key,label])=>{const row=capacity.domains?.[key];return `<p>${label}: ${escape(bytes(row?.sizeBytes))} / ${escape(bytes(row?.maxSizeBytes))}; rezerva dávky ${escape(bytes(row?.reserveBytes))}.${row?.code?` <code>${escape(row.code)}</code>`:''}</p>`;}).join('')}</details>
   </section>`;
