@@ -461,3 +461,99 @@ test('Job items: paging beyond 100, company isolation and explicit scoped refres
  env.VISTOS_READ_SYNC_ENABLED='false';const disabled=await call('job-items-refresh','parent','','POST',{entity:'Payment',mode:'parent:2'});
  assert.equal(disabled.status,503);assert.equal((await disabled.json()).code,'vistos_read_sync_disabled');db.sqlite.close();
 });
+
+
+test("jobs parent queue serves oldest unfinished work despite new arrivals and rotates a failed retry fairly", async t=>{
+   const {db,contract}=queueFixture(8);t.after(()=>db.sqlite.close());
+   contract.entities.ServiceList.readVerified=false;
+   const env={DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db};
+   let clock=Date.parse('2026-12-13T12:05:00Z');
+   const now=()=>new Date(clock).toISOString();
+   const addParent=(id,receivedAt,installation='test',company='1')=>db.sqlite.prepare(
+     "INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,number,fields_json,fingerprint,received_at,mapping_version) VALUES(?,?,'ServiceList',?,?,'JOB','{}',?,?,'fairness-fixture')"
+   ).run(installation+'-parent-'+id,installation,String(id),company,'fp'+id,receivedAt);
+   db.sqlite.prepare('UPDATE vistos_source_records SET received_at=? WHERE id=?').run('2026-12-13T12:00:00Z','3');
+   db.sqlite.prepare('UPDATE vistos_source_records SET received_at=? WHERE id=?').run('2026-12-13T12:01:00Z','4');
+   db.sqlite.prepare('UPDATE vistos_source_records SET received_at=? WHERE id=?').run('2026-12-13T12:02:00Z','8');
+   const checkpoint=db.sqlite.prepare(
+     "INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,offset,expected_count,last_success_at,comparison_json,error_code,updated_at) VALUES(?,'test','ServiceListItem',?,?,?,?,?,?,?,?)"
+   );
+   checkpoint.run('old-partial','parent:1','partial',20,32,null,null,null,'2026-12-13T07:00:00Z');
+   checkpoint.run('old-budget-error','parent:2','partial',0,41,null,null,'vistos_request_budget_exhausted','2026-12-13T07:10:00Z');
+   checkpoint.run('stale-matching','parent:5','compared',3,3,'2026-12-11T00:00:00Z',JSON.stringify({parentFingerprint:'fp5'}),null,'2026-12-11T00:00:00Z');
+   checkpoint.run('changed-parent','parent:6','compared',2,2,'2026-12-13T06:50:00Z',JSON.stringify({parentFingerprint:'older-fingerprint'}),null,'2026-12-13T06:50:00Z');
+   checkpoint.run('fresh-matching','parent:7','compared',1,1,'2026-12-13T12:05:00Z',JSON.stringify({parentFingerprint:'fp7'}),null,'2026-12-13T06:40:00Z');
+   checkpoint.run('empty-time','parent:8','partial',20,32,null,null,null,'');
+   const initialArrivals=Array.from({length:20},(_,index)=>String(1000+index));
+   for(let index=0;index<initialArrivals.length;index++)addParent(initialArrivals[index],new Date(clock+index*1000).toISOString());
+   addParent('8888','2000-01-01T00:00:00Z','another-installation');
+   const calls=[];
+   let failedOnce=false;
+   const syncBatch=async(_env,args)=>{
+     assert.equal(args.entity,'ServiceListItem');
+     const id=args.mode.slice('parent:'.length);
+     const parent=db.sqlite.prepare("SELECT fingerprint FROM vistos_source_records WHERE installation='test' AND entity='ServiceList' AND source_id=? AND company_id='1'").get(id);
+     assert.ok(parent,'the queue must preserve installation and company scope');
+     const before=db.sqlite.prepare("SELECT offset,expected_count FROM vistos_sync_checkpoints WHERE installation='test' AND entity='ServiceListItem' AND mode=?").get(args.mode);
+     calls.push(id);
+     if(id==='1')assert.equal(before.offset,20,'an existing partial checkpoint resumes its saved progress');
+     if(id==='2'&&!failedOnce){
+       failedOnce=true;
+       // The real sync catch updates this attempt time before returning its error.
+       db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET updated_at=?,error_code='vistos_request_budget_exhausted',status='partial' WHERE id='old-budget-error'").run(now());
+       throw Object.assign(new Error('synthetic provider budget'),{code:'vistos_request_budget_exhausted'});
+     }
+     const completed=before?.expected_count??1;
+     db.sqlite.prepare(
+       "INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,offset,expected_count,last_success_at,comparison_json,error_code,updated_at) VALUES(?,'test','ServiceListItem',?,'compared',?,?,?,?,NULL,?) "+
+       "ON CONFLICT(installation,entity,mode) DO UPDATE SET status='compared',offset=excluded.offset,expected_count=excluded.expected_count,last_success_at=excluded.last_success_at,comparison_json=excluded.comparison_json,error_code=NULL,updated_at=excluded.updated_at"
+     ).run('completed-'+id,args.mode,completed,completed,now(),JSON.stringify({parentFingerprint:parent.fingerprint}),now());
+     return {status:'compared',offset:completed};
+   };
+   let drained=false;
+   for(let tick=0;tick<64;tick++){
+     // Keep introducing new parents during the first attempts; they must not
+     // leapfrog old partial/error work or a changed, previously compared parent.
+     if(tick<4)addParent(String(900+tick),now());
+     const result=await runJobsReadQueue(env,db,contract,{maxBatches:1,clock:()=>clock,deadline:clock+80000,syncBatch});
+     if(!result.length){drained=true;break;}
+     clock+=60000;
+   }
+   assert.equal(drained,true);
+   assert.deepEqual(calls.slice(0,6),['6','1','2','3','4','8'],
+     'fingerprint mismatch is pending work; age orders it with partial/error/null checkpoints and empty updated_at falls back to received_at');
+   assert.ok(initialArrivals.every(id=>calls.indexOf(id)>calls.indexOf('2')),
+     'twenty new arrivals cannot overtake the old failed attempt');
+   const retries=calls.flatMap((id,index)=>id==='2'?[index]:[]);
+   assert.equal(retries.length,2);
+   assert.ok(retries[1]>calls.indexOf('3')&&retries[1]>calls.indexOf('4')&&retries[1]>calls.indexOf('8'),
+     'a failed attempt moves behind older waiting work after its updated_at changes');
+   assert.equal(calls.at(-1),'5','matching stale refresh follows every genuinely pending parent');
+   assert.ok(!calls.includes('7')&&!calls.includes('9999')&&!calls.includes('8888'),
+     'fresh matching coverage and foreign scopes remain excluded');
+   assert.equal(db.sqlite.prepare("SELECT offset FROM vistos_sync_checkpoints WHERE id='old-partial'").get().offset,32);
+   assert.equal(db.sqlite.prepare("SELECT error_code FROM vistos_sync_checkpoints WHERE id='old-budget-error'").get().error_code,null);
+   assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM vistos_sync_entity_locks').get().count,0);
+ });
+
+test("jobs fairness ordering preserves the scoped 79/80 header gate and hard twelve-batch ceiling", async t=>{
+   for(const ownCount of [79,80]){
+     const {db,contract}=queueFixture(ownCount);t.after(()=>db.sqlite.close());
+     db.sqlite.prepare(
+       "INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,fields_json,fingerprint,received_at,mapping_version) VALUES('outside-installation','other','ServiceList','8888','1','{}','foreign','2000-01-01T00:00:00Z','fairness-fixture')"
+     ).run();
+     const calls=[],clock=Date.parse('2026-12-13T12:00:00Z');
+     const result=await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{
+       maxBatches:100,clock:()=>clock,deadline:clock+80000,
+       syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}
+     });
+     assert.equal(result.length,12);
+     assert.equal(calls.length,12,'caller input cannot expand the twelve-batch limit');
+     assert.equal(calls.filter(call=>call.entity==='ServiceList').length,ownCount===79?1:0,
+       'foreign rows cannot push 79 own pending parents over the header threshold');
+     assert.equal(calls.filter(call=>call.entity==='ServiceListItem').length,ownCount===79?11:12);
+     if(ownCount===79)assert.deepEqual({entity:calls[0].entity,mode:calls[0].mode},{entity:'ServiceList',mode:'initial_backfill'});
+     assert.ok(calls.every(call=>!['parent:9999','parent:8888'].includes(call.mode)));
+     assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM vistos_sync_entity_locks').get().count,0);
+   }
+ });

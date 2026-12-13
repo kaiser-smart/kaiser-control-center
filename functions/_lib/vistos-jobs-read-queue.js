@@ -48,8 +48,10 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
     }
     if(parentReads&&canStart()) {
       const staleBefore=new Date(clock()-86400000).toISOString();
+      // All unfinished parents, including changed fingerprints, share an age queue.
+      // New parents use their import time; failed attempts rotate on updated_at.
       const {results:parents=[]}=await db.prepare(`SELECT r.source_id ${join} AND (${pending} OR c.last_success_at<?)
-        ORDER BY CASE WHEN c.status='compared' THEN 1 ELSE 0 END,COALESCE(c.updated_at,''),r.planned_day DESC,r.source_id DESC LIMIT ?`)
+        ORDER BY CASE WHEN ${pending} THEN 0 ELSE 1 END,COALESCE(NULLIF(c.updated_at,''),r.received_at,''),r.planned_day DESC,r.source_id DESC LIMIT ?`)
         .bind(installation,...companies,staleBefore,limit-reads.length).all();
       for(const parent of parents) {
         if(!canStart())break;
