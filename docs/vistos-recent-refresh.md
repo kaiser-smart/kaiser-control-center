@@ -2,7 +2,7 @@
 
 Po jednorázovém přednostním průchodu nesmí aktualizace současných zakázek skončit. Režim recent_refresh používá stejný nativní filtr Modified_From/Modified_To jako ověřený priority_backfill, povinně čte detail každé hlavičky a ověřuje Modified v pevně uloženém okně. Starý režim delta ani jeho neověřený výklad času se pro tuto instalaci nezapíná.
 
-Aktivace v pravidlech ServiceList vyžaduje recentRefreshVerified=true, priorityFilterVerified=true, detailOnImport=true a detailVerified=true. recentRefreshFrom je výslovná počáteční dolní mez bez časové zóny. Pro aktuální instalaci se připravuje 2026-12-12T00:00:00; starší prosincové změny dál pokrývá již rozběhnutý priority_backfill od 1. prosince. Nový režim nepřepisuje jeho checkpoint ani pevné okno.
+Aktivace v pravidlech ServiceList vyžaduje recentRefreshVerified=true, priorityFilterVerified=true, detailOnImport=true a detailVerified=true. recentRefreshFrom je výslovná počáteční dolní mez bez časové zóny. Pro aktuální instalaci bylo 13. 12. 2026 aktivováno 2026-12-12T00:00:00; starší prosincové změny dál pokrývá již rozběhnutý priority_backfill od 1. prosince. Nový režim nepřepisuje jeho checkpoint ani pevné okno.
 
 Modified nemá ověřenou časovou zónu. Filtr proto nepředstírá přesný převod UTC/SEČ: horní mez má rezervu 24 hodin a další průchod se překrývá o 48 hodin před potvrzeným referenčním bodem. Potvrzený bod je horní mez minus 24 hodin; neposouvá se do budoucí rezervy. Celé okno má nejvýše 90 dnů. Delší výpadek se dohání postupně od posledního potvrzeného bodu.
 
@@ -13,3 +13,11 @@ Runner rozpracovaný nebo splatný recent_refresh vybírá před historií. Po �
 Testy ověřují skutečnou SQLite persistenci okna, obnovu po 429, rollback při chybě zápisu, kontrolu Modified včetně výlučné horní meze, zachování watermarku, přechod roku a letního času, výběr režimu, firemní rozsah a backlog guard. Lokálně prošly 3 testy okna a všech 33 testů jobs-payments.
 
 Rollback: vypnout pouze recentRefreshVerified. Jednorázové průchody i jejich checkpointy zůstanou zachované; původní data ve Vistosu se nemění.
+
+## Přihlášení v jednom běhu
+
+Dříve se každý rodič a každá hlavičková dávka samostatně přihlašovaly. Verze 0.1.926 drží jednu čtecí relaci pouze v paměti jednoho běhu fronty a sdílí ji mezi jeho dávkami. Klíč odděluje instalaci, adresu API i uživatele. Relace se neukládá do databáze, nevytváří globální cache a po skončení nebo zablokování běhu se zahodí. Zamítnuté přihlášení se v cache neuchová; obnova cookie zůstává na stávajícím ověřeném Execute klientu.
+
+Sdílený limit se dál účtuje na každý skutečně odeslaný požadavek. Úspora vzniká vynecháním zbytečných opakovaných přihlášení, nikoli změnou limitu, zámků nebo kapacitního guardu. Ruční operace mimo frontu mají původní samostatné přihlášení.
+
+Lokálně prošlo 41 testů: 34 integračních, 4 pro životní cyklus a oddělení relací a 3 pro opakovaná časová okna. Testy potvrzují jedno přihlášení pro více dávek, sdílení obnovených cookies, izolaci instalace/adresy/uživatele, neopakování zamítnuté relace a vyčištění cache při úspěchu i omezení zdroje.

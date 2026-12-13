@@ -1,5 +1,6 @@
 import {withVerifiedReferenceLabels} from './vistos-reference-labels.js';
 import {jobAuditFilter} from './vistos-read-audit.js';
+import {getVistosJobReadSession} from './vistos-job-read-session.js';
 import {recentJobsRefreshEnabled,recentJobsRefreshDue,recentJobsRefreshWindow,recentJobsConfirmedThrough} from './vistos-job-refresh-window.js';
 import {checkJobsImportCapacity} from './vistos-import-capacity.js';
 import { createVistosIntegrationDatabase } from './vistos-archive-storage.js';
@@ -121,7 +122,7 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
     await checkJobsImportCapacity(env,contract,{entity});
     const readEnv={...env,VISTOS_EXACT_DECIMALS:true,VISTOS_REQUIRE_SHARED_BUDGET:true,syncRequestDeadline:Math.min(env.syncRequestDeadline||Infinity,Date.now()+90000)};
     if(!source)assertVistosInstallation(env,contract);
-    const session=source?null:await loginVistosExecute(readEnv);
+    const session=source?null:await getVistosJobReadSession(readEnv,installation);
     const filter=boundedFilter||(mode==='delta'?{Modified_From:cp.window_from,Modified_To:cp.window_to}:null);
     const page=source?await source({offset:cp.offset,length:pageSize,filter}):await getVistosPage(readEnv,session,entity,rules.columns,filter,cp.offset,pageSize,{order:rules.idOrder});
     if(!page.countEvidence?.filteredReported || !Number.isSafeInteger(page.filtered)||page.filtered<0) throw integrationError('vistos_count_unverified');
