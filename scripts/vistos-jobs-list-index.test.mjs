@@ -149,3 +149,44 @@ test('verified source status choices and filtering share stored status values',a
   assert.deepEqual((await f.list(dayQuery+'&status=invoiced')).rows.map(r=>r.id),['invoiced-1']);
  }finally{f.sqlite.close();}
 });
+
+const calendarMigration=readFileSync(new URL('../migrations/modular/archive/20261213_vistos_job_calendar_cover.sql',import.meta.url),'utf8');
+test('calendar index covers actual aggregates and preserves periods, filters and company scope',async()=>{
+ const f=fixture(true);
+ try{
+  f.sqlite.exec('DELETE FROM vistos_source_records');
+  f.sqlite.exec(migration);
+  f.sqlite.exec('BEGIN');
+  for(let i=0;i<12000;i++)f.add({id:'past-'+i,company_id:i%4===0?'2':'1',planned_day:'2025-01-01',planned_start:'2025-01-01',planned_end:'2025-01-02'});
+  f.add({id:'today',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05',needs_review:1});
+  f.add({id:'interval',planned_day:'2026-12-01',planned_start:'2026-12-01',planned_end:'2026-12-10',unassigned:1});
+  f.add({id:'tomorrow',planned_day:'2026-12-06',planned_start:'2026-12-06',planned_end:'2026-12-06',status:'invoiced'});
+  f.add({id:'unknown'});
+  f.add({id:'other-company',company_id:'2',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  f.add({id:'other-installation',installation:'other',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  f.sqlite.exec('COMMIT');
+  const scenarios=[[dayQuery],[dayQuery+'&status=planned'],[dayQuery+'&quality=unassigned'],[dayQuery+'&quality=unknown_date'],[dayQuery+'&q=Alpha&driver=d1&vehicle=v1'],[dayQuery,['1','2']],['period=custom&from=2026-12-06&to=2026-12-07'],['period=all&pageSize=25&page=2']];
+  const before=[];
+  for(const args of scenarios)before.push(await f.list(...args));
+  assert.deepEqual(before[0].rows.map(r=>r.id).sort(),['interval','today']);
+  assert.equal(before[0].stats.unknownDate,1);
+  const originalCount=f.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n;
+  f.sqlite.exec(calendarMigration);
+  f.sqlite.exec(calendarMigration);
+  for(const [i,args]of scenarios.entries())assert.deepEqual(await f.list(...args),before[i],JSON.stringify(args));
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,originalCount);
+  for(const analyzed of [false,true]){
+   if(analyzed)f.sqlite.exec('ANALYZE');
+   for(const query of [dayQuery,dayQuery+'&status=planned',dayQuery+'&quality=unassigned']){
+    await f.list(query);
+    const aggregate=f.queries.find(q=>q.sql.includes("SUM(status="));
+    assert.ok(aggregate,'Capture the actual production aggregate');
+    const plan=f.sqlite.prepare('EXPLAIN QUERY PLAN '+aggregate.sql).all(...aggregate.values);
+    assert.ok(plan.some(r=>r.detail.includes('COVERING INDEX idx_vistos_job_calendar_cover')&&r.detail.includes('planned_end>?')),JSON.stringify({analyzed,query,plan}));
+    const tableRoot=f.sqlite.prepare("SELECT rootpage FROM sqlite_master WHERE name='vistos_source_records'").get().rootpage;
+    const bytecode=f.sqlite.prepare('EXPLAIN '+aggregate.sql).all(...aggregate.values);
+    assert.ok(!bytecode.some(op=>op.opcode==='OpenRead'&&op.p2===tableRoot),'Date stats must not open the payload table');
+   }
+  }
+ }finally{f.sqlite.close();}
+});
