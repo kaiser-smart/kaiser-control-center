@@ -1,5 +1,6 @@
 import {withVerifiedReferenceLabels} from './vistos-reference-labels.js';
 import {jobAuditFilter} from './vistos-read-audit.js';
+import {recentJobsRefreshEnabled,recentJobsRefreshDue,recentJobsRefreshWindow,recentJobsConfirmedThrough} from './vistos-job-refresh-window.js';
 import {checkJobsImportCapacity} from './vistos-import-capacity.js';
 import { createVistosIntegrationDatabase } from './vistos-archive-storage.js';
 import { prepareVistosSourceStorage } from './vistos-source-overflow.js';
@@ -55,17 +56,18 @@ export async function normalizeImportedRecord(db,row,options) {
   return record;
 }
 export async function syncVistosBatch(env,{installation,entity,mode='initial_backfill',actor='scheduler',pageSize=100,source=null,detailSource=null,now=new Date().toISOString()}={}) {
-  if(!['ServiceList','ServiceListItem','Payment','InvoiceIssued'].includes(entity)||(!['initial_backfill','delta','reconciliation','priority_backfill'].includes(mode)&&!/^parent:[1-9][0-9]*$/.test(mode))) throw integrationError('invalid_sync_stream',400);
+  if(!['ServiceList','ServiceListItem','Payment','InvoiceIssued'].includes(entity)||(!['initial_backfill','delta','reconciliation','priority_backfill','recent_refresh'].includes(mode)&&!/^parent:[1-9][0-9]*$/.test(mode))) throw integrationError('invalid_sync_stream',400);
   if(String(env.VISTOS_READ_SYNC_ENABLED)!=='true') throw integrationError('vistos_read_sync_disabled',503);
   const db=integrationDb(env),contract=await loadIntegrationContract(db,installation),rules=contract.entities?.[entity];
   if(!rules?.readVerified || !rules.orderVerified || !contract.companyIds?.length || !contract.capacityEvidence?.approvedAt) throw integrationError('vistos_read_contract_unverified',503);
-  const priority=mode==='priority_backfill',parentId=mode.startsWith('parent:')?mode.slice(7):null;
+  const priority=mode==='priority_backfill',recent=mode==='recent_refresh',parentId=mode.startsWith('parent:')?mode.slice(7):null;
   let boundedFilter=null,parentFingerprint=null;
   if(priority) {
     if(entity!=='ServiceList'||!rules.priorityFilterVerified||!rules.detailOnImport)throw integrationError('vistos_priority_filter_unverified');
     boundedFilter=jobAuditFilter({entity,modifiedFrom:rules.priorityWindow?.from,modifiedTo:rules.priorityWindow?.to});
     if(!boundedFilter)throw integrationError('vistos_priority_filter_unverified');
   }
+  if(recent&&(entity!=='ServiceList'||!recentJobsRefreshEnabled(rules)))throw integrationError('vistos_recent_refresh_unverified');
   if(parentId) {
     if(entity!=='ServiceListItem'||!rules.parentFilterVerified||rules.parentField!=='ServiceList_FK')throw integrationError('vistos_parent_filter_unverified');
     const parent=await db.prepare("SELECT company_id,fingerprint FROM vistos_source_records WHERE installation=? AND entity='ServiceList' AND source_id=?").bind(installation,parentId).first();
@@ -95,10 +97,19 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
       cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
     }
     const parentCurrent=parentId&&JSON.parse(cp.comparison_json||'null')?.parentFingerprint===parentFingerprint&&cp.last_success_at>new Date(Date.parse(now)-86400000).toISOString();
+    if(recent&&!recentJobsRefreshDue(cp,now))return {status:'compared',alreadyRead:true};
     if(cp.status==='compared' && (mode==='initial_backfill'||parentCurrent||priority)) return {status:'compared',alreadyRead:true};
     if(cp.status==='compared') {
       await db.prepare(`UPDATE vistos_sync_checkpoints SET generation=generation+1,offset=0,last_source_id=NULL,expected_count=NULL,status='queued',window_from=NULL,window_to=NULL WHERE id=?`).bind(cp.id).run();
       cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
+    }
+    if(recent) {
+      if(!cp.window_to) {
+        const window=recentJobsRefreshWindow(rules,cp,now);
+        await db.prepare('UPDATE vistos_sync_checkpoints SET window_from=?,window_to=? WHERE id=?').bind(window.from,window.to,cp.id).run();
+        cp.window_from=window.from;cp.window_to=window.to;
+      }
+      boundedFilter=jobAuditFilter({entity,modifiedFrom:cp.window_from,modifiedTo:cp.window_to});
     }
     if(mode==='delta'&&!cp.window_to) {
       const from=new Date(Date.parse(cp.confirmed_through||now)-3600000).toISOString();
@@ -141,7 +152,7 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
         const detail=detailSource?await detailSource(id):(await getVistosById(readEnv,session,entity,id,rules.detailColumns||rules.columns||[])).row;
         if(numericId(detail?.Id)!==id)throw integrationError('vistos_detail_identity_mismatch');
         if(parentId&&!referenceIds(detail,'ServiceList_FK','detail').includes(parentId))throw integrationError('vistos_parent_filter_ignored');
-        if(priority) {
+        if(priority||recent) {
           const t=detail.Modified;
           if(typeof t!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(t)||t<cp.window_from||t>=cp.window_to)throw integrationError('vistos_modified_filter_ignored');
         }
@@ -173,8 +184,8 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
     count=page.rows.length;
     const next=cp.offset+count,done=next===page.filtered;
     statements.push(db.prepare(`UPDATE vistos_sync_checkpoints SET offset=?,expected_count=?,last_source_id=?,status=?,updated_at=?,error_code=NULL,
-      last_success_at=CASE WHEN ? THEN ? ELSE last_success_at END,confirmed_through=CASE WHEN ? AND mode='delta' THEN window_to ELSE confirmed_through END
-      WHERE id=? AND offset=? AND EXISTS(SELECT 1 FROM vistos_sync_entity_locks WHERE resource=? AND owner=?)`).bind(next,page.filtered,String(last),done?'compared':'partial',now,done?1:0,now,done?1:0,cp.id,cp.offset,resource,owner));
+      last_success_at=CASE WHEN ? THEN ? ELSE last_success_at END,confirmed_through=CASE WHEN ? AND mode='delta' THEN window_to WHEN ? AND mode='recent_refresh' THEN ? ELSE confirmed_through END
+      WHERE id=? AND offset=? AND EXISTS(SELECT 1 FROM vistos_sync_entity_locks WHERE resource=? AND owner=?)`).bind(next,page.filtered,String(last),done?'compared':'partial',now,done?1:0,now,done?1:0,done?1:0,recent?recentJobsConfirmedThrough(cp.window_to):null,cp.id,cp.offset,resource,owner));
     await checkJobsImportCapacity(env,contract,{entity,reserveBytes:pendingBytes});
     const results=await db.batch(statements);
     if(!results.at(-1)?.meta?.changes) throw integrationError('vistos_lease_lost');
