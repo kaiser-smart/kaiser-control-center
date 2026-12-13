@@ -1,5 +1,6 @@
 import { json, requireUserPermission } from './auth.js';
 import {jobsSyncHealth} from './vistos-jobs-health.js';
+import {capacityContractStatus,measureVistosCapacity,readVistosCheckpointSummary,readVistosCheckpointPage} from './vistos-sync-diagnostics.js';
 import { hasPermission } from '../../src/permissions.js';
 import { authorizedIntegrationScope, integrationError, loadIntegrationContract, publicSourceRecord, readScopedRecord, syncVistosBatch, flushIntegrationAudit } from './vistos-integration-store.js';
 import { confirmJobExecution } from './vistos-job-execution.js';
@@ -54,12 +55,18 @@ export async function listJobs(scope,url) {
   return {rows:results.map(r=>publicSourceRecord(r,scope.rights)),stats,pagination:{page,pageSize:size,total:stats.total},period,dateVerified:verifiedDate,syncHealth,
     streams,importProgress,rights:scope.rights,companies:scope.companies,sourceCountConfirmed:false};
 }
-async function integrationStatus(scope) {
+async function integrationStatus(scope,env,url) {
+  if(url.searchParams.get('view')==='checkpoints')return readVistosCheckpointPage(scope.db,scope,url.searchParams);
   const contract=await loadIntegrationContract(scope.db,scope.installation);
-  const {results:streams=[]}=await scope.db.prepare('SELECT entity,mode,status,offset,expected_count,last_success_at,updated_at,error_code,comparison_json FROM vistos_sync_checkpoints WHERE installation=?').bind(scope.installation).all();
-  const {results:runs=[]}=await scope.db.prepare('SELECT id,entity,mode,status,started_at,finished_at,rows_seen,error_code FROM vistos_sync_runs WHERE installation=? ORDER BY started_at DESC LIMIT 50').bind(scope.installation).all();
-  const {results:tracking=[]}=await scope.db.prepare('SELECT status,COUNT(*) AS days,MAX(read_at) AS lastReadAt FROM vistos_tcars_trip_days WHERE installation=? GROUP BY status').bind(scope.installation).all();
-  return {streams,runs,tracking,contractRevision:contract.revision,lastMoneyTransfer:null,lastAccountingReview:contract.writer?.lastAccountingReview||null,
+  const diagnostics=await readVistosCheckpointSummary(scope.db,scope);
+  const {results:runs=[]}=await scope.db.prepare(`SELECT id,entity,mode,status,started_at,finished_at,rows_seen,error_code FROM vistos_sync_runs
+    WHERE installation=? AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(scope_json) THEN scope_json ELSE '[]' END) WHERE value IN (${scope.companies.map(()=>'?').join(',')}))
+    ORDER BY started_at DESC,id DESC LIMIT 50`).bind(scope.installation,...scope.companies).all();
+  const {results:tracking=[]}=await scope.db.prepare('SELECT status,COUNT(*) AS days,MAX(read_at) AS lastReadAt FROM vistos_tcars_trip_days WHERE installation=? GROUP BY status ORDER BY status LIMIT 50').bind(scope.installation).all();
+  let measured;
+  try{measured=await measureVistosCapacity(env);}catch{measured={};}
+  const capacity={...capacityContractStatus(contract,measured),measuredAt:new Date().toISOString(),storageMode:env.VISTOS_STORAGE_MODE||'shared'};
+  return {...diagnostics,runs,tracking,capacity,contractRevision:contract.revision,lastMoneyTransfer:null,lastAccountingReview:contract.writer?.lastAccountingReview||null,
     missing:contract.revision==='unverified'?['read_contract','company_mapping','date_semantics','writer_exclusivity']:[],writer:{configured:Boolean(contract.writer?.permissionsVerified),lookupVerified:contract.writer?.lookupVerified===true,accountingModelVerified:contract.writer?.accountingModelVerified===true},sourceCountConfirmed:false};
 }
 async function transfers(scope,url,env) {
@@ -111,7 +118,7 @@ export async function handleVistosRequest(context,action) {
     const scope=await authorizedIntegrationScope(env,auth.user,{companyId:url.searchParams.get('company'),installation:url.searchParams.get('installation')});
     if(module==='receivables'&&!scope.rights.finance)throw integrationError('finance_permission_required',403);
     if(action==='jobs-list')return json(await listJobs(scope,url));
-    if(action==='integration-status')return json(await integrationStatus(scope));
+    if(action==='integration-status')return json(await integrationStatus(scope,env,url));
     if(action==='integration-sync') {
       const contract=await loadIntegrationContract(scope.db,scope.installation);
       if(contract.companyIds.some(id=>!scope.companies.includes(id)))throw integrationError('full_sync_scope_required',403);

@@ -16,9 +16,12 @@ on:
       - "functions/api/jobs/**"
       - "functions/api/integrations/**"
       - "src/components/VistosWorkspace.js"
+      - "src/components/VistosSyncStatus.js"
       - "src/components/VistosJobDetail.js"
       - "src/vistos-workspace.css"
       - "migrations/modular/**"
+      - "migrations/vistos-archive/**"
+      - "wrangler.toml"
       - "wrangler.vistos-leadhub-profile-sync-runner.toml"
       - ".github/workflows/vistos-integration-tests.yml"
 
@@ -47,7 +50,7 @@ jobs:
       - name: Jobs, payments and tracking evidence
         run: npm run test:vistos-jobs-payments
       - name: Jobs capacity recovery and scheduler diagnostics
-        run: node --test scripts/vistos-field-storage.test.mjs scripts/vistos-jobs-server-bridge.test.mjs
+        run: node --test scripts/vistos-field-storage.test.mjs scripts/vistos-jobs-server-bridge.test.mjs scripts/vistos-capacity-recovery.test.mjs
       - name: Bounded monitor route batches
         run: node scripts/self-repair-monitor.test.mjs
       - name: Build

@@ -38,3 +38,21 @@ test('jobs-only scheduler cannot query payment commands or invoice refresh even 
 });
 
 test('worker-compatible manual mode rejects redirects without forwarding the service token',async()=>{let calls=0;const result=await runVistosJobsServerBridge(flags,{fetcher:async(url,init)=>{calls++;assert.equal(init.redirect,'manual');return new Response('',{status:302,headers:{Location:'https://untrusted.invalid'}});}});assert.deepEqual(result,{status:'blocked',code:'vistos_jobs_redirect_rejected'});assert.equal(calls,1);});
+
+test('invalid successful HTTP responses never masquerade as a partial synchronization',async()=>{
+ const invalid=[
+   ()=>new Response('not json',{status:200}),
+   ()=>Response.json({status:'error'}),
+   ()=>Response.json({status:'partial',reads:-1,blocked:0}),
+   ()=>Response.json({status:'partial',reads:1,blocked:2}),
+   ()=>Response.json({status:'partial',reads:1,blocked:1}),
+   ()=>Response.json({status:'disabled',reads:1,blocked:0}),
+   ()=>Response.json(null)
+ ];
+ for(const response of invalid)assert.deepEqual(
+   await runVistosJobsServerBridge(flags,{fetcher:async()=>response()}),
+   {status:'blocked',code:'vistos_jobs_response_invalid'}
+ );
+ assert.deepEqual(await runVistosJobsServerBridge(flags,{fetcher:async()=>Response.json({status:'disabled',reads:0,blocked:0})}),
+   {status:'disabled',reads:0,blocked:0});
+});

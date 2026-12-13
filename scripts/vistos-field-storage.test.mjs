@@ -5,6 +5,9 @@ import {publicSourceRecord} from '../functions/_lib/vistos-integration-store.js'
 import {capacityContractStatus,onRequestGet as capacityReadiness} from '../functions/api/integrations/vistos/readiness.js';
 import {bindSmartConnectorActor} from '../functions/_lib/smart-connector-actor.js';
 import {DatabaseSync} from 'node:sqlite';
+import {readVistosCheckpointSummary,readVistosCheckpointPage} from '../functions/_lib/vistos-sync-diagnostics.js';
+import {handleVistosRequest} from '../functions/_lib/vistos-jobs-api.js';
+import {renderVistosSyncLog,renderVistosCapacity} from '../src/components/VistosSyncStatus.js';
 import {readFileSync} from 'node:fs';
 
 test('compact storage preserves all values, missing values and per-field provenance across list/detail reads',async()=>{
@@ -157,4 +160,102 @@ test('compact capacity readiness reads no per-parent checkpoints and retains adm
  sqlite.prepare("UPDATE users SET role='readonly' WHERE id='capacity-admin'").run();
  const denied=await capacityReadiness({request:request(),env});assert.equal(denied.status,403);
  sqlite.close();
+});
+
+
+function syncDiagnosticsFixture() {
+ const sqlite=new DatabaseSync(':memory:');
+ for(const migration of ['0001_create_users.sql','0002_add_user_manager.sql'])sqlite.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
+ sqlite.exec(`CREATE TABLE vistos_integration_contracts (installation TEXT PRIMARY KEY,revision TEXT,approved_at TEXT,contract_json TEXT);
+ CREATE TABLE vistos_company_access (user_id TEXT,installation TEXT,company_id TEXT);
+ CREATE TABLE module_rules (id TEXT,status TEXT);
+ CREATE TABLE vistos_source_records (id TEXT PRIMARY KEY,installation TEXT,entity TEXT,source_id TEXT,company_id TEXT,UNIQUE(installation,entity,source_id));
+ CREATE TABLE vistos_sync_checkpoints (id TEXT PRIMARY KEY,installation TEXT,entity TEXT,mode TEXT,status TEXT,offset INTEGER,expected_count INTEGER,last_success_at TEXT,updated_at TEXT,error_code TEXT,comparison_json TEXT,UNIQUE(installation,entity,mode));
+ CREATE TABLE vistos_sync_runs (id TEXT PRIMARY KEY,installation TEXT,entity TEXT,mode TEXT,status TEXT,started_at TEXT,finished_at TEXT,rows_seen INTEGER,error_code TEXT,scope_json TEXT);
+ CREATE TABLE vistos_tcars_trip_days (installation TEXT,status TEXT,read_at TEXT);`);
+ sqlite.prepare("INSERT INTO users (id,name,role,status,active,created_at,updated_at) VALUES ('diagnostics-admin','Diagnostic fixture','admin','active',1,'2026-01-01','2026-01-01')").run();
+ sqlite.prepare("INSERT INTO vistos_company_access VALUES ('diagnostics-admin','fixture.invalid','1')").run();
+ const contract={installation:'fixture.invalid',revision:'diagnostics-fixture',companyIds:['1','2'],capacityEvidence:{approvedAt:'2026-01-01',estimateEvidenceId:'synthetic',domains:Object.fromEntries(['core','archive','audit'].map(domain=>[domain,{maxSizeBytes:10000000}]))}};
+ sqlite.prepare('INSERT INTO vistos_integration_contracts VALUES (?,?,?,?)').run('fixture.invalid','diagnostics-fixture','2026-01-01',JSON.stringify(contract));
+ const database=size=>({prepare(sql){const statement=(values=[])=>({bind:(...args)=>statement(args),
+   async all(){return {results:sqlite.prepare(sql).all(...values),meta:{size_after:size}};},
+   async first(){return sqlite.prepare(sql).get(...values)||null;}});return statement();}});
+ const db=database(9500000),env={APP_ENV:'production',DB_CORE:database(2000000),DB_ARCHIVE:db,DB_AUDIT:database(1000000)};
+ const request=query=>{const req=new Request('https://smart-odpady.ai/api/integrations/vistos/'+query);bindSmartConnectorActor(req,{userId:'diagnostics-admin',scopes:['smart:read']});return req;};
+ return {sqlite,db,env,request};
+}
+
+test('large parent history produces bounded status/readiness and exact scoped summaries',async()=>{
+ const f=syncDiagnosticsFixture(),{sqlite,db,env}=f;
+ const checkpoint=sqlite.prepare('INSERT INTO vistos_sync_checkpoints VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+ const parent=sqlite.prepare('INSERT INTO vistos_source_records VALUES (?,?,?,?,?)');
+ const comparison=JSON.stringify({parentFingerprint:'x'.repeat(512)});
+ sqlite.exec('BEGIN');
+ for(let id=1;id<=12000;id++){
+   parent.run('header-'+id,'fixture.invalid','ServiceList',String(id),'1');
+   checkpoint.run('cp-'+String(id).padStart(6,'0'),'fixture.invalid','ServiceListItem','parent:'+id,'partial',0,null,null,'2026-12-01T10:00:00Z','vistos_target_capacity_exceeded',comparison);
+ }
+ parent.run('other-company','fixture.invalid','ServiceList','20001','2');
+ checkpoint.run('cp-other-company','fixture.invalid','ServiceListItem','parent:20001','partial',0,null,null,'2026-12-01T10:00:00Z','private_company_marker',comparison);
+ parent.run('other-installation','foreign.invalid','ServiceList','1','1');
+ checkpoint.run('cp-other-installation','foreign.invalid','ServiceListItem','parent:1','partial',0,null,null,'2026-12-01T10:00:00Z','private_installation_marker',comparison);
+ checkpoint.run('main-stream','fixture.invalid','ServiceList','initial_backfill','partial',40,100,null,'2026-12-01T10:00:00Z',null,comparison);
+ sqlite.exec('COMMIT');
+ assert.ok(sqlite.prepare('SELECT SUM(length(comparison_json)) AS bytes FROM vistos_sync_checkpoints').get().bytes>2*1024*1024);
+ const scope={installation:'fixture.invalid',companies:['1']};
+ const summary=await readVistosCheckpointSummary(db,scope);
+ assert.equal(summary.parentCheckpoints.total,12000);assert.equal(summary.streams.length,1);
+ assert.equal(summary.parentCheckpoints.groups[0].error_code,'vistos_target_capacity_exceeded');
+ assert.ok(!JSON.stringify(summary).includes('private_'));
+ const first=await readVistosCheckpointPage(db,scope,new URLSearchParams('limit=3'));
+ const second=await readVistosCheckpointPage(db,scope,new URLSearchParams({limit:'3',cursor:first.pagination.nextCursor}));
+ assert.equal(first.rows.length,3);assert.equal(second.rows.length,3);
+ assert.equal(new Set([...first.rows,...second.rows].map(row=>row.id)).size,6);
+ assert.ok(first.rows.every(row=>!Object.hasOwn(row,'comparison_json')));
+ await assert.rejects(readVistosCheckpointPage(db,scope,new URLSearchParams('limit=101')),error=>error.status===400);
+ const run=sqlite.prepare('INSERT INTO vistos_sync_runs VALUES (?,?,?,?,?,?,?,?,?,?)');
+ run.run('blocked','fixture.invalid','ServiceListItem','capacity_preflight','error','2026-12-01T10:01:00Z','2026-12-01T10:01:01Z',0,'vistos_target_capacity_exceeded','["1"]');
+ run.run('foreign-company','fixture.invalid','ServiceListItem','parent:20001','error','2026-12-01T10:02:00Z','2026-12-01T10:02:01Z',0,'private_company_marker','["2"]');
+ const status=await handleVistosRequest({env,request:f.request('status')},'integration-status');
+ assert.equal(status.status,200);const body=await status.json();
+ assert.equal(body.parentCheckpoints.total,12000);assert.equal(body.runs.length,1);
+ assert.equal(body.runs[0].error_code,'vistos_target_capacity_exceeded');
+ assert.equal(body.capacity.allowed,false);assert.equal(body.capacity.domains.archive.sizeBytes,9500000);
+ assert.ok(JSON.stringify(body).length<50000);assert.ok(!JSON.stringify(body).includes('private_'));
+ const readiness=await capacityReadiness({env,request:f.request('readiness')});
+ assert.equal(readiness.status,200);const ready=await readiness.json();
+ assert.equal(ready.parentCheckpoints.total,12002);assert.ok(JSON.stringify(ready).length<50000);
+ assert.ok(!Object.hasOwn(ready.streams[0],'comparison_json'));
+ const invalid=await handleVistosRequest({env,request:f.request('status?view=checkpoints&limit=101')},'integration-status');
+ assert.equal(invalid.status,400);
+ sqlite.close();
+});
+
+test('diagnostic stream caps declare truncation and checkpoint pages retain every row',async()=>{
+ const f=syncDiagnosticsFixture(),insert=f.sqlite.prepare('INSERT INTO vistos_sync_checkpoints VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+ for(let i=0;i<105;i++)insert.run('stream-'+String(i).padStart(3,'0'),'fixture.invalid','ServiceList','fixture-'+i,'queued',0,null,null,'2026-12-01T10:00:00Z',null,null);
+ const summary=await readVistosCheckpointSummary(f.db,{installation:'fixture.invalid',companies:['1']});
+ assert.equal(summary.streams.length,100);assert.equal(summary.streamsTotal,105);assert.equal(summary.streamsTruncated,true);
+ const first=await readVistosCheckpointPage(f.db,{installation:'fixture.invalid',companies:['1']},new URLSearchParams('limit=100'));
+ const last=await readVistosCheckpointPage(f.db,{installation:'fixture.invalid',companies:['1']},new URLSearchParams({limit:'100',cursor:first.pagination.nextCursor}));
+ assert.equal(first.rows.length,100);assert.equal(last.rows.length,5);assert.equal(last.pagination.nextCursor,null);
+ f.sqlite.close();
+});
+
+test('Vistos log names the failure and measured capacity without claiming successful sync or executing source text',()=>{
+ const log=renderVistosSyncLog([{status:'error',entity:'ServiceListItem',mode:'capacity_preflight',started_at:'2026-12-01T10:00:00Z',rows_seen:0,error_code:'vistos_target_capacity_exceeded'}]);
+ assert.match(log,/Chyba/);assert.match(log,/Kontrola kapacity/);assert.match(log,/bezpečného limitu/);assert.match(log,/vistos_target_capacity_exceeded/);
+ const unsafe=renderVistosSyncLog([{status:'error',entity:'<img src=x>',error_code:'<script>alert(1)</script>',rows_seen:0}]);
+ assert.ok(!unsafe.includes('<script>'));assert.ok(!unsafe.includes('<img '));assert.ok(unsafe.includes('&lt;script&gt;'));
+ const evidence={approvedAt:'2026-01-01',estimateEvidenceId:'synthetic',domains:Object.fromEntries(['core','archive','audit'].map(domain=>[domain,{maxSizeBytes:8000000000}]))};
+ const capacity=capacityContractStatus({capacityEvidence:evidence},{core:{sizeBytes:2000000},archive:{sizeBytes:7999500000},audit:{sizeBytes:1000000}});
+ const html=renderVistosCapacity({...capacity,measuredAt:'2026-12-01T10:00:00Z'});
+ assert.match(html,/role="alert"/);assert.match(html,/Načítání je pozastavené/);assert.match(html,/Archiv Vistos/);
+ assert.ok(html.includes(new Intl.NumberFormat('cs-CZ').format(7999500000)+' B'));
+ assert.ok(html.includes(new Intl.NumberFormat('cs-CZ').format(8000000000)+' B'));
+ assert.ok(!html.includes('Kapacita umožňuje pokračovat'));
+ const shared=renderVistosCapacity({...capacity,storageMode:'shared'});
+ assert.match(shared,/Sdílený archiv/);assert.match(shared,/Poslední kontrola:/);assert.ok(!shared.includes('Ověřeno:'));
+ const unavailable=renderVistosCapacity(capacityContractStatus({capacityEvidence:evidence},{}));
+ assert.match(unavailable,/nepodařilo ověřit/);assert.match(unavailable,/Neověřeno/);
 });

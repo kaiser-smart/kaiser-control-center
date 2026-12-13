@@ -1,4 +1,5 @@
 import {syncVistosBatch} from './vistos-integration-store.js';
+import {jobsCapacityPreflight} from './vistos-jobs-capacity-guard.js';
 
 export const VISTOS_JOBS_CRON='* * * * *';
 export const JOBS_RUN_BUDGET_MS=80000;
@@ -8,6 +9,9 @@ const STOP_CODES=new Set(['vistos_request_budget_exhausted','writer_deadline_exc
 // A single installation lease also protects overlapping minute ticks. Individual
 // pages retain their entity lease, atomic checkpoint and shared provider budget.
 export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=Date.now()+JOBS_RUN_BUDGET_MS,clock=Date.now,syncBatch=syncVistosBatch}={}) {
+  if(!contract.companyIds?.length)return [];
+  const blocked=await jobsCapacityPreflight(env,contract,{now:clock()});
+  if(blocked)return [{name:'jobs:capacity',...blocked}];
   const installation=contract.installation,resource=installation+':jobs-runner',owner=crypto.randomUUID();
   const now=new Date(clock()).toISOString(),expires=new Date(deadline+20000).toISOString();
   const claim=await db.prepare(`INSERT INTO vistos_sync_entity_locks(resource,owner,expires_at) VALUES(?,?,?)

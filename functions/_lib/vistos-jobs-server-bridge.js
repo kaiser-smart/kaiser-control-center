@@ -19,10 +19,14 @@ export async function runVistosJobsServerBridge(env,{fetcher=fetch}={}) {
     // workerd rejects redirect:error before sending a request. Manual + explicit
     // rejection keeps the same no-redirect policy without forwarding the token.
     if(response.status>=300&&response.status<400)return {status:'blocked',code:'vistos_jobs_redirect_rejected'};
-    const result=await response.json().catch(()=>({}));
-    if(!response.ok)return {status:'blocked',code:/^[a-z0-9_]+$/.test(result.code||'')?result.code:'vistos_jobs_server_unavailable'};
-    return {status:['partial','disabled','blocked'].includes(result.status)?result.status:'partial',
-      reads:Number.isSafeInteger(result.reads)?result.reads:0,blocked:Number.isSafeInteger(result.blocked)?result.blocked:0,
+    const result=await response.json().catch(()=>null);
+    if(!response.ok)return {status:'blocked',code:/^[a-z0-9_]+$/.test(result?.code||'')?result.code:'vistos_jobs_server_unavailable'};
+    if(!result||typeof result!=='object'||Array.isArray(result)||!['partial','disabled','blocked'].includes(result.status)||
+      !Number.isSafeInteger(result.reads)||result.reads<0||!Number.isSafeInteger(result.blocked)||result.blocked<0||result.blocked>result.reads||
+      (result.status==='disabled'&&(result.reads!==0||result.blocked!==0))||
+      (result.status==='partial'&&result.reads>0&&result.blocked===result.reads))
+      return {status:'blocked',code:'vistos_jobs_response_invalid'};
+    return {status:result.status,reads:result.reads,blocked:result.blocked,
       ...(/^[a-z0-9_]+$/.test(result.code||'')?{code:result.code}:{})};
   }catch{return {status:'blocked',code:'vistos_jobs_server_unavailable'};}
 }
