@@ -1,0 +1,49 @@
+name: Vehicle tracking pairing safety
+
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/fleet-trip-job-pairing.js'
+      - 'functions/_lib/vehicle-tracking-*.js'
+      - 'functions/_lib/fleet-vehicle-aliases.js'
+      - 'functions/api/vehicle-tracking/**'
+      - 'functions/api/fleet/trip-job-pairing/**'
+      - 'workers/vehicle-tracking-history-runner.js'
+      - 'wrangler.vehicle-tracking-history-runner.toml'
+      - 'scripts/fleet-trip-job-pairing*.test.mjs'
+      - 'scripts/vehicle-tracking-*.test.mjs'
+      - 'package.json'
+      - '.github/workflows/vehicle-tracking-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vehicle-tracking-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pairing-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pairing and vehicle tracking regressions
+        run: npm run test:vehicle-tracking
+      - name: Bounded pairing workload and recovery
+        run: node scripts/fleet-trip-job-pairing-bounds.test.mjs
+      - name: Pairing schedule and runner isolation
+        run: node scripts/vehicle-tracking-pairing-schedule.test.mjs
+      - name: JavaScript syntax
+        run: npm run lint
+      - name: Build without deployment
+        run: npm run build
+      - name: Whitespace
+        run: git diff --check origin/main...HEAD
