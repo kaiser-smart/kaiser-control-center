@@ -1,6 +1,7 @@
 import {jobAuditFilter} from './vistos-read-audit.js';
 import {checkJobsImportCapacity} from './vistos-import-capacity.js';
 import { createVistosIntegrationDatabase } from './vistos-archive-storage.js';
+import { prepareVistosSourceStorage } from './vistos-source-overflow.js';
 import { hasPermission } from '../../src/permissions.js';
 import { decodeSourceFields, normalizeSourceRecord, discloseFields, fieldValues } from './vistos-source-model.js';
 import { numericId, sourceTime, referenceIds } from './vistos-values.js';
@@ -153,8 +154,11 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
       if(record && record.fingerprint!==previous?.fingerprint) {
         pendingBytes+=new TextEncoder().encode(record.fields_json).length*3+8192;
         const columns=RECORD_COLUMNS;
+        const storage=await prepareVistosSourceStorage(db,record,{columns,guardSql:'EXISTS(SELECT 1 FROM vistos_sync_entity_locks WHERE resource=? AND owner=?)',
+          guardValues:[resource,owner],allowOverflow:db.supportsVistosSourceOverflow===true});
+        statements.push(...storage.statements);
         statements.push(db.prepare(`INSERT INTO vistos_source_records(${columns.join(',')}) SELECT ${columns.map(()=>'?').join(',')} WHERE EXISTS(SELECT 1 FROM vistos_sync_entity_locks WHERE resource=? AND owner=?)
-          ON CONFLICT(installation,entity,source_id) DO UPDATE SET ${columns.filter(c=>!['id','installation','entity','source_id'].includes(c)).map(c=>`${c}=excluded.${c}`).join(',')}`).bind(...columns.map(c=>record[c]),resource,owner));
+          ON CONFLICT(installation,entity,source_id) DO UPDATE SET ${columns.filter(c=>!['id','installation','entity','source_id'].includes(c)).map(c=>`${c}=excluded.${c}`).join(',')}`).bind(...columns.map(c=>storage.record[c]),resource,owner));
         statements.push(db.prepare(`INSERT INTO vistos_evidence_events(id,record_id,company_id,kind,actor,before_fingerprint,after_fingerprint,changed_fields_json,created_at)
           SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM vistos_sync_entity_locks WHERE resource=? AND owner=?)`).bind(`${runId}:${id}`,record.id,record.company_id,'source_changed',actor,previous?.fingerprint||null,record.fingerprint,JSON.stringify(record.changedFields),now,resource,owner));
       }
@@ -227,10 +231,13 @@ export async function refreshSourceDetail(env,installation,id) {
   if(!record)return {status:'older_detail_ignored'};
   // Compare-and-swap prevents a slow detail from overwriting a concurrently imported revision.
   const columns=RECORD_COLUMNS.filter(c=>!['id','installation','entity','source_id'].includes(c));
-  const statements=[];
+  const storage=await prepareVistosSourceStorage(db,record,{columns:RECORD_COLUMNS,
+    guardSql:'EXISTS(SELECT 1 FROM vistos_source_records WHERE id=? AND fingerprint=?)',
+    guardValues:[id,previous.fingerprint],allowOverflow:db.supportsVistosSourceOverflow===true});
+  const statements=[...storage.statements];
   if(record.fingerprint!==previous.fingerprint)statements.push(db.prepare(`INSERT INTO vistos_evidence_events(id,record_id,company_id,kind,actor,before_fingerprint,after_fingerprint,changed_fields_json,created_at)
     SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM vistos_source_records WHERE id=? AND fingerprint=?)`).bind(crypto.randomUUID(),id,record.company_id,'detail_changed','scheduler',previous.fingerprint,record.fingerprint,JSON.stringify(record.changedFields),now,id,previous.fingerprint));
-  statements.push(db.prepare(`UPDATE vistos_source_records SET ${columns.map(c=>c+'=?')} WHERE id=? AND fingerprint=?`).bind(...columns.map(c=>record[c]),id,previous.fingerprint));
+  statements.push(db.prepare(`UPDATE vistos_source_records SET ${columns.map(c=>c+'=?')} WHERE id=? AND fingerprint=?`).bind(...columns.map(c=>storage.record[c]),id,previous.fingerprint));
   const updated=await db.batch(statements);
   if(!updated.at(-1)?.meta?.changes)return {status:'revision_changed'};
   return {status:'read'};
@@ -243,9 +250,11 @@ export async function persistVerifiedSourceReadback(db,installation,entity,row,c
   const statements=[],columns=RECORD_COLUMNS;
   const guard=previous?'EXISTS(SELECT 1 FROM vistos_source_records WHERE id=? AND fingerprint=?)':'NOT EXISTS(SELECT 1 FROM vistos_source_records WHERE installation=? AND entity=? AND source_id=?)';
   const args=previous?[previous.id,previous.fingerprint]:[installation,entity,id];
+  const storage=await prepareVistosSourceStorage(db,record,{columns,guardSql:guard,guardValues:args,allowOverflow:db.supportsVistosSourceOverflow===true});
+  statements.push(...storage.statements);
   if(record.fingerprint!==previous?.fingerprint)statements.push(db.prepare(`INSERT INTO vistos_evidence_events(id,record_id,company_id,kind,actor,before_fingerprint,after_fingerprint,changed_fields_json,created_at)
     SELECT ?,?,?,?,?,?,?,?,? WHERE ${guard}`).bind(crypto.randomUUID(),record.id,record.company_id,'verified_readback',actor,previous?.fingerprint||null,record.fingerprint,JSON.stringify(record.changedFields),record.received_at,...args));
   statements.push(db.prepare(`INSERT INTO vistos_source_records(${columns}) SELECT ${columns.map(()=>'?')} WHERE ${guard}
-    ON CONFLICT(installation,entity,source_id) DO UPDATE SET ${columns.filter(c=>!['id','installation','entity','source_id'].includes(c)).map(c=>`${c}=excluded.${c}`)}`).bind(...columns.map(c=>record[c]),...args));
+    ON CONFLICT(installation,entity,source_id) DO UPDATE SET ${columns.filter(c=>!['id','installation','entity','source_id'].includes(c)).map(c=>`${c}=excluded.${c}`)}`).bind(...columns.map(c=>storage.record[c]),...args));
   const result=await db.batch(statements);return {status:result.at(-1)?.meta?.changes?'stored':'revision_changed'};
 }

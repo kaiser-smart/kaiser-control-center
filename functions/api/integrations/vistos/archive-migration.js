@@ -29,13 +29,16 @@ export async function onRequestPost({ request, env }) {
     if (body.action === 'approve-cutover') return json(await approveVistosArchiveCutover(env, { migrationId, expectedRevision }));
     if (!['copy-page', 'verify-page'].includes(body.action)) return json({ code: 'vistos_archive_action_invalid' }, 400);
     const limit = body.limit ?? 1000, maxPages = body.maxPages ?? 1;
-    // At most 13 SQL statements per page, including two data INSERTs, first-page
-    // COUNT and empty transitions: 50 * 13 + 200 auth/connector/error reserve = 850 < 900.
+    // Ordinary pages cost at most 13 statements; an overflow page reserves 36,
+    // including 16 chunk INSERTs and four bounded source reads. Keep 200
+    // statements for authentication/connector/error work below the 900 ceiling.
     if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 50) return json({ code: 'vistos_archive_page_size_invalid' }, 400);
     const phase = body.action === 'copy-page' ? 'copy' : 'verify', started = Date.now();
     let revision = expectedRevision, state;
+    const statementBudget = {used:0};
     for (let page = 0; page < maxPages; page++) {
-      state = await advanceVistosArchiveMigration(env, { migrationId, expectedRevision: revision, phase, limit });
+      if (state && statementBudget.used+36 > 700) break;
+      state = await advanceVistosArchiveMigration(env, { migrationId, expectedRevision: revision, phase, limit, statementBudget });
       revision = state.revision;
       if (Date.now() - started > 15000 || !['copying', 'verifying'].includes(state.phase)) break;
     }

@@ -9,6 +9,9 @@ import {
   beginVistosArchiveMigration, advanceVistosArchiveMigration,
   getVistosArchiveMigrationStatus, approveVistosArchiveCutover
 } from '../functions/_lib/vistos-archive-storage.js';
+import { hydrateVistosFieldsValue, sourceOverflowMarker, prepareVistosSourceStorage, VISTOS_CHUNK_BYTES } from '../functions/_lib/vistos-source-overflow.js';
+import { persistVerifiedSourceReadback } from '../functions/_lib/vistos-integration-store.js';
+import { decodeSourceFields } from '../functions/_lib/vistos-source-model.js';
 import { onRequestGet, onRequestPost } from '../functions/api/integrations/vistos/archive-migration.js';
 
 const EXPECTED_TABLES = [
@@ -17,7 +20,7 @@ const EXPECTED_TABLES = [
   'vistos_sync_entity_locks', 'vistos_sync_seen', 'vistos_tcars_trip_days'
 ].sort();
 const sourceSchema = readFileSync(new URL('../migrations/modular/archive/0003_vistos_jobs_payments.sql', import.meta.url), 'utf8');
-const targetSchema = readFileSync(new URL('../migrations/vistos-archive/0001_isolated_vistos_archive.sql', import.meta.url), 'utf8');
+const targetSchema = readFileSync(new URL('../migrations/vistos-archive/0001_isolated_vistos_archive.sql', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../migrations/vistos-archive/0002_source_field_chunks.sql', import.meta.url), 'utf8');
 const START = '2026-12-05T19:00:00.000Z';
 const QUIET = '2026-12-05T19:03:01.000Z';
 const MIGRATION_ID = 'vistos-archive-test-20261205';
@@ -45,12 +48,12 @@ class TestD1 {
   prepare(sql) {
     const owner = this;
     const statement = (values = []) => ({
-      bind(...args) { return statement(args); },
+      bind(...args) { return statement(args.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value)); },
       async first(column) { owner.check(sql, values, 'first'); const row = owner.sqlite.prepare(sql).get(...values) || null; return column === undefined ? row : row?.[column] ?? null; },
       async all() { owner.check(sql, values, 'all'); return { success: true, results: owner.sqlite.prepare(sql).all(...values), meta: { size_after: owner.sizeBytes } }; },
       async raw(options = {}) { owner.check(sql, values, 'raw'); const prepared = owner.sqlite.prepare(sql); prepared.setReturnArrays(true); const rows = prepared.all(...values); return options.columnNames ? [prepared.columns().map(column => column.name), ...rows] : rows; },
       async run() { return this._run(); },
-      _run() { owner.check(sql, values, 'run'); return { success: true, results: [], meta: { ...owner.sqlite.prepare(sql).run(...values), size_after: owner.sizeBytes } }; }
+      _run() { owner.check(sql, values, 'run'); const prepared = owner.sqlite.prepare(sql); if (/^\s*SELECT\b/i.test(sql)) return { success:true, results:prepared.all(...values), meta:{size_after:owner.sizeBytes} }; return { success: true, results: [], meta: { ...prepared.run(...values), size_after: owner.sizeBytes } }; }
     });
     return statement();
   }
@@ -210,7 +213,7 @@ test('resumable copy is idempotent and preserves every source byte without touch
   assert.deepEqual(snapshot(f.target), original);
   assert.deepEqual(snapshot(f.source), original);
   const tables = f.target.sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name).sort();
-  assert.deepEqual(tables, [...EXPECTED_TABLES, 'vistos_archive_migration_state'].sort());
+  assert.deepEqual(tables, [...EXPECTED_TABLES, 'vistos_archive_migration_state', 'vistos_source_field_chunks'].sort());
   assert.equal(f.source.sqlite.prepare('SELECT payload FROM ccs_observations').get().payload, 'unchanged');
   assert.equal(f.source.sqlite.prepare('SELECT payload FROM vehicle_tracking_gps_points').get().payload, 'unchanged');
   assert.equal(current.tables.reduce((sum, table) => sum + table.copiedRows, 0), Object.values(original).reduce((sum, rows) => sum + rows.length, 0));
@@ -464,14 +467,16 @@ test('verification bounds target mirror reads even when target values have grown
   assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision, state.revision);
 });
 
-test('an oversized serialized row and unsafe SQLite integer fail closed before copying data', async t => {
+test('escaped transport rows use bounded native values while unsafe SQLite integers fail closed', async t => {
   const oversized = fixture(); t.after(() => oversized.close());
   oversized.source.sqlite.prepare("UPDATE vistos_source_records SET fields_json=? WHERE id='record-1'")
     .run(JSON.stringify({ text: ('"\\\u0000\n🚛').repeat(110000) }));
   const before = await begin(oversized);
-  await assert.rejects(() => advance(oversized, before, 'copy', { limit: 1000 }), codeMatches(/large|size|byte/));
-  assert.equal(snapshot(oversized.target).vistos_source_records.length, 0);
-  assert.equal((await getVistosArchiveMigrationStatus(oversized.env)).revision, before.revision);
+  const direct = await advance(oversized, before, 'copy', {limit:1000});
+  assert.equal(direct.tables[0].copiedRows, 1, 'a transport-escaped row uses a one-row native-parameter page');
+  await verified(oversized, await copied(oversized, direct));
+  assert.deepEqual(snapshot(oversized.target), snapshot(oversized.source));
+  assert.equal(oversized.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n, 0, 'a legal physical row remains inline');
 
   const unsafe = fixture(); t.after(() => unsafe.close());
   unsafe.source.sqlite.exec('UPDATE vistos_sync_checkpoints SET expected_count=9007199254740993');
@@ -776,3 +781,400 @@ test('a fresh migration after abandonment uses a new empty target and preserves 
   const isolated=createVistosIntegrationDatabase({...env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:newId});
   assert.equal((await isolated.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').first()).n,6);
 });
+
+function overflowFixtureValue() {
+  // The astral character straddles the first BLOB slice. All content is synthetic.
+  return JSON.stringify({text:'a'.repeat(VISTOS_CHUNK_BYTES-10)+'🚛'+'ž'.repeat(900000)+'x'.repeat(100000)+'"\0\\\n'});
+}
+function seedOverflow(f, id = 'record-3') {
+  const value = overflowFixtureValue();
+  f.source.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').run(value,id);
+  assert.ok(new TextEncoder().encode(value).byteLength > 2_000_000);
+  return value;
+}
+async function logicalHash(rows, columns, initial = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855') {
+  const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  let result = initial;
+  for (const row of rows) result = await digest(result+'\n'+await digest(JSON.stringify(columns.map(column=>row[column]))));
+  return result;
+}
+
+test('oversized source fields resume the existing logical hash with bounded physical chunks and exact Unicode bytes', async t => {
+  const f=fixture();t.after(()=>f.close());
+  const original=seedOverflow(f), before=snapshot(f.source), columns=f.source.sqlite.prepare('PRAGMA table_info(vistos_source_records)').all().map(row=>row.name);
+  let state=await advance(f,await begin(f),'copy');
+  const prefix=state.tables[0].copyHash;
+  assert.equal(state.tables[0].copiedRows,2);
+  assert.equal(prefix,await logicalHash(before.vistos_source_records.slice(0,2),columns));
+  for(const db of [f.core,f.source,f.target,f.audit])db.calls.length=0;
+  state=await advance(f,state,'copy',{limit:1000});
+  assert.equal(state.tables[0].copiedRows,3);
+  assert.equal(state.tables[0].copyHash,await logicalHash(before.vistos_source_records.slice(2,3),columns,prefix));
+  assert.equal(state.tables[0].copyOverflowRows,1);
+  const physical=f.target.sqlite.prepare("SELECT * FROM vistos_source_records WHERE id='record-3'").get();
+  const marker=sourceOverflowMarker(physical.fields_json);
+  assert.equal(marker.recordId,'record-3');
+  assert.equal(await hydrateVistosFieldsValue(f.target,physical.fields_json,{id:physical.id,installation:physical.installation}),original);
+  const chunks=f.target.sqlite.prepare('SELECT *,length(payload) AS bytes FROM vistos_source_field_chunks ORDER BY chunk_index').all();
+  assert.equal(chunks.length,marker.chunkCount);
+  assert.ok(chunks.every(row=>row.bytes<=VISTOS_CHUNK_BYTES));
+  assert.ok(f.source.calls.some(call=>call.sql.includes('NULL AS fields_json')));
+  const sourceSlices=f.source.calls.filter(call=>call.sql.includes('substr(CAST(records.fields_json AS BLOB)'));
+  assert.ok(sourceSlices.length>1&&sourceSlices.length<=4);
+  assert.ok(sourceSlices.every(call=>JSON.parse(call.values[2]).length<=4));
+  const pageSql=[f.core,f.source,f.target,f.audit].reduce((count,db)=>count+db.calls.length,0);
+  assert.ok(pageSql<=36,'the overflow page stays inside its conservative SQL reserve');
+  for(const call of f.target.calls)for(const value of call.values){
+    if(typeof value==='string')assert.ok(new TextEncoder().encode(value).byteLength<=2_000_000);
+    if(value instanceof Uint8Array)assert.ok(value.byteLength<=VISTOS_CHUNK_BYTES);
+  }
+  state=await verified(f,await copied(f,state));
+  assert.equal(state.tables[0].verifyOverflowRows,1);
+  assert.equal(state.tables[0].copyOverflowHash,state.tables[0].verifyOverflowHash);
+  assert.equal(state.tables[0].copyHash,await logicalHash(before.vistos_source_records,columns));
+  const ready=await approveVistosArchiveCutover(f.env,{migrationId:MIGRATION_ID,expectedRevision:state.revision,now:QUIET});
+  assert.equal(ready.phase,'ready');
+  assert.deepEqual(snapshot(f.source),before,'neither large source bytes nor prior source rows are rewritten');
+  assert.equal(f.target.sqlite.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").get().fields_json,before.vistos_source_records[0].fields_json);
+});
+
+test('missing, corrupt and wholly removed chunks fail verification and cutover without advancing state', async t => {
+  for(const mutation of [
+    "DELETE FROM vistos_source_field_chunks WHERE chunk_index=0",
+    "UPDATE vistos_source_field_chunks SET payload=zeroblob(length(payload)) WHERE chunk_index=0",
+    "UPDATE vistos_source_field_chunks SET installation='foreign' WHERE chunk_index=0"
+  ]){
+    const f=fixture();t.after(()=>f.close());seedOverflow(f);
+    let state=await copied(f,await begin(f));
+    f.target.sqlite.exec(mutation);
+    state=await advance(f,state,'verify',{limit:2});
+    const before=state.revision;
+    await assert.rejects(()=>advance(f,state,'verify',{limit:1000}),codeMatches(/overflow|checksum/));
+    assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision,before);
+  }
+  const f=fixture();t.after(()=>f.close());seedOverflow(f);
+  const state=await verified(f,await begin(f));
+  f.target.sqlite.exec('DELETE FROM vistos_source_field_chunks');
+  await assert.rejects(()=>approveVistosArchiveCutover(f.env,{migrationId:MIGRATION_ID,expectedRevision:state.revision,now:QUIET}),codeMatches(/overflow_proof/));
+  const after=await getVistosArchiveMigrationStatus(f.env);
+  assert.equal(after.phase,'verified');assert.equal(after.revision,state.revision);
+});
+
+test('chunk batch failure and stale lease publish neither a pointer nor a checkpoint', async t => {
+  const f=fixture();t.after(()=>f.close());seedOverflow(f);
+  let state=await advance(f,await begin(f),'copy',{limit:2});
+  const before=state;
+  f.target.failWrite=(sql,values)=>/INSERT INTO vistos_source_field_chunks/.test(sql)&&values[3]===1;
+  await assert.rejects(()=>advance(f,state,'copy',{limit:1000}),/injected_target_failure/);
+  assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n,0);
+  assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').get().n,2);
+  assert.deepEqual((await getVistosArchiveMigrationStatus(f.env)).tables,before.tables);
+  f.target.failWrite=null;
+  f.target.beforeBatch=()=>{f.target.beforeBatch=null;f.target.sqlite.prepare("UPDATE vistos_archive_migration_state SET lease_owner='other-owner' WHERE id='active'").run();};
+  await assert.rejects(()=>advance(f,state,'copy',{limit:1000}),codeMatches(/lease_lost/));
+  assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n,0);
+  assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision,before.revision);
+  f.target.sqlite.exec("UPDATE vistos_archive_migration_state SET lease_owner=NULL,lease_until=NULL WHERE id='active'");
+  state=await advance(f,state,'copy',{limit:1000});
+  assert.equal(state.tables[0].copiedRows,3);
+  assert.equal(state.tables[0].copyOverflowRows,1);
+});
+
+test('marker-looking source data is escaped once and never loads another record payload', async t => {
+  const f=fixture();t.after(()=>f.close());
+  const original=JSON.stringify({$vistosFields:2,storage:'d1-chunks-v1',recordId:'record-2',installation:'test',sha256:'a'.repeat(64),byteLength:1,chunkCount:1});
+  f.source.sqlite.prepare("UPDATE vistos_source_records SET fields_json=? WHERE id='record-1'").run(original);
+  const copying=createVistosIntegrationDatabase(f.env);
+  assert.equal((await copying.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").first()).fields_json,original);
+  const state=await verified(f,await begin(f));
+  await approveVistosArchiveCutover(f.env,{migrationId:MIGRATION_ID,expectedRevision:state.revision,now:QUIET});
+  const physical=f.target.sqlite.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").get().fields_json;
+  assert.equal(sourceOverflowMarker(physical).recordId,'record-1');
+  f.target.calls.length=0;
+  const db=createVistosIntegrationDatabase({...f.env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:MIGRATION_ID});
+  assert.equal(await db.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").first('fields_json'),original);
+  assert.equal(f.target.calls.filter(call=>call.sql.includes('FROM vistos_source_field_chunks')).some(call=>call.values[0]==='record-2'),false);
+  assert.throws(()=>decodeSourceFields(physical),/vistos_field_storage_invalid/,'an unhydrated marker cannot look like empty legacy evidence');
+});
+
+test('unsupported large non-field columns and altered chunk schema are rejected before writes', async t => {
+  const f=fixture();t.after(()=>f.close());
+  f.source.sqlite.prepare("UPDATE vistos_source_records SET customer=? WHERE id='record-1'").run('x'.repeat(2_100_000));
+  const state=await begin(f);
+  await assert.rejects(()=>advance(f,state,'copy',{limit:1000}),codeMatches(/row_too_large/));
+  assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision,state.revision);
+  assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n,0);
+
+  const changed=fixture();t.after(()=>changed.close());seedOverflow(changed,'record-1');
+  const initial=await begin(changed);
+  changed.target.sqlite.exec('ALTER TABLE vistos_source_field_chunks ADD COLUMN unexpected TEXT');
+  await assert.rejects(()=>advance(changed,initial,'copy',{limit:1000}),codeMatches(/overflow_schema_invalid/));
+  assert.equal((await getVistosArchiveMigrationStatus(changed.env)).revision,initial.revision);
+  assert.equal(changed.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').get().n,0);
+});
+
+test('verified readback stores new large fields atomically and a losing CAS leaves no chunks', async t => {
+  const f=fixture();t.after(()=>f.close());
+  f.source.sqlite.exec("UPDATE vistos_source_records SET fields_json='{}'");
+  const checked=await verified(f,await begin(f));
+  await approveVistosArchiveCutover(f.env,{migrationId:MIGRATION_ID,expectedRevision:checked.revision,now:QUIET});
+  const db=createVistosIntegrationDatabase({...f.env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:MIGRATION_ID});
+  const contract={revision:'overflow-test-v1',companyIds:['1'],entities:{ServiceList:{fixedCompanyId:'1',verifiedFields:['Number'],numberField:'Number'}}};
+  const text='🚛'.repeat(525000),row={Id:'1',Number:'synthetic',Description:text,Modified:'2026-12-10T00:00:00'};
+  const result=await persistVerifiedSourceReadback(db,'test','ServiceList',row,contract);
+  assert.equal(result.status,'stored');
+  const current=await db.prepare("SELECT * FROM vistos_source_records WHERE id='record-1'").first();
+  assert.equal(decodeSourceFields(current.fields_json).Description.value,text);
+  const physical=f.target.sqlite.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").get().fields_json;
+  assert.ok(sourceOverflowMarker(physical));
+  const before=f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n;
+  f.target.beforeBatch=()=>{f.target.beforeBatch=null;f.target.sqlite.exec("UPDATE vistos_source_records SET fingerprint='concurrent-revision' WHERE id='record-1'");};
+  const lost=await persistVerifiedSourceReadback(db,'test','ServiceList',{...row,Description:text+'changed',Modified:'2026-12-11T00:00:00'},contract);
+  assert.equal(lost.status,'revision_changed');
+  assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n,before);
+  assert.equal(f.target.sqlite.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").get().fields_json,physical);
+  assert.equal(f.source.sqlite.prepare("SELECT fields_json FROM vistos_source_records WHERE id='record-1'").get().fields_json,'{}');
+});
+
+test('a chunk storage request in shared mode fails before touching auxiliary storage', async t => {
+  const f=fixture();t.after(()=>f.close());
+  const row=f.source.sqlite.prepare("SELECT * FROM vistos_source_records WHERE id='record-1'").get();
+  row.fields_json=overflowFixtureValue();
+  const columns=f.source.sqlite.prepare('PRAGMA table_info(vistos_source_records)').all().map(column=>column.name);
+  const db=createVistosIntegrationDatabase({...f.env,VISTOS_STORAGE_MODE:'shared'});
+  await assert.rejects(()=>prepareVistosSourceStorage(db,row,{columns,guardSql:'1',allowOverflow:db.supportsVistosSourceOverflow}),codeMatches(/storage_required/));
+  assert.equal(f.source.calls.some(call=>/vistos_source_field_chunks/.test(call.sql)),false);
+});
+
+test('multi-page overflow work stops before its SQL reserve while retaining an acknowledged cursor', async t => {
+  const f=fixture();t.after(()=>f.close());
+  const collision='{"$vistosFields":2,"note":"synthetic original, not a storage pointer"}';
+  f.source.sqlite.prepare('UPDATE vistos_source_records SET fields_json=?').run(collision);
+  const insert=f.source.sqlite.prepare("INSERT INTO vistos_source_records(id,installation,entity,source_id,fields_json,fingerprint,received_at,mapping_version) VALUES (?,'test','ServiceList',?,?,'fixture','2026-01-01','fixture-v1')");
+  for(let index=0;index<30;index++)insert.run('budget-'+String(index).padStart(3,'0'),'budget-'+index,collision);
+  const state=await beginVistosArchiveMigration(f.env,{migrationId:MIGRATION_ID,now:'2000-01-01T00:00:00Z'});
+  const request=new Request('https://smart-odpady.ai/api/integrations/vistos/archive-migration',{method:'POST',
+    headers:{'Content-Type':'application/json',Origin:'https://smart-odpady.ai'},
+    body:JSON.stringify({action:'copy-page',migrationId:MIGRATION_ID,expectedRevision:state.revision,limit:1,maxPages:50})});
+  bindSmartConnectorActor(request,{userId:'storage-admin',scopes:['smart:read','smart:write']});
+  for(const db of [f.core,f.source,f.target,f.audit])db.calls.length=0;
+  const response=await onRequestPost({env:f.env,request});
+  assert.equal(response.status,200);
+  const next=await response.json();
+  assert.equal(next.phase,'copying');
+  assert.equal(next.revision,19);
+  assert.equal(next.tables[0].copiedRows,19);
+  assert.equal(next.tables[0].copyOverflowRows,19);
+  const sqlCount=[f.core,f.source,f.target,f.audit].reduce((count,db)=>count+db.calls.length,0);
+  assert.ok(sqlCount+200<900);
+  assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision,next.revision);
+});
+
+
+async function overflowAdapterFixture(t) {
+  const f = fixture(); t.after(() => f.close());
+  const state = await verified(f, await begin(f));
+  await approveVistosArchiveCutover(f.env, { migrationId: MIGRATION_ID, expectedRevision: state.revision, now: QUIET });
+  const env = { ...f.env, VISTOS_STORAGE_MODE: 'isolated', VISTOS_ARCHIVE_MIGRATION_ID: MIGRATION_ID };
+  const db = createVistosIntegrationDatabase(env);
+  const original = { ...f.target.sqlite.prepare('SELECT * FROM vistos_source_records WHERE id=?').get('record-1') };
+  const exact = JSON.stringify({ payload: 'ě😀"\\'.repeat(230000), absent: null, number: '0001.2300' });
+  assert.ok(new TextEncoder().encode(exact).byteLength > 2_000_000);
+  const record = { ...original, fields_json: exact };
+  const stored = await prepareVistosSourceStorage(db, record, { columns: Object.keys(record), guardSql: '1', guardValues: [], allowOverflow: true });
+  assert.ok(stored.marker);
+  await db.batch([...stored.statements, db.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').bind(stored.record.fields_json, record.id)]);
+  return { f, db, exact, record, stored, sourceCalls: f.source.calls.length };
+}
+
+test("isolated overflow reads hydrate first, all, run, raw and batch without changing public columns or metadata", async t=>{
+   const {f,db,exact,record,sourceCalls}=await overflowAdapterFixture(t);
+   assert.equal(db.supportsVistosSourceOverflow,true);
+   assert.equal(typeof db.assertVistosSourceChunkSchema,'function');
+   await db.assertVistosSourceChunkSchema();
+   const query='SELECT * FROM vistos_source_records WHERE id=? ORDER BY source_id,id';
+   assert.deepEqual(await db.prepare(query).bind(record.id).first(),record);
+   assert.equal(await db.prepare(query).bind(record.id).first('fields_json'),exact);
+   const all=await db.prepare(query).bind(record.id).all();
+   assert.deepEqual(all.results,[record]);
+   assert.equal(all.meta.size_after,f.target.sizeBytes);
+   const run=await db.prepare(query).bind(record.id).run();
+   assert.deepEqual(run.results,[record]);
+   assert.equal(run.meta.size_after,f.target.sizeBytes);
+   const aliased='SELECT number,fields_json AS evidence FROM vistos_source_records WHERE id=?';
+   assert.deepEqual(await db.prepare(aliased).bind(record.id).raw(),[[record.number,exact]]);
+   assert.deepEqual(await db.prepare(aliased).bind(record.id).raw({columnNames:true}),[['number','evidence'],[record.number,exact]]);
+   assert.equal(await db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind(record.id).first('evidence'),exact);
+   assert.equal((await db.prepare('SELECT fields_json AS "from" FROM vistos_source_records WHERE id=?').bind(record.id).first()).from,exact);
+   const collision=await db.prepare('SELECT fields_json AS "__vistos_overflow_id_0" FROM vistos_source_records WHERE id=?').bind(record.id).first();
+   assert.deepEqual(collision,{__vistos_overflow_id_0:exact});
+   const joined=await db.prepare('SELECT r.* FROM vistos_source_records r LEFT JOIN vistos_execution_checks c ON c.job_id=r.id WHERE r.id=? ORDER BY c.checked_at,r.id').bind(record.id).first();
+   assert.deepEqual(joined,record);
+   const batch=await db.batch([
+     db.prepare(aliased).bind(record.id),
+     db.prepare('UPDATE vistos_source_records SET mapping_version=mapping_version WHERE id=?').bind(record.id)
+   ]);
+   assert.deepEqual(batch[0].results,[{number:record.number,evidence:exact}]);
+   assert.equal(batch.at(-1).meta.changes,1);
+   assert.equal(f.source.calls.length,sourceCalls,'isolated hydration never queries the source');
+ });
+
+test("shared and copying preserve source marker-looking text and reject auxiliary reads and writes before source SQL", async t=>{
+   const f=fixture();t.after(()=>f.close());
+   const marker=JSON.stringify({$vistosFields:2,storage:'d1-chunks-v1',recordId:'another-record',installation:'test',sha256:'0'.repeat(64),byteLength:1,chunkCount:1});
+   f.source.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').run(marker,'record-1');
+   for(const mode of ['shared','copying']){
+     const db=createVistosIntegrationDatabase({...f.env,VISTOS_STORAGE_MODE:mode});
+     assert.equal(db.supportsVistosSourceOverflow,false);
+     assert.equal(db.assertVistosSourceChunkSchema,undefined);
+     assert.equal((await db.prepare('SELECT fields_json FROM vistos_source_records WHERE id=?').bind('record-1').first()).fields_json,marker);
+     const before=f.source.calls.length;
+     await assert.rejects(()=>db.prepare('SELECT record_id FROM vistos_source_field_chunks LIMIT 1').all(),codeMatches(/vistos_source_overflow_requires_isolated/));
+     await assert.rejects(()=>db.batch([
+       db.prepare('INSERT INTO vistos_source_field_chunks(record_id,installation,fields_sha256,chunk_index,payload) VALUES(?,?,?,?,?)').bind('record-1','test','0'.repeat(64),0,new Uint8Array([1])),
+       db.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').bind(marker,'record-1')
+     ]),codeMatches(/vistos_source_overflow_requires_isolated|vistos_archive_source_frozen/));
+     assert.equal(f.source.calls.length,before,'auxiliary guard cannot be skipped by mixed-batch check deduplication');
+   }
+ });
+
+test("unsupported overflow projections and physical JSON predicates fail closed before any database read", async t=>{
+   const f=fixture();t.after(()=>f.close());
+   const db=createVistosIntegrationDatabase({...f.env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:MIGRATION_ID});
+   for(const sql of [
+     'SELECT DISTINCT fields_json FROM vistos_source_records',
+     "SELECT json_extract(fields_json,'$.payload') FROM vistos_source_records",
+     "SELECT COUNT(*) FROM vistos_source_records WHERE json_extract(fields_json,'$.payload')=?",
+     'SELECT id FROM vistos_source_records ORDER BY fields_json',
+     'SELECT fields_json AS payload FROM vistos_source_records WHERE payload=?',
+     'SELECT fields_json FROM vistos_source_records ORDER BY 1',
+     'SELECT fields_json FROM vistos_source_records UNION SELECT fields_json FROM vistos_source_records',
+     'SELECT fields_json FROM (SELECT * FROM vistos_source_records)',
+     'SELECT (SELECT fields_json FROM vistos_source_records WHERE id=?) AS payload',
+     'SELECT * FROM vistos_source_records r JOIN vistos_execution_checks c ON c.job_id=r.id',
+     'SELECT fields_json AS payload,fields_json AS payload FROM vistos_source_records',
+     'WITH r AS (SELECT * FROM vistos_source_records) SELECT fields_json FROM r',
+     'UPDATE vistos_source_records SET fields_json=? WHERE id=? RETURNING fields_json'
+   ]){
+     assert.throws(()=>db.prepare(sql),codeMatches(/vistos_source_overflow_projection_unsupported/),sql);
+   }
+   assert.equal(f.source.calls.length,0);
+   assert.equal(f.target.calls.length,0);
+ });
+
+test("projected fields cannot hydrate a marker that points at another source record", async t=>{
+   const {f,db,stored}=await overflowAdapterFixture(t);
+   const marker={...JSON.parse(stored.record.fields_json),recordId:'record-2'};
+   f.target.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').run(JSON.stringify(marker),'record-1');
+   await assert.rejects(()=>db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-1').first('evidence'),codeMatches(/overflow|identity|marker/));
+   await assert.rejects(()=>db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-1').raw({columnNames:true}),codeMatches(/overflow|identity|marker/));
+ });
+
+test('oversized non-text source fields cannot be coerced into a logical text value', async t => {
+  const f=fixture();t.after(()=>f.close());
+  f.source.sqlite.prepare("UPDATE vistos_source_records SET fields_json=? WHERE id='record-1'").run(new Uint8Array(2_100_000));
+  const state=await begin(f);
+  await assert.rejects(()=>advance(f,state,'copy',{limit:1000}),codeMatches(/value_unsupported/));
+  assert.equal((await getVistosArchiveMigrationStatus(f.env)).revision,state.revision);
+  assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').get().n,0);
+  assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n,0);
+});
+
+test('auxiliary chunks cannot cross CORE or AUDIT in a query or batch', async t => {
+  const f=fixture();t.after(()=>f.close());
+  const db=createVistosIntegrationDatabase({...f.env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:MIGRATION_ID});
+  for(const sql of [
+    'SELECT c.record_id FROM vistos_source_field_chunks c JOIN users u ON u.id=c.record_id',
+    'SELECT c.record_id FROM vistos_source_field_chunks c JOIN vistos_sync_runs r ON r.id=c.record_id'
+  ])assert.throws(()=>db.prepare(sql),CrossDatabaseQueryError);
+  for(const sql of ['SELECT id FROM users','SELECT id FROM vistos_sync_runs']){
+    await assert.rejects(()=>db.batch([
+      db.prepare('SELECT record_id FROM vistos_source_field_chunks LIMIT 1'),
+      db.prepare(sql)
+    ]),CrossDatabaseQueryError);
+  }
+  assert.equal([f.source,f.target,f.core,f.audit].reduce((count,database)=>count+database.calls.length,0),0);
+});
+
+
+async function storeAnotherAdapterOverflow(f, db, exact) {
+  const record = { ...f.target.sqlite.prepare('SELECT * FROM vistos_source_records WHERE id=?').get('record-2'), fields_json: exact };
+  const stored = await prepareVistosSourceStorage(db, record, {columns:Object.keys(record), guardSql:'1', guardValues:[], allowOverflow:true});
+  await db.batch([...stored.statements, db.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').bind(stored.record.fields_json,record.id)]);
+}
+
+function adapterChunkReads(f) {
+  return f.target.calls.filter(call => /^\s*SELECT\b/i.test(call.sql) && /\bFROM\s+vistos_source_field_chunks\b/i.test(call.sql));
+}
+
+test("overflow adapter rejects aggregate all, run, raw, projected first and batch budgets before reading any chunk", async t=>{
+    const {f,db,exact}=await overflowAdapterFixture(t);
+    await storeAnotherAdapterOverflow(f,db,exact);
+    const select=()=>db.prepare('SELECT * FROM vistos_source_records WHERE id IN (?,?) ORDER BY id').bind('record-1','record-2');
+    const operations=[
+      ()=>select().all(),
+      ()=>select().run(),
+      ()=>select().raw(),
+      ()=>select().raw({columnNames:true}),
+      ()=>db.prepare('SELECT fields_json AS first_fields,fields_json AS second_fields FROM vistos_source_records WHERE id=?').bind('record-1').first(),
+      ()=>db.prepare('SELECT fields_json AS first_fields,fields_json AS second_fields FROM vistos_source_records WHERE id=?').bind('record-1').first('first_fields'),
+      ()=>db.batch([
+        db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-1'),
+        db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-2')
+      ])
+    ];
+    for(const operation of operations){
+      f.target.calls.length=0;
+      await assert.rejects(operation,codeMatches(/vistos_source_overflow_read_budget_exceeded/));
+      assert.equal(adapterChunkReads(f).length,0,'the whole operation is preflighted before its first chunk read');
+    }
+  });
+
+test("overflow adapter includes ordinary UTF-8 rows and nonprojected SELECT results in the batch budget", async t=>{
+    const {f,db}=await overflowAdapterFixture(t);
+    const ordinary='é'.repeat(900000);
+    const inline=JSON.stringify({ordinary});
+    f.target.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').run(inline,'record-2');
+    f.target.sqlite.prepare('UPDATE vistos_source_records SET customer=? WHERE id=?').run(ordinary,'record-3');
+    const marker=()=>db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-1');
+    const plain=()=>db.prepare('SELECT customer AS ordinary FROM vistos_source_records WHERE id=?').bind('record-3');
+    for(const operation of [
+      ()=>db.prepare('SELECT * FROM vistos_source_records WHERE id IN (?,?)').bind('record-1','record-2').all(),
+      ()=>db.prepare('SELECT fields_json FROM vistos_source_records WHERE id IN (?,?)').bind('record-1','record-2').raw({columnNames:true}),
+      ()=>db.batch([marker(),plain()]),
+      ()=>db.batch([plain(),marker()])
+    ]){
+      f.target.calls.length=0;
+      await assert.rejects(operation,codeMatches(/vistos_source_overflow_read_budget_exceeded/));
+      assert.equal(adapterChunkReads(f).length,0,'ordinary results are charged regardless of their position or projection');
+    }
+    f.target.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').run(inline,'record-4');
+    f.target.calls.length=0;
+    const normal=await db.prepare('SELECT * FROM vistos_source_records WHERE id IN (?,?,?) ORDER BY id').bind('record-2','record-3','record-4').all();
+    assert.equal(normal.results.length,3,'normal-only operations keep their existing behavior above the overflow budget');
+    assert.equal(normal.results[0].fields_json,inline);
+    assert.equal(normal.results[1].customer,ordinary);
+    assert.equal(normal.results[2].fields_json,inline);
+    assert.equal(adapterChunkReads(f).length,0);
+  });
+
+test("one oversized field still fits the read budget across every adapter method and keeps batch metadata", async t=>{
+    const {f,db,exact,record}=await overflowAdapterFixture(t);
+    const query=()=>db.prepare('SELECT * FROM vistos_source_records WHERE id=?').bind(record.id);
+    assert.equal((await query().first()).fields_json,exact);
+    assert.equal(await query().first('fields_json'),exact);
+    assert.equal((await query().all()).results[0].fields_json,exact);
+    assert.equal((await query().run()).results[0].fields_json,exact);
+    const fields=()=>db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind(record.id);
+    assert.deepEqual(await fields().raw(),[[exact]]);
+    assert.deepEqual(await fields().raw({columnNames:true}),[['evidence'],[exact]]);
+    const result=await db.batch([
+      fields(),
+      db.prepare('SELECT id FROM vistos_source_records WHERE id=?').bind('record-2'),
+      db.prepare('UPDATE vistos_source_records SET mapping_version=mapping_version WHERE id=?').bind(record.id)
+    ]);
+    assert.deepEqual(result[0].results,[{evidence:exact}]);
+    assert.deepEqual(result[1].results.map(row=>({...row})),[{id:'record-2'}]);
+    assert.equal(result.at(-1).meta.changes,1);
+    assert.ok(adapterChunkReads(f).length>0,'the accepted operation actually hydrates its field');
+  });
