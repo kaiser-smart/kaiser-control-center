@@ -450,7 +450,28 @@ test('Job items: paging beyond 100, company isolation and explicit scoped refres
  insert.run('parent','ServiceList','1','1',null,'JOB');insert.run('foreign','ServiceList','2','2',null,'OTHER');
  for(let i=0;i<101;i++)insert.run('item-'+i,'ServiceListItem',String(i+1),'1','1','ITEM');
  insert.run('foreign-item','ServiceListItem','102','2','1','SECRET');
+ db.sqlite.exec('BEGIN');
+ for(let i=0;i<12000;i++)insert.run('noise-'+i,'ServiceListItem',String(i+1000),'1','other-parent','NOISE');
+ db.sqlite.exec('COMMIT');
+ const prepare=db.prepare.bind(db),queries=[];
+ db.prepare=sql=>{const statement=prepare(sql),bind=statement.bind.bind(statement);statement.bind=(...values)=>{if(sql.includes('FROM vistos_source_records WHERE')&&sql.includes("entity='ServiceListItem'"))queries.push({sql,values});return bind(...values);};return statement;};
  const first=await (await call('job-detail')).json(),second=await (await call('job-detail','parent','?itemsPage=2')).json();
+ const rowCount=db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n;
+ const itemMigration=readFileSync(new URL('../migrations/modular/archive/20261213_vistos_job_items_parent_cover.sql',import.meta.url),'utf8');
+ db.sqlite.exec(itemMigration);db.sqlite.exec(itemMigration);
+ for(const analyzed of [false,true]){
+  if(analyzed)db.sqlite.exec('ANALYZE');
+  queries.length=0;
+  assert.deepEqual(await (await call('job-detail')).json(),first);
+  assert.deepEqual(await (await call('job-detail','parent','?itemsPage=2')).json(),second);
+  assert.ok(queries.length>=4);
+  for(const query of queries){
+   const plan=db.sqlite.prepare('EXPLAIN QUERY PLAN '+query.sql).all(...query.values);
+   assert.ok(plan.some(r=>r.detail.includes('idx_vistos_job_items_parent_cover')&&r.detail.includes('parent_id=?')&&r.detail.includes('company_id=?')),JSON.stringify(plan));
+   assert.ok(!plan.some(r=>r.detail.includes('TEMP B-TREE')),JSON.stringify(plan));
+  }
+ }
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,rowCount);
  assert.equal(first.items.length,100);assert.equal(first.itemsPagination.total,101);assert.equal(first.itemsPagination.hasNext,true);
  assert.equal(second.items.length,1);assert.equal(second.itemsPagination.hasNext,false);assert.ok(!first.items.some(i=>i.id==='foreign-item'));
  assert.equal((await call('job-detail','parent','?itemsPage=-1')).status,400);
