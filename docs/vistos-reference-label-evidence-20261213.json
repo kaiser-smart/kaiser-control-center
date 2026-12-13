@@ -1,0 +1,20 @@
+{
+  "checkedAt": "2026-12-13",
+  "installation": "kaiserservis.myvistos.com",
+  "ServiceList": {
+    "verifiedReferenceLabels": {
+      "Status_FK": {
+        "14525": "Vyfakturovaná"
+      }
+    },
+    "referenceLabelEvidence": "Vistos UI #/ServiceList/edit/103324, source API Status_FK=14525, 2026-12-13"
+  },
+  "ServiceListItem": {
+    "verifiedReferenceLabels": {
+      "UOM_FK": {
+        "14623": "vzorek"
+      }
+    },
+    "referenceLabelEvidence": "Vistos preview ServiceList 103324, ServiceListItem 360948 + API UOM_FK=14623, 2026-12-13"
+  }
+}
