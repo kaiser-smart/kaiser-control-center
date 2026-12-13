@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {decimal,addDecimal,compareDecimal,exactJsonParse,referenceIds,invoiceAccountingState,fingerprint} from '../functions/_lib/vistos-values.js';
 import {mergeSourceFields,discloseFields,normalizeSourceRecord} from '../functions/_lib/vistos-source-model.js';
 import {syncVistosBatch,authorizedIntegrationScope,persistVerifiedSourceReadback} from '../functions/_lib/vistos-integration-store.js';
-import {listJobs,pragueDayBounds,handleVistosRequest} from '../functions/_lib/vistos-jobs-api.js';
+import {listJobs,pragueDayBounds,handleVistosRequest,storageReadDiagnostic} from '../functions/_lib/vistos-jobs-api.js';
 import {deriveJobExecution} from '../functions/_lib/vistos-job-execution.js';
 import {verifiedTcarsTime} from '../functions/_lib/vistos-tracking-enrichment.js';
 import {loadJobTrackingInterval,vehicleTrackingHistoryPoint} from '../functions/_lib/vehicle-tracking-history.js';
@@ -677,4 +677,16 @@ test('a read retry rechecks company scope and cannot disclose data after access 
  const response=await handleVistosRequest({env,params:{id:'parent'},request:new Request('https://fixture.invalid/api/jobs/parent',{headers:{Cookie:cookie}})},'job-detail');
  assert.equal(response.status,403);assert.equal(attempts,1);
  assert.equal((await response.json()).code,'vistos_company_scope_required');db.sqlite.close();
+});
+
+test('storage diagnostics redact values and remain restricted to fully authorized operators',()=>{
+ const operator={role:'admin',permissions:[]};
+ const error=Object.assign(Error("D1_ERROR: database is locked, value 'Private Example', https://example.invalid/path?secret=hidden, id 12345678901234567890123456789012"),{cause:Error('SQLITE_BUSY')});
+ const diagnostic=storageReadDiagnostic(error,operator);
+ assert.equal(diagnostic.name,'Error');assert.ok(diagnostic.message.includes('database is locked'));
+ for(const value of ['Private Example','example.invalid','hidden','12345678901234567890123456789012'])assert.ok(!JSON.stringify(diagnostic).includes(value));
+ assert.ok(!diagnostic.frames.some(frame=>frame.includes('/')));
+ assert.equal(storageReadDiagnostic(error,{role:'driver',permissions:[]}),null);
+ const limited={role:'custom',permissions:[{moduleId:'integrations',action:'manage',allowed:true},{moduleId:'jobs',action:'view_finance',allowed:true}]};
+ assert.equal(storageReadDiagnostic(error,limited),null);
 });
