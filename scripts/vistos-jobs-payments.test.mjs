@@ -643,3 +643,38 @@ test('jobs queue owns a single temporary read session and discards it on normal 
   db.sqlite.close();
  }
 });
+
+test('job detail retries one unknown storage read, preserves permanent errors and never replays POST',async()=>{
+ for(const scenario of [
+  {failures:1,method:'GET',status:200,attempts:2},
+  {failures:Infinity,method:'GET',status:503,attempts:2},
+  {failures:Infinity,method:'POST',status:503,attempts:1},
+  {failures:1,method:'GET',status:503,attempts:1,code:'vistos_archive_cutover_not_verified'}
+ ]){
+  const db=fixtureDb(),env={...environment(db),AUTH_MODE:'mock'},user={id:'retry-user',role:'management',permissions:[]};
+  env.AUTH_USERS_JSON=JSON.stringify([user]);
+  db.sqlite.prepare('INSERT INTO vistos_company_access VALUES(?,?,?)').run(user.id,'test','1');
+  db.sqlite.prepare("INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,number,fields_json,fingerprint,received_at,mapping_version) VALUES('parent','test','ServiceList','1','1','JOB','{}','fp','2026-12-13T10:00:00Z','test')").run();
+  const cookie=(await createSessionCookie(env,user)).split(';')[0],prepare=db.prepare.bind(db);let attempts=0;
+  db.prepare=sql=>{const statement=prepare(sql);if(sql.startsWith('SELECT * FROM vistos_source_records WHERE id=? AND installation=? AND entity=?')){
+   const first=statement.first.bind(statement);
+   statement.first=async(...args)=>{attempts++;if(attempts<=scenario.failures)throw Object.assign(Error('fixture storage error'),scenario.code?{code:scenario.code,status:503}:{});return first(...args);};
+  }return statement;};
+  const response=await handleVistosRequest({env,params:{id:'parent'},request:new Request('https://fixture.invalid/api/jobs/parent',{method:scenario.method,headers:{Cookie:cookie},...(scenario.method==='POST'?{body:'{}'}:{})})},scenario.method==='GET'?'job-detail':'job-items-refresh');
+  assert.equal(response.status,scenario.status);assert.equal(attempts,scenario.attempts);
+  if(scenario.status===200)assert.equal((await response.json()).job.number,'JOB');
+  db.sqlite.close();
+ }
+});
+test('a read retry rechecks company scope and cannot disclose data after access is revoked',async()=>{
+ const db=fixtureDb(),env={...environment(db),AUTH_MODE:'mock'},user={id:'revoke-user',role:'management',permissions:[]};
+ env.AUTH_USERS_JSON=JSON.stringify([user]);
+ db.sqlite.prepare('INSERT INTO vistos_company_access VALUES(?,?,?)').run(user.id,'test','1');
+ const cookie=(await createSessionCookie(env,user)).split(';')[0],prepare=db.prepare.bind(db);let attempts=0;
+ db.prepare=sql=>{const statement=prepare(sql);if(sql.startsWith('SELECT * FROM vistos_source_records WHERE id=? AND installation=? AND entity=?'))statement.first=async()=>{
+  attempts++;db.sqlite.prepare('DELETE FROM vistos_company_access WHERE user_id=?').run(user.id);throw Error('fixture transient read');
+ };return statement;};
+ const response=await handleVistosRequest({env,params:{id:'parent'},request:new Request('https://fixture.invalid/api/jobs/parent',{headers:{Cookie:cookie}})},'job-detail');
+ assert.equal(response.status,403);assert.equal(attempts,1);
+ assert.equal((await response.json()).code,'vistos_company_scope_required');db.sqlite.close();
+});
