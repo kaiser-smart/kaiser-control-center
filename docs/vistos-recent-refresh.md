@@ -21,3 +21,9 @@ Dříve se každý rodič a každá hlavičková dávka samostatně přihlašova
 Sdílený limit se dál účtuje na každý skutečně odeslaný požadavek. Úspora vzniká vynecháním zbytečných opakovaných přihlášení, nikoli změnou limitu, zámků nebo kapacitního guardu. Ruční operace mimo frontu mají původní samostatné přihlášení.
 
 Lokálně prošlo 41 testů: 34 integračních, 4 pro životní cyklus a oddělení relací a 3 pro opakovaná časová okna. Testy potvrzují jedno přihlášení pro více dávek, sdílení obnovených cookies, izolaci instalace/adresy/uživatele, neopakování zamítnuté relace a vyčištění cache při úspěchu i omezení zdroje.
+
+## Přechodná chyba načtení uložených zakázek
+
+Při souběžné produkční kontrole čtyř detailů se objevily dva obecné vistos_storage_unavailable / HTTP 503; následná jednotlivá čtení stejných Id prošla. Verze 0.1.927 při této obecné chybě jednou zopakuje pouze GET seznamu, detailu nebo historie po 150 ms. Opakování znovu ověří přihlášení i aktuální firemní rozsah. Známé chyby oprávnění a podmínek propojení se neobcházejí, zápisy ani přenosy se neopakují, trvalá chyba zůstane viditelná.
+
+Jde o omezené zotavení z přechodné chyby čtení; původní příčina obecného selhání nebyla doložená. Není dovoleno vydávat tuto změnu za potvrzení opravy všech příčin HTTP 503.
