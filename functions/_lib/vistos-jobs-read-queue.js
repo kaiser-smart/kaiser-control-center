@@ -18,11 +18,12 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
   const claim=await db.prepare(`INSERT INTO vistos_sync_entity_locks(resource,owner,expires_at) VALUES(?,?,?)
     ON CONFLICT(resource) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at WHERE expires_at<?`).bind(resource,owner,expires,now).run();
   if(!claim.meta?.changes)return [];
+  const readEnv={...env,syncRequestDeadline:deadline,vistosJobReadSessions:new Map()};
   const reads=[],limit=Math.max(1,Math.min(12,Math.trunc(maxBatches)||1));
   const canStart=()=>reads.length<limit&&clock()+10000<deadline;
   const read=async(entity,mode)=>{
     let result;
-    try{result=await syncBatch({...env,syncRequestDeadline:deadline},{installation,entity,mode});}
+    try{result=await syncBatch(readEnv,{installation,entity,mode});}
     catch(error){result={status:'blocked',code:/^[a-z0-9_]+$/.test(error.code||'')?error.code:'vistos_operation_unavailable'};}
     reads.push({name:entity+':'+mode,...result});
     return !STOP_CODES.has(result.code)&&!result.joined;
@@ -64,6 +65,7 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
     } else if(items?.readVerified&&canStart())await read('ServiceListItem','initial_backfill');
     return reads;
   } finally {
+    readEnv.vistosJobReadSessions.clear();
     await db.prepare('DELETE FROM vistos_sync_entity_locks WHERE resource=? AND owner=?').bind(resource,owner).run();
   }
 }

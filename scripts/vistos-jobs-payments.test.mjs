@@ -1,3 +1,4 @@
+import {getVistosJobReadSession} from '../functions/_lib/vistos-job-read-session.js';
 import {createSessionCookie} from '../functions/_lib/auth.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -622,4 +623,23 @@ test('jobs queue prioritizes due recent changes while preserving priority histor
  const calls=[];await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{maxBatches:1,clock:()=>Date.parse(now),deadline:Date.parse(now)+80000,syncBatch:async(_env,args)=>{calls.push(args);return {status:'compared'};}});
  assert.equal(calls[0].entity,'ServiceListItem');assert.notEqual(calls[0].mode,'parent:9999');
  db.sqlite.close();
+});
+
+test('jobs queue owns a single temporary read session and discards it on normal and stopped runs',async()=>{
+ for(const failure of [false,true]){
+  const {db,contract}=queueFixture(2);let logins=0,shared;
+  const sessions=[];
+  const reads=await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db,VISTOS_API_BASE_URL:'https://fixture.invalid',VISTOS_API_USERNAME:'reader'},db,contract,{maxBatches:3,syncBatch:async(env)=>{
+   if(shared)assert.equal(env.vistosJobReadSessions,shared);else shared=env.vistosJobReadSessions;
+   sessions.push(await getVistosJobReadSession(env,'test',{login:async()=>{logins++;return {cookieHeader:'fixture'};}}));
+   if(failure)throw Object.assign(Error('limited'),{code:'vistos_request_budget_exhausted'});
+   return {status:'compared'};
+  }});
+  assert.equal(logins,1);
+  assert.equal(reads.length,failure?1:3);
+  assert.ok(sessions.every(session=>session===sessions[0]));
+  assert.equal(shared.size,0);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM vistos_sync_entity_locks').get().n,0);
+  db.sqlite.close();
+ }
 });
