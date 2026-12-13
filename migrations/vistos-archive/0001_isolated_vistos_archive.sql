@@ -99,3 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_vistos_job_list_cover
     planned_day, planned_start, planned_end, status, unassigned, needs_review
   )
   WHERE entity = 'ServiceList';
+
+-- Match the existing shared-source index for pending audit delivery.
+CREATE INDEX IF NOT EXISTS idx_vistos_evidence_events_pending_created
+  ON vistos_evidence_events(created_at) WHERE delivered_at IS NULL;
