@@ -16,7 +16,7 @@ function fixture(calendar=false){
   for(const name of ['archive/0003_vistos_jobs_payments.sql','core/0006_vistos_integration_controls.sql','audit/0005_vistos_jobs_payments_audit.sql','archive/20261205_vistos_job_parent_queue_cover.sql']){
     sqlite.exec(readFileSync(new URL('../migrations/modular/'+name,import.meta.url),'utf8'));
   }
-  const contract={entities:{ServiceList:calendar?{plannedField:'DateStart',plannedEndField:'DateEnd',plannedDateRange:true,verifiedFields:['DateStart','DateEnd']}:{plannedField:'Planned',verifiedFields:['Planned']}}};
+  const contract={entities:{ServiceList:calendar?{plannedField:'DateStart',plannedEndField:'DateEnd',plannedDateRange:true,verifiedFields:['DateStart','DateEnd'],statusField:'Status_FK',statusMap:{'14521':'planned','14525':'invoiced'},verifiedReferenceLabels:{Status_FK:{'14521':'Plánovaná','14525':'Vyfakturovaná'}}}:{plannedField:'Planned',verifiedFields:['Planned']}}};
   sqlite.prepare('INSERT INTO vistos_integration_contracts VALUES(?,?,?,?,?)').run('test','fixture',JSON.stringify(contract),'fixture','2026-12-05');
   const columns=['id','installation','entity','source_id','company_id','number','customer','place','planned_day','planned_start','planned_end','status','driver_id','vehicle_ids_json','unassigned','needs_review','fields_json','fingerprint','received_at','mapping_version'];
   const statement=sqlite.prepare(`INSERT INTO vistos_source_records(${columns}) VALUES(${columns.map(()=>'?')})`);
@@ -133,5 +133,19 @@ test('calendar planning includes both ends, overlaps and isolates companies',asy
   assert.equal(data.stats.unknownDate,1);
   assert.equal((await f.list(dayQuery+'&q=Alpha&driver=d1&vehicle=v1')).stats.total,3);
   assert.equal((await f.list('period=custom&from=2026-12-06&to=2026-12-07')).stats.total,2);
+ }finally{f.sqlite.close();}
+});
+
+test('verified source status choices and filtering share stored status values',async()=>{
+ const f=fixture(true);
+ try{
+  f.sqlite.exec('DELETE FROM vistos_source_records');
+  f.add({id:'planned-1',status:'planned',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  f.add({id:'invoiced-1',status:'invoiced',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  f.add({id:'other-firm',company_id:'2',status:'planned',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  const data=await f.list(dayQuery+'&status=planned');
+  assert.deepEqual(data.rows.map(r=>r.id),['planned-1']);
+  assert.deepEqual(data.sourceStatuses,[{value:'planned',label:'Plánovaná'},{value:'invoiced',label:'Vyfakturovaná'}]);
+  assert.deepEqual((await f.list(dayQuery+'&status=invoiced')).rows.map(r=>r.id),['invoiced-1']);
  }finally{f.sqlite.close();}
 });

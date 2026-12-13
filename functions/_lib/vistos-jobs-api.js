@@ -12,6 +12,8 @@ import { pragueDayBounds } from './vistos-time.js';
 export { pragueDayBounds };
 export async function listJobs(scope,url) {
   const params=url.searchParams,contract=await loadIntegrationContract(scope.db,scope.installation),rules=contract.entities.ServiceList||{};
+  const sourceLabels=rules.verifiedReferenceLabels?.Status_FK||{};
+  const sourceStatuses=rules.statusField==='Status_FK'?Object.entries(rules.statusMap||{}).filter(([id,value])=>typeof sourceLabels[id]==='string'&&typeof value==='string'&&/^[a-z_]{1,150}$/.test(value)&&value!=='unverified').map(([id,value])=>({value,label:sourceLabels[id]})):[];
   const verifiedDate=Boolean(rules.plannedField&&rules.verifiedFields?.includes(rules.plannedField));
   const where=['installation=?',"entity='ServiceList'",`company_id IN (${scope.companies.map(()=>'?')})`],bind=[scope.installation,...scope.companies];
   const q=params.get('q')||'';if(q.length>200)throw integrationError('search_too_long',400);
@@ -53,7 +55,7 @@ export async function listJobs(scope,url) {
     FROM vistos_source_records r LEFT JOIN vistos_sync_checkpoints c ON c.installation=r.installation AND c.entity='ServiceListItem' AND c.mode='parent:'||r.source_id
     WHERE r.installation=? AND r.entity='ServiceList' AND r.company_id IN (${scope.companies.map(()=>'?')})`).bind(scope.installation,...scope.companies).first();
   const syncHealth=await jobsSyncHealth(scope,{pending:importProgress.itemsPending>0||!streams.some(s=>s.mode==='initial_backfill'&&s.status==='compared')});
-  return {rows:results.map(r=>publicSourceRecord(r,scope.rights,rules)),stats,pagination:{page,pageSize:size,total:stats.total},period,dateVerified:verifiedDate,syncHealth,
+  return {rows:results.map(r=>publicSourceRecord(r,scope.rights,rules)),sourceStatuses,stats,pagination:{page,pageSize:size,total:stats.total},period,dateVerified:verifiedDate,syncHealth,
     streams,importProgress,rights:scope.rights,companies:scope.companies,sourceCountConfirmed:false};
 }
 async function integrationStatus(scope,env,url) {
