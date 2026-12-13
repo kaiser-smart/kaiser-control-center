@@ -110,6 +110,17 @@ async function transfers(scope,url,env) {
   return {candidates,rows:results.map(r=>({...r,payload:JSON.parse(r.payload_json),payload_json:undefined})),pending:pending.map(r=>({id:r.allocation_id,payload:JSON.parse(r.payload_json)})),stats,page,pagination:{page,pageSize,hasNext:candidatesMore||results.length===pageSize,total:stats.filter(s=>!status||s.state===status).reduce((n,s)=>n+s.count,0)},writerEnabled:String(env.VISTOS_PAYMENT_WRITE_ENABLED)==='true'};
 }
 const ERROR_TEXT={vistos_company_scope_required:'Chybí potvrzený firemní rozsah přístupu.',vistos_company_forbidden:'K této firmě nemáte přístup.',vistos_read_sync_disabled:'Načítání zatím není aktivováno.',vistos_read_contract_unverified:'Nejprve je nutné ověřit datový kontrakt Vistosu.',d1_bulk_capacity_blocked:'Import čeká na ověření kapacity databáze.',transfer_gate_blocked:'Přenos čeká na ověření účetních podmínek.',tracking_permission_required:'Nemáte oprávnění ke sledování vozidel.'};
+// Available only to operators who already have both sensitive job disclosures.
+// Values, long identifiers and URLs are removed; no raw request or SQL bindings.
+export function storageReadDiagnostic(error,user) {
+  if(!hasPermission(user,'integrations','manage')||
+    !hasPermission(user,'jobs','view_finance')||!hasPermission(user,'jobs','view_personal'))return null;
+  const clean=value=>String(value||'').replace(/https?:\/\/\S+/gi,'[url]').replace(/(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g,'[value]')
+    .replace(/\b[A-Za-z0-9_+\/-]{32,}={0,2}\b/g,'[identifier]').replace(/\b\d{4,}(?:[.,]\d+)?\b/g,'#').replace(/[\r\n]+/g,' ').slice(0,240);
+  const frames=String(error?.stack||'').split('\n').slice(1,6).map(line=>line.match(/\bat\s+(?:async\s+)?([A-Za-z0-9_$.<>]+)/)?.[1]).filter(Boolean);
+  return {name:/^[A-Za-z0-9_.]{1,60}$/.test(error?.name||'')?error.name:'Error',message:clean(error?.message),cause:clean(error?.cause?.message),frames};
+}
+
 export async function handleVistosRequest(context,action,readAttempt=0) {
   const {request,env,params={}}=context,url=new URL(request.url),mutating=request.method==='POST';
   const module=action.startsWith('transfer')||action==='allocation-confirm'?'receivables':action.startsWith('integration')?'integrations':'jobs';
@@ -189,6 +200,7 @@ export async function handleVistosRequest(context,action,readAttempt=0) {
       await new Promise(resolve=>setTimeout(resolve,150));
       return handleVistosRequest(context,action,1);
     }
-    return json({error:ERROR_TEXT[code]||'Údaje se nepodařilo načíst nebo ověřit. Zkontrolujte podmínky propojení.',code},error.status||503);
+    const diagnostic=request.method==='GET'&&['jobs-list','job-detail','job-history'].includes(action)&&code==='vistos_storage_unavailable'?storageReadDiagnostic(error,auth.user):null;
+    return json({error:ERROR_TEXT[code]||'Údaje se nepodařilo načíst nebo ověřit. Zkontrolujte podmínky propojení.',code,...(diagnostic?{diagnostic}:{})},error.status||503);
   }
 }
