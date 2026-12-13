@@ -10,13 +10,13 @@ const dayQuery='period=custom&from=2026-12-05&to=2026-12-05';
 
 // Use the same migrations as the existing jobs fixture, and capture SQL from
 // listJobs itself so the plan assertions follow the production predicates.
-function fixture(){
+function fixture(calendar=false){
   const sqlite=new DatabaseSync(':memory:'),queries=[];
   sqlite.exec('CREATE TABLE vehicle_tracking_gps_points(id TEXT PRIMARY KEY);');
   for(const name of ['archive/0003_vistos_jobs_payments.sql','core/0006_vistos_integration_controls.sql','audit/0005_vistos_jobs_payments_audit.sql','archive/20261205_vistos_job_parent_queue_cover.sql']){
     sqlite.exec(readFileSync(new URL('../migrations/modular/'+name,import.meta.url),'utf8'));
   }
-  const contract={entities:{ServiceList:{plannedField:'Planned',verifiedFields:['Planned']}}};
+  const contract={entities:{ServiceList:calendar?{plannedField:'DateStart',plannedEndField:'DateEnd',plannedDateRange:true,verifiedFields:['DateStart','DateEnd']}:{plannedField:'Planned',verifiedFields:['Planned']}}};
   sqlite.prepare('INSERT INTO vistos_integration_contracts VALUES(?,?,?,?,?)').run('test','fixture',JSON.stringify(contract),'fixture','2026-12-05');
   const columns=['id','installation','entity','source_id','company_id','number','customer','place','planned_day','planned_start','planned_end','status','driver_id','vehicle_ids_json','unassigned','needs_review','fields_json','fingerprint','received_at','mapping_version'];
   const statement=sqlite.prepare(`INSERT INTO vistos_source_records(${columns}) VALUES(${columns.map(()=>'?')})`);
@@ -46,7 +46,7 @@ function fixture(){
     async first(){queries.push({sql,values});return sqlite.prepare(sql).get(...values)||null;},
     async all(){queries.push({sql,values});return {results:sqlite.prepare(sql).all(...values)};}
   };}};
-  return {sqlite,queries,async list(query=dayQuery,companies=['1']){
+  return {sqlite,queries,add,async list(query=dayQuery,companies=['1']){
     queries.length=0;
     return listJobs({db,installation:'test',companies,rights:{}},new URL('https://fixture.invalid/api/jobs?'+query));
   }};
@@ -114,4 +114,24 @@ test('actual default list SQL covers aggregates and dates without table scans or
       }
     }
   }finally{f.sqlite.close();}
+});
+
+test('calendar planning includes both ends, overlaps and isolates companies',async()=>{
+ const f=fixture(true);
+ try{
+  f.sqlite.exec('DELETE FROM vistos_source_records');
+  f.add({id:'one-day',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  f.add({id:'range',planned_day:'2026-12-04',planned_start:'2026-12-04',planned_end:'2026-12-06'});
+  f.add({id:'ends-today',planned_day:'2026-12-01',planned_start:'2026-12-01',planned_end:'2026-12-05'});
+  f.add({id:'tomorrow',planned_day:'2026-12-06',planned_start:'2026-12-06',planned_end:'2026-12-06'});
+  f.add({id:'yesterday',planned_day:'2026-12-04',planned_start:'2026-12-04',planned_end:'2026-12-04'});
+  f.add({id:'unknown'});
+  f.add({id:'other-company',company_id:'2',planned_day:'2026-12-05',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  const data=await f.list(dayQuery);
+  assert.deepEqual(data.rows.map(r=>r.id).sort(),['ends-today','one-day','range']);
+  assert.ok(data.rows.every(r=>r.plannedDateRange));
+  assert.equal(data.stats.unknownDate,1);
+  assert.equal((await f.list(dayQuery+'&q=Alpha&driver=d1&vehicle=v1')).stats.total,3);
+  assert.equal((await f.list('period=custom&from=2026-12-06&to=2026-12-07')).stats.total,2);
+ }finally{f.sqlite.close();}
 });

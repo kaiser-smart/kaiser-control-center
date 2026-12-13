@@ -1,3 +1,4 @@
+import {plannedCalendarRange} from './vistos-planned-calendar.js';
 import { VISTOS_FIELD_REGISTRY } from './vistos-field-registry.js';
 import { numericId, referenceIds, sourceTime, fingerprint, stableJson } from './vistos-values.js';
 
@@ -92,6 +93,8 @@ export async function normalizeSourceRecord(row, {installation,entity,contract={
   if (previous && !modified && previous.source_modified) return null;
   const verified=field=>rules.verifiedFields?.includes(field);
   const text=field=>field && registryFor(entity)[field]?.disclosure==='operational' && verified(field) && values[field]!=null && typeof values[field]!=='object'?String(values[field]):null;
+  const calendarMode=rules.plannedDateRange===true;
+  const calendar=calendarMode&&verified(rules.plannedField)&&verified(rules.plannedEndField)?plannedCalendarRange(values[rules.plannedField],values[rules.plannedEndField]):null;
   const date=rules.plannedField && verified(rules.plannedField)?sourceTime(values[rules.plannedField]):null;
   const end=rules.plannedEndField && verified(rules.plannedEndField)?sourceTime(values[rules.plannedEndField]):null;
   const rawStatus=rules.statusField?values[rules.statusField]:null;
@@ -104,10 +107,10 @@ export async function normalizeSourceRecord(row, {installation,entity,contract={
   const semanticContent=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,{value:v.value,availability:v.availability,source:v.source,disclosure:v.disclosure}]));
   return {id:previous?.id||crypto.randomUUID(),installation,entity,source_id:id,company_id:companyId,
     number:text(rules.numberField),customer:text(rules.customerField),place:text(rules.placeField),service:text(rules.serviceField),
-    planned_start:date?.instant||null,planned_end:end?.instant||null,planned_day:date?.kind==='date'?date.raw:null,status,
+    planned_start:calendarMode?calendar?.from||null:date?.instant||null,planned_end:calendarMode?calendar?.to||null:end?.instant||null,planned_day:calendarMode?calendar?.from||null:date?.kind==='date'?date.raw:null,status,
     driver_id:driver,vehicle_ids_json:JSON.stringify(vehicles),parent_id:parent,
     // Source references are not verified canonical/HR assignments.
-    unassigned:1,needs_review:!companyId || status==='unverified' || !date || !driver || !vehicles.length ? 1:0,
+    unassigned:1,needs_review:!companyId || status==='unverified' || (calendarMode?!calendar:!date) || !driver || !vehicles.length ? 1:0,
     fields_json:encodeSourceFields(fields,entity),fingerprint:await fingerprint({semanticContent,companyId,mapping:contract.revision}),
     source_modified:modified,received_at:now,detail_at:kind==='detail'?now:previous?.detail_at||null,mapping_version:contract.revision||'unverified',
     changedFields:Object.keys(fields).filter(k=>stableJson(previousFields[k]?.value)!==stableJson(fields[k]?.value))};

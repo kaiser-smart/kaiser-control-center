@@ -22,7 +22,7 @@ const note = f => `${f?.availability && f.availability !== 'known' && present(f)
 const value = (f, numeric=false) => `<span>${esc(present(f) && numeric ? decimalText(f.value) : rawValue(f))}</span>${note(f)}`;
 const pair = (label, html) => `<div><dt>${esc(label)}</dt><dd>${html}</dd></div>`;
 const block = (title, rows, extra='') => `<section class="vj-detail-block ${extra}"><h3>${esc(title)}</h3><dl class="vj-detail-dl">${rows.join('')}</dl></section>`;
-export const planText = job => job.plannedDay ? dateText(job.plannedDay) : job.plannedStart ? dateText(job.plannedStart) + (job.plannedEnd ? ' – ' + dateText(job.plannedEnd) : '') : 'Bez ověřeného termínu';
+export const planText = job => job.plannedDateRange ? (job.plannedStart&&job.plannedEnd ? dateText(job.plannedStart)+(job.plannedStart!==job.plannedEnd?' – '+dateText(job.plannedEnd):'') : 'Bez ověřeného termínu') : job.plannedDay ? dateText(job.plannedDay) : job.plannedStart ? dateText(job.plannedStart) + (job.plannedEnd ? ' – ' + dateText(job.plannedEnd) : '') : 'Bez ověřeného termínu';
 
 export function fieldsTable(fields, search='') {
   const entries = Object.entries(fields || {}).filter(([k,f]) => `${k} ${f.label || ''} ${rawValue(f)} ${availability[f.availability] || ''}`.toLocaleLowerCase('cs').includes(search.toLocaleLowerCase('cs')));
