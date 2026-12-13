@@ -16,9 +16,12 @@ on:
       - "functions/api/jobs/**"
       - "functions/api/integrations/**"
       - "src/components/VistosWorkspace.js"
+      - "src/components/VistosSyncStatus.js"
       - "src/components/VistosJobDetail.js"
       - "src/vistos-workspace.css"
       - "migrations/modular/**"
+      - "migrations/vistos-archive/**"
+      - "wrangler.toml"
       - "wrangler.vistos-leadhub-profile-sync-runner.toml"
       - ".github/workflows/vistos-integration-tests.yml"
 
