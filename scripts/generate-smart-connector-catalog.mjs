@@ -77,6 +77,7 @@ const MODULE_NAMES = {
 };
 
 const VISTOS_QUERIES = {
+  'integration-status': ['view', 'limit', 'cursor'],
   'jobs-list': ['q', 'period', 'from', 'to', 'status', 'driver', 'customer', 'vehicle', 'quality', 'pageSize', 'page', 'sort'],
   'job-detail': ['itemsPage'], 'job-history': ['before'], 'transfer-list': ['status', 'page']
 };
@@ -85,6 +86,7 @@ const VISTOS_QUERIES = {
 // loop-selected field names. These are discoverability hints, never a runtime
 // allowlist; the original handler retains query validation and filtering.
 const DELEGATED_QUERY_HINTS = {
+  'GET /api/integrations/vistos/readiness': ['view', 'limit', 'cursor'],
   'GET /api/ccs': ['from', 'to', 'plate', 'product', 'driver', 'card', 'state', 'offset'],
   'GET /api/customers/companies': ['id', 'page', 'pageSize'],
   'GET /api/customers/contacts': ['companyId', 'id', 'page', 'pageSize'],
@@ -107,6 +109,8 @@ const REVIEW_PERMISSION_HINTS = {
   'PATCH /api/notifications/{id}/review': [{ module: 'reports', action: 'view' }, { module: 'reports', action: 'edit' }]
 };
 const REVIEW_CONTRACT_NOTES = {
+  'GET /api/integrations/vistos/status': 'Read-only bounded synchronization summary, exact parent-checkpoint totals and latest 50 company-scoped runs with error codes. Capacity is measured against the approved plan; allowed capacity is not proof of completed synchronization. view=checkpoints returns metadata-only keyset pages; limit is 1–100 (default 50), cursor uses the previous nextCursor. Individual comparison payloads are not embedded in summaries or pages.',
+  'GET /api/integrations/vistos/readiness': 'Admin-only bounded readiness summary. view=capacity measures approved capacity without loading checkpoints. view=checkpoints returns metadata-only keyset pages; limit is 1–100 (default 50), cursor uses the previous nextCursor. Truncation flags distinguish bounded summary lists from exact parent-checkpoint totals.',
   'GET /api/customers/companies': 'Read-only live Vistos company and branch directory. page starts at 1; pageSize is 1–50 (default 25). Optional id is an exact source record ID. No global text search or background import. Source identity, counts and pagination are validated; blocked source reads are errors, never an empty directory.',
   'GET /api/customers/contacts': 'Read-only live Vistos contacts. page starts at 1; pageSize is 1–50 (default 25). Optional id is an exact contact source ID; companyId filters the source Parent_FK only after filter verification. Source reference captions do not prove that the linked company exists. No global text search, contact edits, communication or LeadHub synchronization.',
   'GET /api/communication/unmatched-replies': 'Read-only manual-review queue. status is manual_queue (default), reviewed or all; limit 1–100 (default 50), offset 0–100000. No provider raw payload is exposed.',

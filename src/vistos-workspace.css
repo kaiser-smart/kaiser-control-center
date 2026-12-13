@@ -41,3 +41,7 @@
 @media(max-height:600px){.vj-detail-summary p,.vj-detail-summary small{display:none}.vj-job-dialog>header{padding-top:8px;padding-bottom:8px}.vj-detail-summary{padding-bottom:8px}.vj-detail-footer{display:none}}
 /* Native WebKit menulists otherwise draw a shorter hit area despite min-height. */
 .vj-job-dialog select{appearance:none;height:44px;min-height:44px;padding-right:32px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%235e686d' stroke-width='1.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+
+.vj-badge[data-status=error],.vj-badge[data-status=blocked]{background:#fff0ee;color:#b42318}
+.vj-sync-log{list-style:none;padding:0;margin:0}.vj-sync-log li{padding:16px 0;border-bottom:1px solid var(--vj-line);overflow-wrap:anywhere}.vj-sync-log li:last-child{border-bottom:0}.vj-sync-reason{color:#922b21}.vj-sync-log code{overflow-wrap:anywhere}
+.vj-capacity-list{display:grid;gap:12px;margin:16px 0}.vj-capacity-list div{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:space-between}.vj-capacity-list dt{font-weight:700}.vj-capacity-list dd{margin:0;overflow-wrap:anywhere}
