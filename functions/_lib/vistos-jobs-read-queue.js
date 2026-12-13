@@ -1,3 +1,4 @@
+import {praguePlanningDay,plannedJobsEnabled,plannedJobsDue} from './vistos-job-planning-window.js';
 import {syncVistosBatch} from './vistos-integration-store.js';
 import {jobsCapacityPreflight} from './vistos-jobs-capacity-guard.js';
 import {recentJobsRefreshEnabled,recentJobsRefreshDue} from './vistos-job-refresh-window.js';
@@ -47,8 +48,10 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
       const rules=contract.entities.ServiceList;
       const cp=await db.prepare("SELECT status,window_from,window_to FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList' AND mode='priority_backfill'").bind(installation).first();
       const refresh=recentJobsRefreshEnabled(rules)?await db.prepare("SELECT status,last_success_at FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList' AND mode='recent_refresh'").bind(installation).first():null;
+      const planned=plannedJobsEnabled(rules)?await db.prepare("SELECT status,window_from,window_to FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList' AND mode='current_planned'").bind(installation).first():null;
+      const currentDue=plannedJobsEnabled(rules)&&plannedJobsDue(planned,praguePlanningDay(now));
       const priorityDue=rules.priorityFilterVerified&&(cp?.status!=='compared'||cp.window_from!==rules.priorityWindow?.from||cp.window_to!==rules.priorityWindow?.to);
-      const mode=recentJobsRefreshEnabled(rules)&&recentJobsRefreshDue(refresh,now)?'recent_refresh':priorityDue?'priority_backfill':'initial_backfill';
+      const mode=recentJobsRefreshEnabled(rules)&&recentJobsRefreshDue(refresh,now)?'recent_refresh':currentDue?'current_planned':priorityDue?'priority_backfill':'initial_backfill';
       if(!await read('ServiceList',mode))return reads;
     }
     if(parentReads&&canStart()) {

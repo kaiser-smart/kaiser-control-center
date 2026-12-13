@@ -1,3 +1,4 @@
+import {praguePlanningDay,plannedJobsWindow,plannedJobsFilter,plannedJobsEnabled,plannedJobMatches} from './vistos-job-planning-window.js';
 import {withVerifiedReferenceLabels} from './vistos-reference-labels.js';
 import {jobAuditFilter} from './vistos-read-audit.js';
 import {getVistosJobReadSession} from './vistos-job-read-session.js';
@@ -57,17 +58,18 @@ export async function normalizeImportedRecord(db,row,options) {
   return record;
 }
 export async function syncVistosBatch(env,{installation,entity,mode='initial_backfill',actor='scheduler',pageSize=100,source=null,detailSource=null,now=new Date().toISOString()}={}) {
-  if(!['ServiceList','ServiceListItem','Payment','InvoiceIssued'].includes(entity)||(!['initial_backfill','delta','reconciliation','priority_backfill','recent_refresh'].includes(mode)&&!/^parent:[1-9][0-9]*$/.test(mode))) throw integrationError('invalid_sync_stream',400);
+  if(!['ServiceList','ServiceListItem','Payment','InvoiceIssued'].includes(entity)||(!['initial_backfill','delta','reconciliation','priority_backfill','recent_refresh','current_planned'].includes(mode)&&!/^parent:[1-9][0-9]*$/.test(mode))) throw integrationError('invalid_sync_stream',400);
   if(String(env.VISTOS_READ_SYNC_ENABLED)!=='true') throw integrationError('vistos_read_sync_disabled',503);
   const db=integrationDb(env),contract=await loadIntegrationContract(db,installation),rules=contract.entities?.[entity];
   if(!rules?.readVerified || !rules.orderVerified || !contract.companyIds?.length || !contract.capacityEvidence?.approvedAt) throw integrationError('vistos_read_contract_unverified',503);
-  const priority=mode==='priority_backfill',recent=mode==='recent_refresh',parentId=mode.startsWith('parent:')?mode.slice(7):null;
+  const priority=mode==='priority_backfill',recent=mode==='recent_refresh',current=mode==='current_planned',parentId=mode.startsWith('parent:')?mode.slice(7):null;
   let boundedFilter=null,parentFingerprint=null;
   if(priority) {
     if(entity!=='ServiceList'||!rules.priorityFilterVerified||!rules.detailOnImport)throw integrationError('vistos_priority_filter_unverified');
     boundedFilter=jobAuditFilter({entity,modifiedFrom:rules.priorityWindow?.from,modifiedTo:rules.priorityWindow?.to});
     if(!boundedFilter)throw integrationError('vistos_priority_filter_unverified');
   }
+  if(current&&(entity!=='ServiceList'||!plannedJobsEnabled(rules)))throw integrationError('vistos_planning_filter_unverified');
   if(recent&&(entity!=='ServiceList'||!recentJobsRefreshEnabled(rules)))throw integrationError('vistos_recent_refresh_unverified');
   if(parentId) {
     if(entity!=='ServiceListItem'||!rules.parentFilterVerified||rules.parentField!=='ServiceList_FK')throw integrationError('vistos_parent_filter_unverified');
@@ -97,9 +99,19 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
       await db.prepare("UPDATE vistos_sync_checkpoints SET generation=generation+1,offset=0,last_source_id=NULL,expected_count=NULL,status='queued',error_code=NULL,window_from=?,window_to=? WHERE id=?").bind(rules.priorityWindow.from,rules.priorityWindow.to,cp.id).run();
       cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
     }
+    if(current){
+      const desired=plannedJobsWindow(praguePlanningDay(now));
+      // Keep unfinished windows fixed across midnight and retries. A completed
+      // day advances only on a later invocation; it never replaces a partial page.
+      if(!cp.window_to||(cp.status==='compared'&&(cp.window_from!==desired.from||cp.window_to!==desired.to))){
+        await db.prepare("UPDATE vistos_sync_checkpoints SET generation=generation+1,offset=0,last_source_id=NULL,expected_count=NULL,status='queued',error_code=NULL,window_from=?,window_to=? WHERE id=?").bind(desired.from,desired.to,cp.id).run();
+        cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
+      }
+      boundedFilter=plannedJobsFilter({from:cp.window_from,to:cp.window_to});
+    }
     const parentCurrent=parentId&&JSON.parse(cp.comparison_json||'null')?.parentFingerprint===parentFingerprint&&cp.last_success_at>new Date(Date.parse(now)-86400000).toISOString();
     if(recent&&!recentJobsRefreshDue(cp,now))return {status:'compared',alreadyRead:true};
-    if(cp.status==='compared' && (mode==='initial_backfill'||parentCurrent||priority)) return {status:'compared',alreadyRead:true};
+    if(cp.status==='compared' && (mode==='initial_backfill'||parentCurrent||priority||current)) return {status:'compared',alreadyRead:true};
     if(cp.status==='compared') {
       await db.prepare(`UPDATE vistos_sync_checkpoints SET generation=generation+1,offset=0,last_source_id=NULL,expected_count=NULL,status='queued',window_from=NULL,window_to=NULL WHERE id=?`).bind(cp.id).run();
       cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
@@ -153,6 +165,7 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
         const detail=detailSource?await detailSource(id):(await getVistosById(readEnv,session,entity,id,rules.detailColumns||rules.columns||[])).row;
         if(numericId(detail?.Id)!==id)throw integrationError('vistos_detail_identity_mismatch');
         if(parentId&&!referenceIds(detail,'ServiceList_FK','detail').includes(parentId))throw integrationError('vistos_parent_filter_ignored');
+        if(current&&!plannedJobMatches(detail,{from:cp.window_from,to:cp.window_to}))throw integrationError('vistos_planning_filter_ignored');
         if(priority||recent) {
           const t=detail.Modified;
           if(typeof t!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(t)||t<cp.window_from||t>=cp.window_to)throw integrationError('vistos_modified_filter_ignored');
