@@ -29,3 +29,7 @@ Archiv záměrně nemaže dříve pozorované záznamy, které další průchod 
 Detail zakázky používá členství v poslední dokončené generaci vistos_sync_seen, jen pokud sedí fingerprint rodiče, offset, očekávaný počet a počet seen ID. Starší položky zůstávají uchované, ale nezvyšují počet ani stránkování aktuální sady. Rozhraní jejich počet výslovně označuje jako starší záznamy mimo poslední dokončené porovnání. Při neúplném průchodu, změně rodiče nebo chybějícím důkazu zůstává dostupná sada označená jako neúplná. Počet, řádky i kontrolní metadata se čtou v jediné D1 dávce.
 
 Toto vysvětlení rozdílu nesmí být zaměněno za důkaz dokončení zbývající historie.
+
+## Ověření pozice po přerušení
+
+Každá pokračující stránka zakázek nebo položek znovu přečte ID těsně před uloženým offsetem. Nesoulad anchoru nebo počtu mezi čteními zastaví stránku bez změny uložených dat. Příští běh zahájí nové kontrolní kolo. Tím se odhalí i smazání a přidání, které zachová celkový počet a posune stránkování. Rozpočet předem ponechá místo na tuto kontrolu. Test ověřuje stejné počty se změnou ID, zachování checkpointu při odhalení posunu a následnou úplnou sadu v nové generaci bez duplicit.

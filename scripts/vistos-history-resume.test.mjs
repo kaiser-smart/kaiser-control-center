@@ -40,10 +40,10 @@ test('a short history page commits before exhaustion and resumes exactly once fr
  assert.equal(sourceCalls,1);assert.equal(db.sqlite.prepare('SELECT offset FROM vistos_sync_checkpoints').get().offset,4);
  db.sqlite.prepare('UPDATE vistos_request_budget SET requests=0').run();
  const last=await syncVistosBatch(env,args);assert.equal(last.offset,7);assert.equal(last.status,'compared');
- assert.deepEqual(offsets,[0,4]);assert.equal(detailCalls,7);
+ assert.deepEqual(offsets,[0,4,3]);assert.equal(detailCalls,7);
  assert.deepEqual(db.sqlite.prepare('SELECT source_id FROM vistos_source_records ORDER BY CAST(source_id AS INTEGER)').all().map(r=>r.source_id),['1','2','3','4','5','6','7']);
  assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_seen').get().n,7);
- await syncVistosBatch(env,args);assert.equal(detailCalls,7);assert.equal(sourceCalls,2);
+ await syncVistosBatch(env,args);assert.equal(detailCalls,7);assert.equal(sourceCalls,3);
  db.sqlite.close();
 });
 test('a crash at the history checkpoint rolls back rows and seen IDs; retry neither skips nor duplicates',async()=>{
@@ -117,5 +117,19 @@ test('a compared item moved outside the authorized parent is never disclosed and
  db.sqlite.prepare("UPDATE vistos_source_records SET parent_id='11' WHERE source_id='3'").run();
  const result=await readJobItemsSnapshot(scope,job);
  assert.deepEqual(result.items.map(r=>r.source_id),['2']);assert.equal(result.total,1);assert.equal(result.partial,true);
+ db.sqlite.close();
+});
+
+test('equal source counts cannot hide an offset shift across a historical interruption',async()=>{
+ const {db,env}=setup();delete env.VISTOS_SHARED_REQUESTS_PER_MINUTE;let ids=[1,2,3,4];const offsets=[];
+ const args={installation:'test',entity:'ServiceList',pageSize:2,source:async({offset,length})=>{offsets.push(offset);return {rows:ids.slice(offset,offset+length).map(Id=>({Id})),filtered:ids.length,countEvidence:{filteredReported:true}};},detailSource:async id=>({Id:Number(id),Number:'H-'+id})};
+ await syncVistosBatch(env,args);ids=[2,3,4,5];
+ await assert.rejects(syncVistosBatch(env,args),e=>e.code==='vistos_page_count_changed');
+ assert.equal(db.sqlite.prepare('SELECT offset FROM vistos_sync_checkpoints').get().offset,2);
+ assert.deepEqual(db.sqlite.prepare('SELECT source_id FROM vistos_source_records ORDER BY source_id').all().map(r=>r.source_id),['1','2']);
+ await syncVistosBatch(env,args);await syncVistosBatch(env,args);
+ const cp=db.sqlite.prepare('SELECT * FROM vistos_sync_checkpoints').get();assert.equal(cp.status,'compared');assert.equal(cp.generation,2);assert.equal(cp.offset,4);
+ assert.deepEqual(db.sqlite.prepare('SELECT source_id FROM vistos_sync_seen WHERE checkpoint_id=? AND generation=? ORDER BY source_id').all(cp.id,cp.generation).map(r=>r.source_id),['2','3','4','5']);
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,5,'previously observed ID remains historical evidence, without duplicate identities');
  db.sqlite.close();
 });

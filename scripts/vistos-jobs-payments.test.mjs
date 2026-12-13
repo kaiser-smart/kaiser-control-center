@@ -599,7 +599,7 @@ test('recent jobs refresh persists a native clock window, resumes failures, and 
  cp=db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='recent_refresh'").get();
  assert.equal(cp.confirmed_through,'2026-12-13T12:00:00');assert.equal(cp.offset,2);
  assert.equal((await syncVistosBatch(env,{...args,now:'2026-12-13T12:03:00Z'})).alreadyRead,true);
- assert.equal(filters.length,3);
+ assert.equal(filters.length,5);
  db.failBatch=true;
  await assert.rejects(syncVistosBatch(env,{...args,now:'2026-12-13T12:18:00Z'}));
  cp=db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='recent_refresh'").get();
