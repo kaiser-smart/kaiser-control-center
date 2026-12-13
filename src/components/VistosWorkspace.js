@@ -59,7 +59,7 @@ export function mountVistosWorkspace(app,{apiJson:requestJson,user}) {
       <div class="vj-kpis">${metric(data?.period==='today'?'Zakázky dnes':'Zakázky v období',stats.total,'all')}${metric('Probíhá',stats.inProgress,'in_progress')}${metric('Bez přiřazení',stats.unassigned,'unassigned')}${metric('Ke kontrole',stats.review,'review')}</div>
       <section class="vj-panel vj-filters"><div class="vj-filter-row">${textFilter('Hledání','q','Číslo, zákazník nebo místo')}
         <label>Období<select name="period" ${data?.dateVerified?'':'disabled'}>${[['all','Vše'],['today','Dnes'],['week','Tento týden'],['custom','Vlastní období']].map(([v,l])=>`<option value="${v}" ${(p.get('period')||data?.period||'all')===v?'selected':''}>${l}</option>`).join('')}</select></label>
-        ${filter('Stav','status',[['','Vše'],['planned','Plánováno'],['in_progress','Probíhá'],['done','Hotovo'],['cancelled','Stornováno'],['unverified','Neověřený stav']])}
+        ${filter('Stav','status',data?.sourceStatuses?.length?[['','Vše'],...data.sourceStatuses.map(s=>[s.value,s.label]),['unverified','Neověřený stav']]:[['','Vše'],['planned','Plánováno'],['in_progress','Probíhá'],['done','Hotovo'],['cancelled','Stornováno'],['unverified','Neověřený stav']])}
         ${textFilter('Řidič · zdrojové ID','driver')}
       </div>${p.get('period')==='custom'?`<div class="vj-filter-row"><label>Od<input type="date" name="from" value="${escape(p.get('from')||'')}"></label><label>Do<input type="date" name="to" value="${escape(p.get('to')||'')}"></label></div>`:''}
       ${data?.dateVerified?'':'<p class="vj-meta">Datumové filtrování čeká na ověření významu termínu ve Vistosu.</p>'}
