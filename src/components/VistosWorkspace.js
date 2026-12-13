@@ -165,7 +165,7 @@ export function mountVistosWorkspace(app,{apiJson:requestJson,user}) {
     if(pending)return;pending=true;el.disabled=true;
     try{
       if(action==='sync')await post('/api/integrations/vistos/sync',{entity:el.dataset.entity,mode:'initial_backfill'});
-      if(action==='refresh'&&view==='jobs'&&hasPermission(user,'integrations','manage'))await post('/api/integrations/vistos/sync',{entity:'ServiceList',mode:'initial_backfill'});
+      // Refresh the displayed snapshot without starting a historical import.
       if(action==='preview'){const ids=data.pending.map(r=>r.id),preview=await post('/api/receivables/vistos/payment-transfers/preview',{ids});opener=el;const dlg=modal('Potvrdit přenos úhrad',`<p>${preview.allocations.length} alokací</p>${preview.allocations.map(a=>`<p>Firma ${escape(a.payload.companyId)} · faktura ${escape(a.payload.invoiceSourceId)} · ${escape(a.payload.amount)} ${escape(a.payload.currencyId)}${a.gate.enabled?'':`<br>${escape(a.gate.reasons.join(', '))}`}</p>`).join('')}${preview.ready?button('Potvrdit zápis do Vistosu','submit','class="vj-primary"'):'<p>Přenos je zablokovaný konkrétními podmínkami výše.</p>'}`);dlg.querySelector('[data-vj-action="submit"]')?.addEventListener('click',async e=>{e.target.disabled=true;try{await post('/api/receivables/vistos/payment-transfers/submit',{ids,fingerprint:preview.fingerprint});closeModal();await load();}catch(err){dlg.querySelector('[data-dialog-body]').insertAdjacentHTML('beforeend',`<p role="alert">${escape(err.message)}</p>`);}});}
       else await load();
     }catch(err){error(err.message);}finally{pending=false;if(el.isConnected)el.disabled=false;}
