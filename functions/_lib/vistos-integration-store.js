@@ -209,7 +209,7 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
 export function publicSourceRecord(row,rights,rules={}) {
   const fields=withVerifiedReferenceLabels(discloseFields(decodeSourceFields(row.fields_json),rights),rules);
   const values=fieldValues(fields);
-  return {id:row.id,number:row.number||values.Number||`Vistos ${row.source_id}`,companyId:row.company_id,status:row.status,
+  return {plannedDateRange:rules.plannedDateRange===true,id:row.id,number:row.number||values.Number||`Vistos ${row.source_id}`,companyId:row.company_id,status:row.status,
     customer:row.customer,place:row.place,service:row.service,plannedStart:row.planned_start,plannedEnd:row.planned_end,plannedDay:row.planned_day,
     driverId:rights.personal?row.driver_id:null,vehicleIds:JSON.parse(row.vehicle_ids_json),unassigned:Boolean(row.unassigned),needsReview:Boolean(row.needs_review),
     receivedAt:row.received_at,detailAt:row.detail_at,fields};

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {decimalText,dateText,itemRows,overview,documents,execution,historyEvents,fieldsTable} from '../src/components/VistosJobDetail.js';
+import {decimalText,dateText,itemRows,overview,documents,execution,historyEvents,fieldsTable,planText} from '../src/components/VistosJobDetail.js';
 const f=(value,availability='known')=>({value,availability,label:'Zdrojový údaj'});
 test('Presentation preserves exact decimal strings, zero and source timezone',()=>{
  assert.equal(decimalText('12345678901234567890.01800'),'12\u00a0345\u00a0678\u00a0901\u00a0234\u00a0567\u00a0890,018');
@@ -43,4 +43,10 @@ test('Source item name takes precedence over product catalogue caption with safe
  const unsafe=itemRows([{fields:{Name:f('<img src=x onerror=alert(1)>'),Product_FK_Caption:f('Produkt')}}]);
  assert.ok(!unsafe.includes('<img'));
  assert.ok(unsafe.includes('&lt;img'));
+});
+
+test('calendar interval labels show one day or both inclusive days',()=>{
+ assert.equal(planText({plannedDateRange:true,plannedStart:'2026-12-13',plannedEnd:'2026-12-13'}),'13. 12. 2026.');
+ assert.equal(planText({plannedDateRange:true,plannedStart:'2026-12-01',plannedEnd:'2026-12-31'}),'1. 12. 2026. – 31. 12. 2026.');
+ assert.equal(planText({plannedDateRange:true,plannedDay:'2026-12-13'}),'Bez ověřeného termínu');
 });

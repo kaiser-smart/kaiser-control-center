@@ -16,7 +16,7 @@ export async function listJobs(scope,url) {
   const where=['installation=?',"entity='ServiceList'",`company_id IN (${scope.companies.map(()=>'?')})`],bind=[scope.installation,...scope.companies];
   const q=params.get('q')||'';if(q.length>200)throw integrationError('search_too_long',400);
   if(q){where.push("(number LIKE ? ESCAPE '\\' OR customer LIKE ? ESCAPE '\\' OR place LIKE ? ESCAPE '\\')");const term='%'+q.replace(/[\\%_]/g,'\\$&')+'%';bind.push(term,term,term);}
-  let dateFilterIndex=-1,dateBindStart=-1;
+  let dateFilterIndex=-1,dateBindStart=-1,dateBindCount=5;
   const period=params.get('period')||(verifiedDate?'today':'all');
   if(period!=='all') {
     if(!verifiedDate)throw integrationError('planned_date_unverified',400);
@@ -27,7 +27,8 @@ export async function listJobs(scope,url) {
     else if(period!=='today')throw integrationError('invalid_period',400);
     const from=pragueDayBounds(first).from,to=pragueDayBounds(last).to;if(to<=from)throw integrationError('invalid_period',400);
     dateFilterIndex=where.length;dateBindStart=bind.length;
-    where.push('((planned_day>=? AND planned_day<=?) OR (planned_start<? AND (planned_end>? OR planned_start>=?)))');bind.push(first,last,to,from,from);
+    if(rules.plannedDateRange===true){where.push('(planned_start<=? AND planned_end>=?)');bind.push(last,first);dateBindCount=2;}
+    else{where.push('((planned_day>=? AND planned_day<=?) OR (planned_start<? AND (planned_end>? OR planned_start>=?)))');bind.push(first,last,to,from,from);}
   }
   for(const [param,column] of [['status','status'],['driver','driver_id'],['customer','customer']]){
     const value=params.get(param);if(value){if(value.length>150)throw integrationError('filter_invalid',400);where.push(`${column}=?`);bind.push(value);}
@@ -42,7 +43,7 @@ export async function listJobs(scope,url) {
   const stats=await scope.db.prepare(`SELECT COUNT(*) AS total,COALESCE(SUM(status='in_progress'),0) AS inProgress,COALESCE(SUM(unassigned),0) AS unassigned,COALESCE(SUM(needs_review),0) AS review,
     COALESCE(SUM(planned_day IS NULL AND planned_start IS NULL),0) AS unknownDate FROM vistos_source_records WHERE ${filter}`).bind(...bind).first();
   if(dateFilterIndex>=0){
-    const withoutDate=where.filter((_,i)=>i!==dateFilterIndex),withoutDateBind=bind.filter((_,i)=>i<dateBindStart||i>=dateBindStart+5);
+    const withoutDate=where.filter((_,i)=>i!==dateFilterIndex),withoutDateBind=bind.filter((_,i)=>i<dateBindStart||i>=dateBindStart+dateBindCount);
     const unknown=await scope.db.prepare(`SELECT COUNT(*) AS count FROM vistos_source_records WHERE ${withoutDate.join(' AND ')} AND planned_day IS NULL AND planned_start IS NULL`).bind(...withoutDateBind).first();stats.unknownDate=unknown.count;
   }
   const {results=[]}=await scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${filter} ORDER BY ${sort},source_id,id LIMIT ? OFFSET ?`).bind(...bind,size,(page-1)*size).all();
