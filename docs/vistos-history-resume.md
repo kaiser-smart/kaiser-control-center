@@ -33,3 +33,11 @@ Toto vysvětlení rozdílu nesmí být zaměněno za důkaz dokončení zbývaj�
 ## Ověření pozice po přerušení
 
 Každá pokračující stránka zakázek nebo položek znovu přečte ID těsně před uloženým offsetem. Nesoulad anchoru nebo počtu mezi čteními zastaví stránku bez změny uložených dat. Příští běh zahájí nové kontrolní kolo. Tím se odhalí i smazání a přidání, které zachová celkový počet a posune stránkování. Rozpočet předem ponechá místo na tuto kontrolu. Test ověřuje stejné počty se změnou ID, zachování checkpointu při odhalení posunu a následnou úplnou sadu v nové generaci bez duplicit.
+
+## Omezený souběh detailů
+
+Automatický jobs run s jednou sdílenou přihlašovací relací smí načítat nejvýše dva detaily současně. Výsledky se zpracovávají v původním pořadí. Identita, pořadí a rodičovský rozsah celé seznamové stránky se ověří ještě před prvním čtením detailu. Přímá volání a účetní entity zachovávají sekvenční čtení.
+
+Při chybě zdrojového čtení se další čtení nespouštějí. Při chybě validace či zpracování se musí všechna již zahájená čtení dokončit před uvolněním entity lease. Žádné dílčí záznamy ani offset se při selhání nepotvrdí. Každý skutečný požadavek stále prochází původním atomickým limitem 60/min; prefetch nepřiděluje další kapacitu ani nezvyšuje počet dávek nebo dobu běhu.
+
+Regresní scénáře ověřují maximální souběh dva, pořadí, vyprázdnění rozpracovaných čtení při obou druzích chyb, nespouštění třetího čtení po chybě, sekvenční přímou cestu, zachování rozpočtu a úplnou rollback atomitu.

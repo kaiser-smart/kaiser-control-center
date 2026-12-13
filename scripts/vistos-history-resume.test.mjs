@@ -1,3 +1,4 @@
+import {orderedVistosDetails} from '../functions/_lib/vistos-detail-prefetch.js';
 import {readJobItemsSnapshot} from '../functions/_lib/vistos-job-items-snapshot.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -132,4 +133,44 @@ test('equal source counts cannot hide an offset shift across a historical interr
  assert.deepEqual(db.sqlite.prepare('SELECT source_id FROM vistos_sync_seen WHERE checkpoint_id=? AND generation=? ORDER BY source_id').all(cp.id,cp.generation).map(r=>r.source_id),['2','3','4','5']);
  assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,5,'previously observed ID remains historical evidence, without duplicate identities');
  db.sqlite.close();
+});
+
+test('detail prefetch preserves source order, clamps concurrency to two and keeps all reads bounded',async()=>{
+ let active=0,peak=0;const actual=[];
+ for await(const entry of orderedVistosDetails([1,2,3,4,5],async id=>{active++;peak=Math.max(peak,active);await new Promise(setImmediate);active--;return 'detail-'+id;},{concurrency:99}))actual.push(entry);
+ assert.deepEqual(actual,[1,2,3,4,5].map(row=>({row,detail:'detail-'+row})));assert.equal(peak,2);assert.equal(active,0);
+});
+test('a failed prefetched detail stops dispatch and drains all started reads before returning',async()=>{
+ let active=0;const started=[],failure=Object.assign(Error('limited'),{code:'vistos_request_budget_exhausted'});
+ const run=async()=>{for await(const _entry of orderedVistosDetails([1,2,3,4],async id=>{started.push(id);active++;try{if(id===2)throw failure;await new Promise(setImmediate);return id;}finally{active--;}},{concurrency:2})){}};
+ await assert.rejects(run(),error=>error===failure);assert.deepEqual(started,[1,2]);assert.equal(active,0);
+});
+test('consumer validation failure drains prefetched work and starts no third request',async()=>{
+ let active=0;const started=[];
+ await assert.rejects(async()=>{for await(const _entry of orderedVistosDetails([1,2,3,4],async id=>{started.push(id);active++;await new Promise(setImmediate);active--;return id;},{concurrency:2}))throw Error('invalid-detail');},/invalid-detail/);
+ assert.equal(active,0);assert.deepEqual(started,[1,2]);
+});
+test('only the scoped automatic jobs run overlaps two details; budget, atomicity and saved progress remain unchanged',async()=>{
+ for(const parallel of [false,true]){
+  const {db,env}=setup();if(parallel)env.vistosJobReadSessions=new Map();
+  const bucket=new Date().toISOString().slice(0,16);db.sqlite.prepare('INSERT INTO vistos_request_budget VALUES(?,?,55)').run('https://fixture.invalid',bucket);
+  let active=0,peak=0,requests=0;
+  const spend=()=>{requests++;assert.equal(Number(db.sqlite.prepare('UPDATE vistos_request_budget SET requests=requests+1 WHERE requests<60').run().changes),1);};
+  const source=async({offset,length})=>{spend();return {rows:Array.from({length:Math.min(length,8-offset)},(_,i)=>({Id:offset+i+1})),filtered:8,countEvidence:{filteredReported:true}};};
+  const detailSource=async id=>{spend();active++;peak=Math.max(peak,active);await new Promise(setImmediate);active--;return {Id:Number(id),Number:'H-'+id};};
+  const first=await syncVistosBatch(env,{installation:'test',entity:'ServiceList',source,detailSource});
+  assert.equal(first.offset,4);assert.equal(first.status,'partial');assert.equal(requests,5);assert.equal(peak,parallel?2:1);assert.equal(active,0);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,4);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_seen').get().n,4);
+  db.sqlite.close();
+ }
+});
+test('the whole list page is validated before any prefetched detail can leave the verified parent scope',async()=>{
+ const {db,env}=setup();env.vistosJobReadSessions=new Map();let calls=0;
+ await assert.rejects(syncVistosBatch(env,{installation:'test',entity:'ServiceList',source:async()=>({rows:[{Id:2},{Id:1}],filtered:2,countEvidence:{filteredReported:true}}),detailSource:async id=>{calls++;return {Id:Number(id)};}}),e=>e.code==='vistos_page_order_unstable');
+ assert.equal(calls,0);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,0);db.sqlite.close();
+});
+test('invalid prefetched identity leaves no rows or checkpoint advance and releases the lease after draining',async()=>{
+ const {db,env}=setup();env.vistosJobReadSessions=new Map();let active=0;
+ await assert.rejects(syncVistosBatch(env,{installation:'test',entity:'ServiceList',source:async()=>({rows:[{Id:1},{Id:2},{Id:3}],filtered:3,countEvidence:{filteredReported:true}}),detailSource:async id=>{active++;await new Promise(setImmediate);active--;return {Id:id==='1'?999:Number(id),Number:'H-'+id};}}),e=>e.code==='vistos_detail_identity_mismatch');
+ assert.equal(active,0);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,0);assert.equal(db.sqlite.prepare('SELECT offset FROM vistos_sync_checkpoints').get().offset,0);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);db.sqlite.close();
 });

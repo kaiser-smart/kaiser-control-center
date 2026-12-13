@@ -1,3 +1,4 @@
+import {orderedVistosDetails} from './vistos-detail-prefetch.js';
 import {budgetedVistosPageSize} from './vistos-read-page-budget.js';
 import {praguePlanningDay,plannedJobsWindow,plannedJobsFilter,plannedJobsEnabled,plannedJobMatches} from './vistos-job-planning-window.js';
 import {withVerifiedReferenceLabels} from './vistos-reference-labels.js';
@@ -156,18 +157,26 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
     }
     if(page.rows.length>pageSize||(!page.rows.length&&cp.offset<page.filtered)||cp.offset+page.rows.length>page.filtered) throw integrationError('vistos_page_range_mismatch');
     let last=cp.last_source_id?BigInt(cp.last_source_id):0n;
-    const statements=[];let pendingBytes=0;
+    // Validate the entire list page before starting any look-ahead detail read.
     for(const row of page.rows) {
       const id=numericId(row.Id); if(!id||BigInt(id)<=last) throw integrationError('vistos_page_order_unstable'); last=BigInt(id);
       if(mode==='delta') { const t=sourceTime(row.Modified).instant;if(!t||t<cp.window_from||t>=cp.window_to) throw integrationError('vistos_modified_filter_ignored'); }
       if(parentId&&!referenceIds(row,'ServiceList_FK','list').includes(parentId))throw integrationError('vistos_parent_filter_ignored');
+    }
+    if(rules.detailOnImport&&source&&!detailSource)throw integrationError('vistos_detail_source_missing');
+    const readDetail=async row=>!rules.detailOnImport?null:detailSource?detailSource(numericId(row.Id)):
+      (await getVistosById(readEnv,session,entity,numericId(row.Id),rules.detailColumns||rules.columns||[])).row;
+    // The automatic jobs run reuses one scoped login. Direct calls and finance
+    // retain sequential reads; all fetches still consume the same atomic budget.
+    const concurrency=rules.detailOnImport&&['ServiceList','ServiceListItem'].includes(entity)&&readEnv.vistosJobReadSessions instanceof Map?2:1;
+    const statements=[];let pendingBytes=0;
+    for await(const {row,detail} of orderedVistosDetails(page.rows,readDetail,{concurrency})) {
+      const id=numericId(row.Id);
       const previous=await db.prepare('SELECT * FROM vistos_source_records WHERE installation=? AND entity=? AND source_id=?').bind(installation,entity,id).first();
       let record=await normalizeImportedRecord(db,row,{installation,entity,contract,previous,now});
       if(rules.detailOnImport) {
         // A failed detail rolls back this page's data/checkpoint; retry is read-only.
         // One shared login and a bounded page prevent a detail call per new session.
-        if(source&&!detailSource)throw integrationError('vistos_detail_source_missing');
-        const detail=detailSource?await detailSource(id):(await getVistosById(readEnv,session,entity,id,rules.detailColumns||rules.columns||[])).row;
         if(numericId(detail?.Id)!==id)throw integrationError('vistos_detail_identity_mismatch');
         if(parentId&&!referenceIds(detail,'ServiceList_FK','detail').includes(parentId))throw integrationError('vistos_parent_filter_ignored');
         if(current&&!plannedJobMatches(detail,{from:cp.window_from,to:cp.window_to}))throw integrationError('vistos_planning_filter_ignored');
