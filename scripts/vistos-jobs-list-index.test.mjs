@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {listJobs} from '../functions/_lib/vistos-jobs-api.js';
@@ -10,8 +12,8 @@ const dayQuery='period=custom&from=2026-12-05&to=2026-12-05';
 
 // Use the same migrations as the existing jobs fixture, and capture SQL from
 // listJobs itself so the plan assertions follow the production predicates.
-function fixture(calendar=false){
-  const sqlite=new DatabaseSync(':memory:'),queries=[];
+function fixture(calendar=false,database=':memory:',afterQuery=()=>{}){
+  const sqlite=new DatabaseSync(database),queries=[];
   sqlite.exec('CREATE TABLE vehicle_tracking_gps_points(id TEXT PRIMARY KEY);');
   for(const name of ['archive/0003_vistos_jobs_payments.sql','core/0006_vistos_integration_controls.sql','audit/0005_vistos_jobs_payments_audit.sql','archive/20261205_vistos_job_parent_queue_cover.sql']){
     sqlite.exec(readFileSync(new URL('../migrations/modular/'+name,import.meta.url),'utf8'));
@@ -43,9 +45,9 @@ function fixture(calendar=false){
   sqlite.exec('COMMIT');
   const db={prepare(sql){let values=[];return {
     bind(...args){values=args;return this;},
-    async first(){queries.push({sql,values});return sqlite.prepare(sql).get(...values)||null;},
-    async all(){queries.push({sql,values});return {results:sqlite.prepare(sql).all(...values)};}
-  };}};
+    async first(){queries.push({sql,values});const result=sqlite.prepare(sql).get(...values)||null;afterQuery(sql);return result;},
+    async all(){queries.push({sql,values});const result={results:sqlite.prepare(sql).all(...values)};afterQuery(sql);return result;}
+  };},async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const statement of statements)results.push(await statement.all());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
   return {sqlite,queries,add,async list(query=dayQuery,companies=['1']){
     queries.length=0;
     return listJobs({db,installation:'test',companies,rights:{}},new URL('https://fixture.invalid/api/jobs?'+query));
@@ -189,4 +191,26 @@ test('calendar index covers actual aggregates and preserves periods, filters and
    }
   }
  }finally{f.sqlite.close();}
+});
+
+test('list count and page share one snapshot while another connection imports a job',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'vistos-snapshot-')),database=join(directory,'source.sqlite');
+ let writer,written=false;
+ const f=fixture(true,database,sql=>{
+  if(!writer||written||!sql.includes("SUM(status="))return;
+  written=true;
+  writer.prepare("INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,number,planned_start,planned_end,fields_json,fingerprint,received_at,mapping_version) VALUES('arrival','test','ServiceList','arrival','1','ARRIVAL','2026-12-05','2026-12-05','{}','fp','2026-12-05','test')").run();
+ });
+ try{
+  f.sqlite.exec('DELETE FROM vistos_source_records; PRAGMA journal_mode=WAL;');
+  f.add({id:'existing',planned_start:'2026-12-05',planned_end:'2026-12-05'});
+  writer=new DatabaseSync(database);
+  const snapshot=await f.list(dayQuery);
+  assert.ok(written,'Concurrent import committed between the count and page queries');
+  assert.equal(snapshot.stats.total,1);
+  assert.deepEqual(snapshot.rows.map(r=>r.id),['existing']);
+  const next=await f.list(dayQuery);
+  assert.equal(next.stats.total,2);
+  assert.deepEqual(next.rows.map(r=>r.id).sort(),['arrival','existing']);
+ }finally{writer?.close();f.sqlite.close();rmSync(directory,{recursive:true,force:true});}
 });

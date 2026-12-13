@@ -42,13 +42,17 @@ export async function listJobs(scope,url) {
   const sorts={term:'COALESCE(planned_start,planned_day) IS NULL, COALESCE(planned_start,planned_day) ASC',number:'number ASC',status:'status ASC'};
   const sort=sorts[params.get('sort')||'term'];if(!sort)throw integrationError('invalid_sort',400);
   const filter=where.join(' AND ');
-  const stats=await scope.db.prepare(`SELECT COUNT(*) AS total,COALESCE(SUM(status='in_progress'),0) AS inProgress,COALESCE(SUM(unassigned),0) AS unassigned,COALESCE(SUM(needs_review),0) AS review,
-    COALESCE(SUM(planned_day IS NULL AND planned_start IS NULL),0) AS unknownDate FROM vistos_source_records WHERE ${filter}`).bind(...bind).first();
+  // D1 executes a batch in one transaction. Counts and page rows must share
+  // the same snapshot while the import runner commits new headers.
+  const statements=[scope.db.prepare(`SELECT COUNT(*) AS total,COALESCE(SUM(status='in_progress'),0) AS inProgress,COALESCE(SUM(unassigned),0) AS unassigned,COALESCE(SUM(needs_review),0) AS review,
+    COALESCE(SUM(planned_day IS NULL AND planned_start IS NULL),0) AS unknownDate FROM vistos_source_records WHERE ${filter}`).bind(...bind)];
   if(dateFilterIndex>=0){
     const withoutDate=where.filter((_,i)=>i!==dateFilterIndex),withoutDateBind=bind.filter((_,i)=>i<dateBindStart||i>=dateBindStart+dateBindCount);
-    const unknown=await scope.db.prepare(`SELECT COUNT(*) AS count FROM vistos_source_records WHERE ${withoutDate.join(' AND ')} AND planned_day IS NULL AND planned_start IS NULL`).bind(...withoutDateBind).first();stats.unknownDate=unknown.count;
+    statements.push(scope.db.prepare(`SELECT COUNT(*) AS count FROM vistos_source_records WHERE ${withoutDate.join(' AND ')} AND planned_day IS NULL AND planned_start IS NULL`).bind(...withoutDateBind));
   }
-  const {results=[]}=await scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${filter} ORDER BY ${sort},source_id,id LIMIT ? OFFSET ?`).bind(...bind,size,(page-1)*size).all();
+  statements.push(scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${filter} ORDER BY ${sort},source_id,id LIMIT ? OFFSET ?`).bind(...bind,size,(page-1)*size));
+  const snapshot=await scope.db.batch(statements),stats=snapshot[0].results[0],results=snapshot.at(-1).results||[];
+  if(dateFilterIndex>=0)stats.unknownDate=snapshot[1].results[0].count;
   const {results:streams=[]}=await scope.db.prepare(`SELECT mode,status,offset,expected_count,last_success_at,updated_at,error_code FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList'`).bind(scope.installation).all();
   const importProgress=await scope.db.prepare(`SELECT COUNT(*) AS total,MAX(r.received_at) AS lastReceivedAt,
     COALESCE(SUM(CASE WHEN c.status='compared' AND json_extract(c.comparison_json,'$.parentFingerprint')=r.fingerprint THEN 0 ELSE 1 END),0) AS itemsPending
