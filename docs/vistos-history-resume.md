@@ -21,3 +21,11 @@ Sada scripts/vistos-history-resume.test.mjs zahrnuje dosavadní integrační tes
 - odložení pouze rutinní historické obnovy během importu, zachování aktuálních, změněných i rozpracovaných sad.
 
 Dokončení importu se neodvozuje ze zelené kapacitní kontroly ani z jediné hotové stránky. Vyžaduje uzavřené historické checkpointy, srovnání zdrojových počtů a úplnosti položek a vysvětlení rozdílů.
+
+## Starší položky mimo poslední porovnání
+
+Archiv záměrně nemaže dříve pozorované záznamy, které další průchod už neviděl. Jejich hrubý počet proto může být vyšší než počet aktuálně potvrzených položek. V kontrolním snímku 13. 12. 2026 bylo 46 takových položek u 25 zakázek. Živý audit rodiče 183010 potvrdil pouze aktivní položku 570504; archiv u tohoto rodiče uchovává dvě položky.
+
+Detail zakázky používá členství v poslední dokončené generaci vistos_sync_seen, jen pokud sedí fingerprint rodiče, offset, očekávaný počet a počet seen ID. Starší položky zůstávají uchované, ale nezvyšují počet ani stránkování aktuální sady. Rozhraní jejich počet výslovně označuje jako starší záznamy mimo poslední dokončené porovnání. Při neúplném průchodu, změně rodiče nebo chybějícím důkazu zůstává dostupná sada označená jako neúplná. Počet, řádky i kontrolní metadata se čtou v jediné D1 dávce.
+
+Toto vysvětlení rozdílu nesmí být zaměněno za důkaz dokončení zbývající historie.

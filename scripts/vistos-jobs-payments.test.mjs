@@ -454,7 +454,7 @@ test('Job items: paging beyond 100, company isolation and explicit scoped refres
  for(let i=0;i<12000;i++)insert.run('noise-'+i,'ServiceListItem',String(i+1000),'1','other-parent','NOISE');
  db.sqlite.exec('COMMIT');
  const prepare=db.prepare.bind(db),queries=[];
- db.prepare=sql=>{const statement=prepare(sql),bind=statement.bind.bind(statement);statement.bind=(...values)=>{if(sql.includes('FROM vistos_source_records WHERE')&&sql.includes("entity='ServiceListItem'"))queries.push({sql,values});return bind(...values);};return statement;};
+ db.prepare=sql=>{const statement=prepare(sql),bind=statement.bind.bind(statement);statement.bind=(...values)=>{if(sql.includes('FROM vistos_source_records')&&sql.includes("entity='ServiceListItem'"))queries.push({sql,values});return bind(...values);};return statement;};
  const first=await (await call('job-detail')).json(),second=await (await call('job-detail','parent','?itemsPage=2')).json();
  const rowCount=db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n;
  const itemMigration=readFileSync(new URL('../migrations/modular/archive/20261213_vistos_job_items_parent_cover.sql',import.meta.url),'utf8');

@@ -1,3 +1,4 @@
+import {readJobItemsSnapshot} from './vistos-job-items-snapshot.js';
 import { json, requireUserPermission } from './auth.js';
 import {jobsSyncHealth} from './vistos-jobs-health.js';
 import {capacityContractStatus,measureVistosCapacity,readVistosCheckpointSummary,readVistosCheckpointPage} from './vistos-sync-diagnostics.js';
@@ -167,12 +168,11 @@ export async function handleVistosRequest(context,action,readAttempt=0) {
     if(action==='job-detail') {
       const page=Number(url.searchParams.get('itemsPage')||1),pageSize=100;
       if(!Number.isSafeInteger(page)||page<1||page>100000)throw integrationError('invalid_page',400);
-      const itemScope="entity='ServiceListItem' AND installation=? AND parent_id=? AND company_id IN ("+scope.companies.map(()=>'?')+")";
-      const total=(await scope.db.prepare(`SELECT COUNT(*) AS total FROM vistos_source_records WHERE ${itemScope}`).bind(scope.installation,job.source_id,...scope.companies).first()).total;
-      const {results:items=[]}=await scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${itemScope} ORDER BY source_id,id LIMIT ? OFFSET ?`).bind(scope.installation,job.source_id,...scope.companies,pageSize,(page-1)*pageSize).all();
+      const snapshot=await readJobItemsSnapshot(scope,job,{page,pageSize});
+      const {items,total}=snapshot;
       const contract=await loadIntegrationContract(scope.db,scope.installation);
-      const coverage=await scope.db.prepare("SELECT status,comparison_json FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceListItem' AND mode=?").bind(scope.installation,'parent:'+job.source_id).first();
-      return json({job:publicSourceRecord(job,scope.rights,contract.entities?.ServiceList),items:items.map(r=>publicSourceRecord(r,scope.rights,contract.entities?.ServiceListItem)),itemsPagination:{page,pageSize,total,hasNext:page*pageSize<total},itemsPartial:coverage?.status!=='compared'||JSON.parse(coverage?.comparison_json||'null')?.parentFingerprint!==job.fingerprint,
+      return json({job:publicSourceRecord(job,scope.rights,contract.entities?.ServiceList),items:items.map(r=>publicSourceRecord(r,scope.rights,contract.entities?.ServiceListItem)),itemsPagination:{page,pageSize,total,hasNext:page*pageSize<total},itemsPartial:snapshot.partial,
+        itemsRetainedOutsideComparison:snapshot.retainedOutsideComparison,
         itemsAvailable:contract.entities?.ServiceListItem?.readVerified===true&&Boolean(contract.entities.ServiceListItem.parentField),attachmentsAvailable:false,rights:scope.rights});
     }
     if(action==='job-history') {

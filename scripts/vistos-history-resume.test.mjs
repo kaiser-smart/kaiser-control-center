@@ -1,3 +1,4 @@
+import {readJobItemsSnapshot} from '../functions/_lib/vistos-job-items-snapshot.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {fixtureDb} from './vistos-jobs-payments.test.mjs';
@@ -70,5 +71,51 @@ test('unfinished history defers only stale historical refresh; current, changed 
  const pending=await collect();assert.ok(!pending.includes('parent:1'));for(const id of [2,3,4])assert.ok(pending.includes('parent:'+id));
  db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET status='compared' WHERE id='history'").run();
  assert.ok((await collect()).includes('parent:1'),'existing full refresh policy resumes once history is compared');
+ db.sqlite.close();
+});
+
+function itemsFixture(){
+ const db=fixtureDb(),scope={db,installation:'test',companies:['1']},job={source_id:'10',fingerprint:'parent-fp'};
+ const add=db.sqlite.prepare("INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,parent_id,number,fields_json,fingerprint,received_at,mapping_version) VALUES(?,'test','ServiceListItem',?,?,?,'ITEM','{}','fp','2026-12-13T00:00:00Z','test')");
+ for(const id of [1,2,3])add.run('i'+id,String(id),'1','10');
+ add.run('foreign','4','2','10');add.run('other-parent','5','1','11');
+ db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,generation,offset,expected_count,comparison_json,updated_at) VALUES('coverage','test','ServiceListItem','parent:10','compared',2,2,2,?,'2026-12-13T00:00:00Z')").run(JSON.stringify({parentFingerprint:'parent-fp'}));
+ for(const id of ['2','3'])db.sqlite.prepare("INSERT INTO vistos_sync_seen VALUES('coverage',2,?,'fp')").run(id);
+ db.sqlite.prepare("INSERT INTO vistos_sync_seen VALUES('coverage',1,'1','fp')").run();
+ return {db,scope,job};
+}
+test('completed item comparison excludes retained old rows from totals and pagination without deleting evidence',async()=>{
+ const {db,scope,job}=itemsFixture();
+ const first=await readJobItemsSnapshot(scope,job,{page:1,pageSize:1}),second=await readJobItemsSnapshot(scope,job,{page:2,pageSize:1});
+ assert.deepEqual(first.items.map(r=>r.source_id),['2']);assert.deepEqual(second.items.map(r=>r.source_id),['3']);
+ assert.equal(first.total,2);assert.equal(first.partial,false);assert.equal(first.retainedOutsideComparison,1);
+ assert.equal(db.sqlite.prepare("SELECT COUNT(*) n FROM vistos_source_records WHERE parent_id='10' AND company_id='1'").get().n,3);
+ db.sqlite.close();
+});
+test('unfinished, changed and incomplete proof keep available item rows visibly partial',async()=>{
+ for(const mode of ['partial','changed-parent','missing-proof']){
+  const {db,scope,job}=itemsFixture();
+  if(mode==='partial')db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET status='partial',generation=3,offset=0,expected_count=NULL").run();
+  if(mode==='changed-parent')job.fingerprint='new-parent-fp';
+  if(mode==='missing-proof')db.sqlite.prepare("DELETE FROM vistos_sync_seen WHERE generation=2 AND source_id='3'").run();
+  const result=await readJobItemsSnapshot(scope,job);
+  assert.equal(result.total,3);assert.equal(result.items.length,3);assert.equal(result.partial,true);assert.equal(result.retainedOutsideComparison,0);
+  assert.ok(result.items.every(r=>r.company_id==='1'&&r.parent_id==='10'));
+  db.sqlite.close();
+ }
+});
+test('a completed empty source comparison returns zero active items and explains all retained evidence',async()=>{
+ const {db,scope,job}=itemsFixture();
+ db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET generation=3,offset=0,expected_count=0").run();
+ const result=await readJobItemsSnapshot(scope,job);
+ assert.equal(result.total,0);assert.equal(result.items.length,0);assert.equal(result.partial,false);assert.equal(result.retainedOutsideComparison,3);
+ assert.equal(db.sqlite.prepare("SELECT COUNT(*) n FROM vistos_source_records WHERE parent_id='10' AND company_id='1'").get().n,3);
+ db.sqlite.close();
+});
+test('a compared item moved outside the authorized parent is never disclosed and cannot be called complete',async()=>{
+ const {db,scope,job}=itemsFixture();
+ db.sqlite.prepare("UPDATE vistos_source_records SET parent_id='11' WHERE source_id='3'").run();
+ const result=await readJobItemsSnapshot(scope,job);
+ assert.deepEqual(result.items.map(r=>r.source_id),['2']);assert.equal(result.total,1);assert.equal(result.partial,true);
  db.sqlite.close();
 });
