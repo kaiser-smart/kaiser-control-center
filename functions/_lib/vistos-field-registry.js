@@ -1,5 +1,6 @@
 // Derived from the supplied v1.1 registry; candidates are NOT verified mappings.
 export const VISTOS_FIELD_REGISTRY = [
+  {logical_key:'item.unit',label_cs:'Jednotka položky',source_entity:'ServiceListItem',candidate_source_fields:['UOM_FK'],disclosure_class:'operational',evidence:'ServiceListItem 360948 + Vistos UI ServiceList 103324, 2026-12-13',expected_normalized_type:'reference',ui_section:'items'},
   {
     "logical_key": "job.issuer",
     "label_cs": "Výstavce",

@@ -52,7 +52,7 @@ export async function listJobs(scope,url) {
     FROM vistos_source_records r LEFT JOIN vistos_sync_checkpoints c ON c.installation=r.installation AND c.entity='ServiceListItem' AND c.mode='parent:'||r.source_id
     WHERE r.installation=? AND r.entity='ServiceList' AND r.company_id IN (${scope.companies.map(()=>'?')})`).bind(scope.installation,...scope.companies).first();
   const syncHealth=await jobsSyncHealth(scope,{pending:importProgress.itemsPending>0||!streams.some(s=>s.mode==='initial_backfill'&&s.status==='compared')});
-  return {rows:results.map(r=>publicSourceRecord(r,scope.rights)),stats,pagination:{page,pageSize:size,total:stats.total},period,dateVerified:verifiedDate,syncHealth,
+  return {rows:results.map(r=>publicSourceRecord(r,scope.rights,rules)),stats,pagination:{page,pageSize:size,total:stats.total},period,dateVerified:verifiedDate,syncHealth,
     streams,importProgress,rights:scope.rights,companies:scope.companies,sourceCountConfirmed:false};
 }
 async function integrationStatus(scope,env,url) {
@@ -154,7 +154,7 @@ export async function handleVistosRequest(context,action) {
       const {results:items=[]}=await scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${itemScope} ORDER BY source_id,id LIMIT ? OFFSET ?`).bind(scope.installation,job.source_id,...scope.companies,pageSize,(page-1)*pageSize).all();
       const contract=await loadIntegrationContract(scope.db,scope.installation);
       const coverage=await scope.db.prepare("SELECT status,comparison_json FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceListItem' AND mode=?").bind(scope.installation,'parent:'+job.source_id).first();
-      return json({job:publicSourceRecord(job,scope.rights),items:items.map(r=>publicSourceRecord(r,scope.rights)),itemsPagination:{page,pageSize,total,hasNext:page*pageSize<total},itemsPartial:coverage?.status!=='compared'||JSON.parse(coverage?.comparison_json||'null')?.parentFingerprint!==job.fingerprint,
+      return json({job:publicSourceRecord(job,scope.rights,contract.entities?.ServiceList),items:items.map(r=>publicSourceRecord(r,scope.rights,contract.entities?.ServiceListItem)),itemsPagination:{page,pageSize,total,hasNext:page*pageSize<total},itemsPartial:coverage?.status!=='compared'||JSON.parse(coverage?.comparison_json||'null')?.parentFingerprint!==job.fingerprint,
         itemsAvailable:contract.entities?.ServiceListItem?.readVerified===true&&Boolean(contract.entities.ServiceListItem.parentField),attachmentsAvailable:false,rights:scope.rights});
     }
     if(action==='job-history') {

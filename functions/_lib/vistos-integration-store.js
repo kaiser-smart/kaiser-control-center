@@ -1,3 +1,4 @@
+import {withVerifiedReferenceLabels} from './vistos-reference-labels.js';
 import {jobAuditFilter} from './vistos-read-audit.js';
 import {checkJobsImportCapacity} from './vistos-import-capacity.js';
 import { createVistosIntegrationDatabase } from './vistos-archive-storage.js';
@@ -205,8 +206,8 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
     throw integrationError(code,error.status||502);
   } finally { await db.prepare('DELETE FROM vistos_sync_entity_locks WHERE resource=? AND owner=?').bind(resource,owner).run(); }
 }
-export function publicSourceRecord(row,rights) {
-  const fields=discloseFields(decodeSourceFields(row.fields_json),rights);
+export function publicSourceRecord(row,rights,rules={}) {
+  const fields=withVerifiedReferenceLabels(discloseFields(decodeSourceFields(row.fields_json),rights),rules);
   const values=fieldValues(fields);
   return {id:row.id,number:row.number||values.Number||`Vistos ${row.source_id}`,companyId:row.company_id,status:row.status,
     customer:row.customer,place:row.place,service:row.service,plannedStart:row.planned_start,plannedEnd:row.planned_end,plannedDay:row.planned_day,
