@@ -49,7 +49,8 @@ const capacityRuns=audit=>audit.sqlite.prepare("SELECT * FROM vistos_sync_runs W
 test('persistent capacity block touches no parent, lease or source and resumes the same checkpoint on the first healthy tick',async t=>{
   const f=fixture(t),before=rows(f.archive,'vistos_sync_checkpoints'),beforeSource=rows(f.archive,'vistos_source_records'),contractBefore=JSON.stringify(f.contract);
   let clock=Date.parse('2026-12-13T04:00:00Z'),sourceCalls=0;
-  const source=async({offset})=>{sourceCalls++;assert.equal(offset,1);return {rows:[{Id:2,Number:'Second'}],filtered:2,countEvidence:{filteredReported:true}};};
+  const sourceOffsets=[];
+  const source=async({offset,length})=>{sourceCalls++;sourceOffsets.push(offset);return {rows:[{Id:1,Number:'First'},{Id:2,Number:'Second'}].slice(offset,offset+length),filtered:2,countEvidence:{filteredReported:true}};};
   const options=()=>({clock:()=>clock,deadline:clock+80000,syncBatch:(env,args)=>syncVistosBatch(env,{...args,source,now:new Date(clock).toISOString()})});
   const first=await runJobsReadQueue(f.env,f.archive,f.contract,options());
   assert.equal(first[0].status,'blocked');assert.equal(first[0].code,'vistos_target_capacity_exceeded');
@@ -71,11 +72,11 @@ test('persistent capacity block touches no parent, lease or source and resumes t
   const {integrationDb}=await import('../functions/_lib/vistos-integration-store.js');
   const db=integrationDb(f.env);
   const resumed=await runJobsReadQueue(f.env,db,f.contract,options());
-  assert.equal(resumed[0].status,'compared');assert.equal(sourceCalls,1);
+  assert.equal(resumed[0].status,'compared');assert.equal(sourceCalls,2);assert.deepEqual(sourceOffsets,[1,0],'resume page and preceding anchor are both read after capacity recovery');
   assert.equal(rows(f.archive,'vistos_source_records').length,2);
   assert.equal(rows(f.archive,'vistos_sync_checkpoints')[0].offset,2);
   await runJobsReadQueue(f.env,db,f.contract,options());
-  assert.equal(sourceCalls,1,'already compared checkpoint must not import again');
+  assert.equal(sourceCalls,2,'already compared checkpoint must not import again');
   assert.equal(JSON.stringify(f.contract),contractBefore,'preflight cannot alter approvals or capacity limits');
   f.archive.sizeBytes=8100000000;clock+=1000;
   const blockedAgain=await runJobsReadQueue(f.env,db,f.contract,options());
