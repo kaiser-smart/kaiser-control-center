@@ -34,3 +34,13 @@ test('Content, metadata, warnings, and action text meet 4.5:1 contrast',()=>{
  const luminance=hex=>{const rgb=hex.match(/\w\w/g).map(v=>parseInt(v,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;};
  for(const [fg,bg]of [['11191d','ffffff'],['5e686d','f0f2f3'],['946200','fff1d4'],['11191d','75bd25'],['395e20','ffffff'],['3d5034','edf3e8']]){const a=luminance(fg),b=luminance(bg);assert.ok((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5,fg+'/'+bg);}
 });
+
+test('Source item name takes precedence over product catalogue caption with safe fallback',()=>{
+ const html=itemRows([{fields:{Name:f('Přistavení Abroll kontejneru na lokalitu'),Product_FK_Caption:f('doprava - obecný produkt')}}]);
+ assert.ok(html.includes('class="vj-item-name">Přistavení Abroll kontejneru na lokalitu</strong>'));
+ const fallback=itemRows([{fields:{Name:f('','empty'),Product_FK_Caption:f('Produkt')}}]);
+ assert.ok(fallback.includes('class="vj-item-name">Produkt</strong>'));
+ const unsafe=itemRows([{fields:{Name:f('<img src=x onerror=alert(1)>'),Product_FK_Caption:f('Produkt')}}]);
+ assert.ok(!unsafe.includes('<img'));
+ assert.ok(unsafe.includes('&lt;img'));
+});
