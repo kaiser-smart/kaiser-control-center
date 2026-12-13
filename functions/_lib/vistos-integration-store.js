@@ -1,3 +1,4 @@
+import {budgetedVistosPageSize} from './vistos-read-page-budget.js';
 import {praguePlanningDay,plannedJobsWindow,plannedJobsFilter,plannedJobsEnabled,plannedJobMatches} from './vistos-job-planning-window.js';
 import {withVerifiedReferenceLabels} from './vistos-reference-labels.js';
 import {jobAuditFilter} from './vistos-read-audit.js';
@@ -135,6 +136,8 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
     const readEnv={...env,VISTOS_EXACT_DECIMALS:true,VISTOS_REQUIRE_SHARED_BUDGET:true,syncRequestDeadline:Math.min(env.syncRequestDeadline||Infinity,Date.now()+90000)};
     if(!source)assertVistosInstallation(env,contract);
     const session=source?null:await getVistosJobReadSession(readEnv,installation);
+    pageSize=await budgetedVistosPageSize(readEnv,{requested:pageSize,detailOnImport:rules.detailOnImport,
+      reserveRequests:entity==='ServiceList'&&mode==='initial_backfill'&&cp.offset>0&&cp.expected_count!==null?1:0});
     const filter=boundedFilter||(mode==='delta'?{Modified_From:cp.window_from,Modified_To:cp.window_to}:null);
     const page=source?await source({offset:cp.offset,length:pageSize,filter}):await getVistosPage(readEnv,session,entity,rules.columns,filter,cp.offset,pageSize,{order:rules.idOrder});
     if(!page.countEvidence?.filteredReported || !Number.isSafeInteger(page.filtered)||page.filtered<0) throw integrationError('vistos_count_unverified');

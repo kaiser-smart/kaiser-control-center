@@ -56,11 +56,17 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
     }
     if(parentReads&&canStart()) {
       const staleBefore=new Date(clock()-86400000).toISOString();
+      const history=await db.prepare("SELECT status FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList' AND mode='initial_backfill'").bind(installation).first();
+      // While history is explicitly unfinished, keep daily refresh for current
+      // jobs only. Pending/changed parents always retain the same age queue.
+      const historyPending=history&&history.status!=='compared';
+      const day=praguePlanningDay(now);
+      const staleScope=historyPending?' AND r.planned_start<=? AND r.planned_end>=?':'';
       // All unfinished parents, including changed fingerprints, share an age queue.
       // New parents use their import time; failed attempts rotate on updated_at.
-      const {results:parents=[]}=await db.prepare(`SELECT r.source_id ${join} AND (${pending} OR c.last_success_at<?)
+      const {results:parents=[]}=await db.prepare(`SELECT r.source_id ${join} AND (${pending} OR (c.last_success_at<?${staleScope}))
         ORDER BY CASE WHEN ${pending} THEN 0 ELSE 1 END,COALESCE(NULLIF(c.updated_at,''),r.received_at,''),r.planned_day DESC,r.source_id DESC LIMIT ?`)
-        .bind(installation,...companies,staleBefore,limit-reads.length).all();
+        .bind(installation,...companies,staleBefore,...(historyPending?[day,day]:[]),limit-reads.length).all();
       for(const parent of parents) {
         if(!canStart())break;
         if(!await read('ServiceListItem','parent:'+parent.source_id))break;

@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {fixtureDb} from './vistos-jobs-payments.test.mjs';
+import {syncVistosBatch} from '../functions/_lib/vistos-integration-store.js';
+import {runJobsReadQueue} from '../functions/_lib/vistos-jobs-read-queue.js';
+import {budgetedVistosPageSize} from '../functions/_lib/vistos-read-page-budget.js';
+
+const contract=()=>({installation:'test',revision:'history-fixture',apiOrigin:'https://fixture.invalid',companyIds:['1'],
+ capacityEvidence:{approvedAt:'2026-12-13',estimateEvidenceId:'fixture',domains:Object.fromEntries(['core','archive','audit'].map(d=>[d,{maxSizeBytes:10000000}]))},
+ entities:{ServiceList:{readVerified:true,orderVerified:true,detailOnImport:true,detailVerified:true,fixedCompanyId:'1',numberField:'Number',idOrder:'Id asc'}}});
+function setup(){
+ const db=fixtureDb(),rules=contract();
+ db.sqlite.prepare('INSERT INTO vistos_integration_contracts VALUES(?,?,?,?,?)').run('test',rules.revision,JSON.stringify(rules),'fixture','2026-12-13');
+ return {db,rules,env:{DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db,VISTOS_READ_SYNC_ENABLED:'true',VISTOS_INSTALLATION_ID:'test',VISTOS_API_BASE_URL:'https://fixture.invalid',VISTOS_SHARED_REQUESTS_PER_MINUTE:'60'}};
+}
+test('history page allowance respects the shared bucket and keeps every actual slot unreserved',async()=>{
+ const {db,env}=setup(),at='2026-12-13T10:00:00Z';
+ const put=db.sqlite.prepare('INSERT OR REPLACE INTO vistos_request_budget VALUES(?,?,?)');
+ put.run('https://fixture.invalid',at.slice(0,16),55);
+ assert.equal(await budgetedVistosPageSize(env,{requested:20,detailOnImport:true,now:at}),4);
+ assert.equal(await budgetedVistosPageSize(env,{requested:20,detailOnImport:true,reserveRequests:1,now:at}),3);
+ assert.equal(db.sqlite.prepare('SELECT requests FROM vistos_request_budget').get().requests,55,'advice cannot spend or grant slots');
+ put.run('https://fixture.invalid',at.slice(0,16),59);
+ await assert.rejects(budgetedVistosPageSize(env,{requested:20,detailOnImport:true,now:at}),e=>e.code==='vistos_request_budget_exhausted');
+ assert.equal(await budgetedVistosPageSize(env,{requested:20,detailOnImport:true,now:'2026-12-13T10:01:00Z'}),20);
+ await assert.rejects(budgetedVistosPageSize({...env,DB_CORE:null},{requested:20,detailOnImport:true,now:at}),e=>e.code==='vistos_budget_storage_missing');
+ db.sqlite.close();
+});
+test('a short history page commits before exhaustion and resumes exactly once from its saved cursor',async()=>{
+ const {db,env}=setup(),bucket=new Date().toISOString().slice(0,16);
+ db.sqlite.prepare('INSERT INTO vistos_request_budget VALUES(?,?,55)').run('https://fixture.invalid',bucket);
+ let sourceCalls=0,detailCalls=0;const offsets=[];
+ const spend=()=>{const r=db.sqlite.prepare('UPDATE vistos_request_budget SET requests=requests+1 WHERE requests<60').run();assert.equal(Number(r.changes),1);};
+ const source=async({offset,length})=>{spend();sourceCalls++;offsets.push(offset);return {rows:Array.from({length:Math.min(length,7-offset)},(_,i)=>({Id:offset+i+1})),filtered:7,countEvidence:{filteredReported:true}};};
+ const detailSource=async id=>{spend();detailCalls++;return {Id:Number(id),Number:'H-'+id,Modified:'2026-12-01T10:00:00'};};
+ const args={installation:'test',entity:'ServiceList',source,detailSource};
+ const first=await syncVistosBatch(env,args);assert.equal(first.offset,4);assert.equal(first.status,'partial');assert.equal(detailCalls,4);
+ await assert.rejects(syncVistosBatch(env,args),e=>e.code==='vistos_request_budget_exhausted');
+ assert.equal(sourceCalls,1);assert.equal(db.sqlite.prepare('SELECT offset FROM vistos_sync_checkpoints').get().offset,4);
+ db.sqlite.prepare('UPDATE vistos_request_budget SET requests=0').run();
+ const last=await syncVistosBatch(env,args);assert.equal(last.offset,7);assert.equal(last.status,'compared');
+ assert.deepEqual(offsets,[0,4]);assert.equal(detailCalls,7);
+ assert.deepEqual(db.sqlite.prepare('SELECT source_id FROM vistos_source_records ORDER BY CAST(source_id AS INTEGER)').all().map(r=>r.source_id),['1','2','3','4','5','6','7']);
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_seen').get().n,7);
+ await syncVistosBatch(env,args);assert.equal(detailCalls,7);assert.equal(sourceCalls,2);
+ db.sqlite.close();
+});
+test('a crash at the history checkpoint rolls back rows and seen IDs; retry neither skips nor duplicates',async()=>{
+ const {db,env}=setup();delete env.VISTOS_SHARED_REQUESTS_PER_MINUTE;
+ const offsets=[],args={installation:'test',entity:'ServiceList',
+ source:async({offset})=>{offsets.push(offset);return {rows:[{Id:1},{Id:2}],filtered:2,countEvidence:{filteredReported:true}};},
+ detailSource:async id=>({Id:Number(id),Number:'H-'+id})};
+ db.failBatch=true;await assert.rejects(syncVistosBatch(env,args));
+ for(const table of ['vistos_source_records','vistos_sync_seen','vistos_evidence_events'])assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM '+table).get().n,0);
+ assert.equal(db.sqlite.prepare('SELECT offset FROM vistos_sync_checkpoints').get().offset,0);
+ await syncVistosBatch(env,args);await syncVistosBatch(env,args);
+ assert.deepEqual(offsets,[0,0]);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,2);
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_seen').get().n,2);
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_integration_events').get().n,2);
+ db.sqlite.close();
+});
+test('unfinished history defers only stale historical refresh; current, changed and unfinished parents still run',async()=>{
+ const {db,env,rules}=setup();rules.entities.ServiceListItem={readVerified:true,parentFilterVerified:true};
+ const add=db.sqlite.prepare("INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,number,fields_json,fingerprint,received_at,mapping_version,planned_start,planned_end) VALUES(?,'test','ServiceList',?,'1','JOB','{}',?,'2026-12-01T00:00:00Z','test',?,?)");
+ for(const [id,from,to]of [[1,'2020-01-01','2020-01-01'],[2,'2026-12-12','2026-12-14'],[3,'2020-01-01','2020-01-01'],[4,'2020-01-01','2020-01-01']])add.run('r'+id,String(id),'fp'+id,from,to);
+ const cp=db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,last_success_at,comparison_json,updated_at) VALUES(?,'test',?,?,?,?,?,'2026-12-01T00:00:00Z')");
+ cp.run('history','ServiceList','initial_backfill','partial',null,null);
+ for(const id of [1,2,3])cp.run('p'+id,'ServiceListItem','parent:'+id,'compared','2026-12-01T00:00:00Z',JSON.stringify({parentFingerprint:id===3?'changed':'fp'+id}));
+ const collect=async()=>{const calls=[];const at=Date.parse('2026-12-13T12:00:00Z');await runJobsReadQueue(env,db,rules,{clock:()=>at,deadline:at+80000,syncBatch:async(_env,args)=>{calls.push(args.mode);return {status:'compared'};}});return calls;};
+ const pending=await collect();assert.ok(!pending.includes('parent:1'));for(const id of [2,3,4])assert.ok(pending.includes('parent:'+id));
+ db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET status='compared' WHERE id='history'").run();
+ assert.ok((await collect()).includes('parent:1'),'existing full refresh policy resumes once history is compared');
+ db.sqlite.close();
+});
