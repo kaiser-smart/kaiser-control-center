@@ -73,28 +73,39 @@ archive, with the existing approved limits unchanged.
    Financial and execution writer flags retain their previous settings. Confirm
    a new successful job run, checkpoint progress, and target capacity readback.
 
-Each page is bounded to 1,000 rows and a total of 4 MB of raw column data and
-serialized UTF-8 payloads. It uses at most two JSON parameters, each at most
-2,000,000 bytes including escapes, commas and its own array framing. Individual
-raw and serialized rows also retain the 2 MB bound. A larger page is shortened
-to an ordered prefix; rows are never reordered to fill a parameter. SQLite
-integers outside the exactly representable JavaScript range are rejected before
-reading their numeric values. Each `json_each` insert preserves column values;
-the copy never parses text JSON fields into objects. One or two INSERTs and the
-checkpoint share the same target transaction. Verification independently bounds
-the target mirror as well as the source page. At most 50 pages are accepted
-in one request, with a 15-second loop deadline. A target transaction commits the copied rows and
-cursor together and releases its owner lease atomically, protected by the same
-revision and owner comparison. The response is the acknowledged committed state;
-an uncertain commit still requires a fresh status read before retrying. Independent
-freeze reads and source/target schema reads run concurrently on every page.
-Each page executes at most 13 SQL statements, including two data INSERTs, first-page counts and
-empty-table transitions. Fifty pages plus a 200-statement reserve for authentication,
-connector bookkeeping and error cleanup stay within 850 statements per request.
+Each page is bounded to 1,000 logical rows and 4 MB of raw logical column data
+and canonical serialized UTF-8 bytes. Ordinary pages keep at most two JSON
+parameters of 2,000,000 bytes each, including escaping and array framing.
+Transport expansion alone can use a single native-parameter row while retaining
+the physical 2 MB row/value limits. Larger `vistos_source_records.fields_json`
+values use the target-only lossless chunk representation described in
+[vistos-field-overflow.md](vistos-field-overflow.md). Other oversized columns
+still fail closed. No source values are rewritten.
+
+A page is always an ordered prefix. Unsafe SQLite integers are rejected before
+conversion to JavaScript numbers. Logical canonical rows and their chained
+SHA-256 are unchanged, including when a migration resumes a pre-existing
+checkpoint. Normal rows, overflow chunks, their physical reference and the
+checkpoint share one lease- and revision-guarded target transaction.
+Verification independently bounds the source and mirror, hydrates exact original
+UTF-8 bytes, and compares all columns. It also pins the physical overflow reference
+count/hash separately from the original nine-table logical manifest.
+
+At most 50 pages are accepted per request, with a 15-second loop deadline.
+Ordinary pages reserve 13 SQL statements; overflow pages reserve 36, including
+up to sixteen chunk INSERTs and four bounded source-read groups. An internal
+700-statement budget reserves the worst next page before work and leaves 200
+statements for authentication, connector bookkeeping and error cleanup under
+the 900-statement ceiling. Thus ordinary 50-page requests remain supported;
+requests containing many overflow pages return an earlier acknowledged cursor.
+An uncertain commit still requires a status read before retrying.
+
 Cloudflare's [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
-allow a 50 MB aggregate query result while retaining the 2 MB string/row limit.
-Raw source and mirror fetches remain bounded to 4 MB of column data; transport
-JSON escaping and field names add overhead below that aggregate result ceiling.
+retain the 2 MB string/BLOB/row limit. Source BLOB slices and target chunk reads
+are grouped to at most four 256 KiB chunks at a time; the final group also checks
+for an unexpected extra chunk. They never select an oversized source cell whole.
+Target physical values and rows remain below the existing limits; logical
+hydration does not use oversized SQL concatenation.
 The migration has a 7 GB target ceiling with a measured reserve. It never deletes or
 updates a source row. Do not perform out-of-band source SQL writes during the
 frozen interval; such changes invalidate the verified snapshot.
