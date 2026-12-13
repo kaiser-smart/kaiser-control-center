@@ -10,7 +10,7 @@ const root=path.resolve(import.meta.dirname,'..'),output=process.env.VISTOS_TEST
 const html=`<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/vistos-workspace.css"><style>body{margin:0;padding:16px;font:16px sans-serif;box-sizing:border-box}*{box-sizing:border-box}</style><main></main><script type="module">
 import {vistosWorkspaceSection,mountVistosWorkspace} from '/src/components/VistosWorkspace.js';
 const app=document.querySelector('main');app.innerHTML=vistosWorkspaceSection();
-mountVistosWorkspace(app,{user:{role:'admin'},apiJson:async (url,options)=>{const r=await fetch(url,options);const b=await r.json();if(!r.ok)throw new Error(b.error);return b;}});
+mountVistosWorkspace(app,{user:{role:'admin',permissions:[{moduleId:'integrations',action:'manage',allowed:true}]},apiJson:async (url,options)=>{const r=await fetch(url,options);const b=await r.json();if(!r.ok)throw new Error(b.error);return b;}});
 </script></html>`;
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost');
@@ -27,7 +27,7 @@ const payload=rows=>({rows,stats:{total:rows.length,inProgress:0,unassigned:rows
 try{
  await mkdir(output,{recursive:true});browser=await webkit.launch({headless:true});
  for(const width of [390,1440]){
-  const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'});let fail=true,empty=false,slowRelease,detailReads=0,itemPosts=0,itemsLoaded=false,manage=true;
+  const context=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'});let fail=true,empty=false,slowRelease,detailReads=0,itemPosts=0,itemsLoaded=false,manage=true,refreshLabel=null,listReads=0;
   await context.route('**/*',async route=>{
    const url=new URL(route.request().url());if(url.origin!==origin)return route.abort();
    if(!url.pathname.startsWith('/api/'))return route.continue();
@@ -36,8 +36,9 @@ try{
    if(url.pathname==='/api/jobs/preferences')return route.fulfill({json:{columns:[]}});
    if(url.pathname==='/api/jobs/fixture-1'){detailReads++;const second=url.searchParams.get('itemsPage')==='2';return route.fulfill({json:{job:record,items:itemsLoaded?[{fields:{Name:field(second?'Poslední položka':'Čištění <img src=x onerror=alert(1)>')}}]:[],itemsAvailable:true,itemsPartial:!itemsLoaded,itemsPagination:{page:second?2:1,total:itemsLoaded?101:0,hasNext:itemsLoaded&&!second},rights:{manage}}});}
    if(url.pathname==='/api/jobs'){
+    listReads++;
     const search=url.searchParams.get('q');if(search==='slow')await new Promise(r=>{slowRelease=r;});
-    return route.fulfill({status:fail?403:200,json:fail?{error:'Chybí potvrzený firemní rozsah přístupu.'}:payload(empty||search==='none'?[]:[{...record,number:search==='fast'?'ZL-FAST':record.number}])});
+    return route.fulfill({status:fail?403:200,json:fail?{error:'Chybí potvrzený firemní rozsah přístupu.'}:payload(empty||search==='none'?[]:[{...record,number:search==='fast'?'ZL-FAST':refreshLabel||record.number}])});
    }
    return route.fulfill({json:{events:[],next:null}});
   });
@@ -50,6 +51,14 @@ try{
   fail=false;await page.getByRole('button',{name:'Zkusit znovu',exact:true}).click();await page.locator('.vj-kpis').waitFor();
   assert.ok((await page.locator('.vj-meta').allTextContents()).some(t=>t.includes('Poslední načtená změna:')&&!t.includes('Neověřeno')));
   assert.equal(await page.locator('.vj-load-error').count(),0);assert.ok(await page.locator('.vj-quality-mark').count()>0);
+  // Refresh must display changed data even for an integration manager, without
+  // issuing an import POST (the route above rejects every unexpected mutation).
+  const beforeRefresh=listReads;refreshLabel='ZL-REFRESH';
+  await page.getByRole('button',{name:'Obnovit',exact:true}).click();
+  await page.getByRole('button',{name:'Detail ZL-REFRESH',exact:true}).filter({visible:true}).first().waitFor();
+  assert.ok(listReads>beforeRefresh);
+  refreshLabel=null;await page.getByRole('button',{name:'Obnovit',exact:true}).click();
+  await page.getByRole('button',{name:'Detail ZL-TEST-1',exact:true}).filter({visible:true}).first().waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   const detail=page.getByRole('button',{name:'Detail ZL-TEST-1',exact:true}).filter({visible:true}).first();await detail.click();
   await page.getByRole('dialog').waitFor();
