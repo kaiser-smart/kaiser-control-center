@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "functions/_lib/vistos-*.js"
+      - "functions/_lib/database-table-domains.js"
+      - "scripts/generate-database-table-domains.mjs"
       - "functions/_lib/receivables-*.js"
       - "workers/receivables-invoice-sync-runner.js"
       - "wrangler.receivables-invoice-sync-runner.toml"
@@ -42,7 +44,10 @@ jobs:
         with:
           node-version: 22
       - name: Syntax
-        run: npm run lint
+        run: |
+          npm run lint
+          node scripts/generate-database-table-domains.mjs
+          git diff --exit-code -- functions/_lib/database-table-domains.js
       - name: Contact selection, shared writer and CSV safety
         run: npm run test:vistos-contacts
       - name: Invoice synchronization recovery and customer pagination

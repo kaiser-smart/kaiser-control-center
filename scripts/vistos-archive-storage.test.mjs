@@ -1079,3 +1079,102 @@ test('oversized non-text source fields cannot be coerced into a logical text val
   assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_records').get().n,0);
   assert.equal(f.target.sqlite.prepare('SELECT COUNT(*) AS n FROM vistos_source_field_chunks').get().n,0);
 });
+
+test('auxiliary chunks cannot cross CORE or AUDIT in a query or batch', async t => {
+  const f=fixture();t.after(()=>f.close());
+  const db=createVistosIntegrationDatabase({...f.env,VISTOS_STORAGE_MODE:'isolated',VISTOS_ARCHIVE_MIGRATION_ID:MIGRATION_ID});
+  for(const sql of [
+    'SELECT c.record_id FROM vistos_source_field_chunks c JOIN users u ON u.id=c.record_id',
+    'SELECT c.record_id FROM vistos_source_field_chunks c JOIN vistos_sync_runs r ON r.id=c.record_id'
+  ])assert.throws(()=>db.prepare(sql),CrossDatabaseQueryError);
+  for(const sql of ['SELECT id FROM users','SELECT id FROM vistos_sync_runs']){
+    await assert.rejects(()=>db.batch([
+      db.prepare('SELECT record_id FROM vistos_source_field_chunks LIMIT 1'),
+      db.prepare(sql)
+    ]),CrossDatabaseQueryError);
+  }
+  assert.equal([f.source,f.target,f.core,f.audit].reduce((count,database)=>count+database.calls.length,0),0);
+});
+
+
+async function storeAnotherAdapterOverflow(f, db, exact) {
+  const record = { ...f.target.sqlite.prepare('SELECT * FROM vistos_source_records WHERE id=?').get('record-2'), fields_json: exact };
+  const stored = await prepareVistosSourceStorage(db, record, {columns:Object.keys(record), guardSql:'1', guardValues:[], allowOverflow:true});
+  await db.batch([...stored.statements, db.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').bind(stored.record.fields_json,record.id)]);
+}
+
+function adapterChunkReads(f) {
+  return f.target.calls.filter(call => /^\s*SELECT\b/i.test(call.sql) && /\bFROM\s+vistos_source_field_chunks\b/i.test(call.sql));
+}
+
+test("overflow adapter rejects aggregate all, run, raw, projected first and batch budgets before reading any chunk", async t=>{
+    const {f,db,exact}=await overflowAdapterFixture(t);
+    await storeAnotherAdapterOverflow(f,db,exact);
+    const select=()=>db.prepare('SELECT * FROM vistos_source_records WHERE id IN (?,?) ORDER BY id').bind('record-1','record-2');
+    const operations=[
+      ()=>select().all(),
+      ()=>select().run(),
+      ()=>select().raw(),
+      ()=>select().raw({columnNames:true}),
+      ()=>db.prepare('SELECT fields_json AS first_fields,fields_json AS second_fields FROM vistos_source_records WHERE id=?').bind('record-1').first(),
+      ()=>db.prepare('SELECT fields_json AS first_fields,fields_json AS second_fields FROM vistos_source_records WHERE id=?').bind('record-1').first('first_fields'),
+      ()=>db.batch([
+        db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-1'),
+        db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-2')
+      ])
+    ];
+    for(const operation of operations){
+      f.target.calls.length=0;
+      await assert.rejects(operation,codeMatches(/vistos_source_overflow_read_budget_exceeded/));
+      assert.equal(adapterChunkReads(f).length,0,'the whole operation is preflighted before its first chunk read');
+    }
+  });
+
+test("overflow adapter includes ordinary UTF-8 rows and nonprojected SELECT results in the batch budget", async t=>{
+    const {f,db}=await overflowAdapterFixture(t);
+    const ordinary='é'.repeat(900000);
+    const inline=JSON.stringify({ordinary});
+    f.target.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').run(inline,'record-2');
+    f.target.sqlite.prepare('UPDATE vistos_source_records SET customer=? WHERE id=?').run(ordinary,'record-3');
+    const marker=()=>db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind('record-1');
+    const plain=()=>db.prepare('SELECT customer AS ordinary FROM vistos_source_records WHERE id=?').bind('record-3');
+    for(const operation of [
+      ()=>db.prepare('SELECT * FROM vistos_source_records WHERE id IN (?,?)').bind('record-1','record-2').all(),
+      ()=>db.prepare('SELECT fields_json FROM vistos_source_records WHERE id IN (?,?)').bind('record-1','record-2').raw({columnNames:true}),
+      ()=>db.batch([marker(),plain()]),
+      ()=>db.batch([plain(),marker()])
+    ]){
+      f.target.calls.length=0;
+      await assert.rejects(operation,codeMatches(/vistos_source_overflow_read_budget_exceeded/));
+      assert.equal(adapterChunkReads(f).length,0,'ordinary results are charged regardless of their position or projection');
+    }
+    f.target.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE id=?').run(inline,'record-4');
+    f.target.calls.length=0;
+    const normal=await db.prepare('SELECT * FROM vistos_source_records WHERE id IN (?,?,?) ORDER BY id').bind('record-2','record-3','record-4').all();
+    assert.equal(normal.results.length,3,'normal-only operations keep their existing behavior above the overflow budget');
+    assert.equal(normal.results[0].fields_json,inline);
+    assert.equal(normal.results[1].customer,ordinary);
+    assert.equal(normal.results[2].fields_json,inline);
+    assert.equal(adapterChunkReads(f).length,0);
+  });
+
+test("one oversized field still fits the read budget across every adapter method and keeps batch metadata", async t=>{
+    const {f,db,exact,record}=await overflowAdapterFixture(t);
+    const query=()=>db.prepare('SELECT * FROM vistos_source_records WHERE id=?').bind(record.id);
+    assert.equal((await query().first()).fields_json,exact);
+    assert.equal(await query().first('fields_json'),exact);
+    assert.equal((await query().all()).results[0].fields_json,exact);
+    assert.equal((await query().run()).results[0].fields_json,exact);
+    const fields=()=>db.prepare('SELECT fields_json AS evidence FROM vistos_source_records WHERE id=?').bind(record.id);
+    assert.deepEqual(await fields().raw(),[[exact]]);
+    assert.deepEqual(await fields().raw({columnNames:true}),[['evidence'],[exact]]);
+    const result=await db.batch([
+      fields(),
+      db.prepare('SELECT id FROM vistos_source_records WHERE id=?').bind('record-2'),
+      db.prepare('UPDATE vistos_source_records SET mapping_version=mapping_version WHERE id=?').bind(record.id)
+    ]);
+    assert.deepEqual(result[0].results,[{evidence:exact}]);
+    assert.deepEqual(result[1].results.map(row=>({...row})),[{id:'record-2'}]);
+    assert.equal(result.at(-1).meta.changes,1);
+    assert.ok(adapterChunkReads(f).length>0,'the accepted operation actually hydrates its field');
+  });

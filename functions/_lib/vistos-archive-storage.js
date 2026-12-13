@@ -286,6 +286,120 @@ function vistosSourceReadProjection(sql) {
   return { sql: sql.slice(0, tokens[from].start) + injection + sql.slice(tokens[from].start), fields, id, installation };
 }
 
+function vistosSourceUtf8Bytes(value, maximum) {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes++;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length &&
+      value.charCodeAt(index + 1) >= 0xdc00 && value.charCodeAt(index + 1) <= 0xdfff) { bytes += 4; index++; }
+    else bytes += 3;
+    if (bytes > maximum) return maximum + 1;
+  }
+  return bytes;
+}
+
+function vistosSourceOrdinaryReadBytes(value, maximum, depth = 0) {
+  if (maximum < 0 || depth > 16) return Math.max(0, maximum) + 1;
+  if (value === null) return 4;
+  if (value === undefined) return 0;
+  if (typeof value === 'string') return 2 + vistosSourceUtf8Bytes(value, Math.max(0, maximum - 2));
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value).length;
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return Math.min(value.byteLength, maximum + 1);
+  let bytes = 2;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      bytes += 1 + vistosSourceOrdinaryReadBytes(item, Math.max(0, maximum - bytes - 1), depth + 1);
+      if (bytes > maximum) return maximum + 1;
+    }
+    return bytes;
+  }
+  if (value && typeof value === 'object') {
+    for (const key of Object.keys(value)) {
+      bytes += 4 + vistosSourceUtf8Bytes(key, Math.max(0, maximum - bytes - 4));
+      bytes += vistosSourceOrdinaryReadBytes(value[key], Math.max(0, maximum - bytes), depth + 1);
+      if (bytes > maximum) return maximum + 1;
+    }
+    return bytes;
+  }
+  return maximum + 1;
+}
+
+function vistosSourceReadFields(row, {projection, columns}) {
+  if (!projection || row === null || row === undefined) return null;
+  if (columns) {
+    if (!Array.isArray(row) || row.length !== columns.length) vistosSourceProjectionError();
+    const id = columns.indexOf(projection.id), installation = columns.indexOf(projection.installation);
+    if (id < 0 || installation < 0) vistosSourceProjectionError();
+    const fields = projection.fields.map(field => {
+      const indexes = columns.flatMap((column, index) => column.toLowerCase() === field.toLowerCase() ? [index] : []);
+      if (indexes.length !== 1) vistosSourceProjectionError();
+      return indexes[0];
+    });
+    return {identity:{id:row[id], installation:row[installation]}, fields, hidden:new Set([id, installation])};
+  }
+  if (!row || typeof row !== 'object' || Array.isArray(row) ||
+    !Object.hasOwn(row, projection.id) || !Object.hasOwn(row, projection.installation)) vistosSourceProjectionError();
+  const keys = Object.keys(row);
+  const fields = projection.fields.map(field => {
+    const matches = keys.filter(key => key.toLowerCase() === field.toLowerCase());
+    if (matches.length !== 1) vistosSourceProjectionError();
+    return matches[0];
+  });
+  return {identity:{id:row[projection.id], installation:row[projection.installation]}, fields, hidden:new Set([projection.id, projection.installation])};
+}
+
+function preflightVistosSourceReads(reads) {
+  // Normal-only operations retain their existing behavior. Discover a marker
+  // before spending time counting ordinary results; no chunk is read here.
+  let hasOverflow = false;
+  findOverflow: for (const read of reads) {
+    if (!read.projection) continue;
+    for (const row of read.rows) {
+      const info = vistosSourceReadFields(row, read);
+      for (const field of info?.fields || []) {
+        if (sourceOverflowMarker(row[field])) { hasOverflow = true; break findOverflow; }
+      }
+    }
+  }
+  if (!hasOverflow) return;
+  let remaining = VISTOS_LOGICAL_BYTES;
+  const charge = bytes => {
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > remaining) fail('vistos_source_overflow_read_budget_exceeded', 503);
+    remaining -= bytes;
+  };
+  // This pass covers every result before hydration begins, including ordinary
+  // SELECT results in the same batch and repeated projections of one marker.
+  for (const read of reads) {
+    charge(2);
+    if (read.columns && read.columnNames) {
+      const hidden = new Set([read.projection?.id, read.projection?.installation]);
+      for (const column of read.columns) if (!hidden.has(column)) charge(1 + vistosSourceOrdinaryReadBytes(column, remaining));
+    }
+    for (const row of read.rows) {
+      charge(3);
+      const info = vistosSourceReadFields(row, read), replacements = new Map();
+      for (const field of info?.fields || []) {
+        const marker = sourceOverflowMarker(row[field]);
+        if (!marker) continue;
+        if (marker.recordId !== info.identity.id || marker.installation !== info.identity.installation) fail('vistos_source_overflow_invalid', 409);
+        replacements.set(field, marker.byteLength + 2);
+      }
+      if (row === null || row === undefined || typeof row !== 'object') {
+        charge(vistosSourceOrdinaryReadBytes(row, remaining)); continue;
+      }
+      const fields = read.columns ? row.keys() : Object.keys(row);
+      for (const field of fields) {
+        if (info?.hidden.has(field)) continue;
+        charge(1);
+        if (!read.columns) charge(3 + vistosSourceUtf8Bytes(field, remaining));
+        charge(replacements.has(field) ? replacements.get(field) : vistosSourceOrdinaryReadBytes(row[field], remaining));
+      }
+    }
+  }
+}
+
 async function hydrateVistosSourceResultRow(database, row, projection) {
   if (row === null || row === undefined) return row;
   if (!row || typeof row !== 'object' || Array.isArray(row)) vistosSourceProjectionError();
@@ -303,8 +417,9 @@ async function hydrateVistosSourceResultRow(database, row, projection) {
   return result;
 }
 
-async function hydrateVistosSourceResult(database, result, projection) {
+async function hydrateVistosSourceResult(database, result, projection, preflighted = false) {
   if (!projection || !Array.isArray(result?.results)) return result;
+  if (!preflighted) preflightVistosSourceReads([{rows:result.results, projection}]);
   const results = [];
   for (const row of result.results) results.push(await hydrateVistosSourceResultRow(database, row, projection));
   return { ...result, results };
@@ -322,6 +437,7 @@ async function hydrateVistosSourceRaw(database, result, projection, options) {
     if (indexes.length !== 1) vistosSourceProjectionError();
     return indexes[0];
   });
+  preflightVistosSourceReads([{rows, columns, projection, columnNames:Boolean(options?.columnNames)}]);
   const clean = row => row.filter((_, index) => index !== id && index !== installation);
   const hydrated = [];
   for (const row of rows) {
@@ -357,15 +473,17 @@ export function createVistosIntegrationDatabase(env) {
         else await (isolatedReadReady ||= assertIsolatedReady(env));
       } else await (sharedAuthority ||= assertSharedAuthoritative(env));
     };
-    const hydrate = result => projection ? hydrateVistosSourceResult(targetDatabase(env), result, projection) : result;
+    const hydrate = (result, preflighted = false) => projection ? hydrateVistosSourceResult(targetDatabase(env), result, projection, preflighted) : result;
     const wrap = statement => ({
-      _vistosStatement: true, _base: base, _statement: statement, _identity: identity, _check: check, _hydrate: hydrate,
+      _vistosStatement: true, _base: base, _statement: statement, _identity: identity, _check: check, _hydrate: hydrate, _projection: projection,
       _checkKey: vistos ? `${identity}:${mutation}:${auxiliary ? 'chunks' : 'rows'}` : '',
       bind(...values) { return wrap(statement.bind(...values)); },
       async first(column) {
         await check();
         if (!projection) return statement.first(column);
-        const row = await hydrateVistosSourceResultRow(targetDatabase(env), await statement.first(), projection);
+        const physical = await statement.first();
+        preflightVistosSourceReads([{rows:physical == null ? [] : [physical], projection}]);
+        const row = await hydrateVistosSourceResultRow(targetDatabase(env), physical, projection);
         if (column === undefined || row === null) return row;
         if (!Object.hasOwn(row, column)) throw new Error('D1_COLUMN_NOTFOUND: Column not found');
         return row[column];
@@ -392,13 +510,15 @@ export function createVistosIntegrationDatabase(env) {
       }
       for (const statement of new Map(statements.filter(statement => statement._checkKey).map(statement => [statement._checkKey, statement])).values()) await statement._check();
       const results = await statements[0]._base.batch(statements.map(statement => statement._statement));
+      preflightVistosSourceReads(results.map((result, index) => ({rows:Array.isArray(result?.results) ? result.results : [], projection:statements[index]._projection})));
       const hydrated = [];
-      for (let index = 0; index < results.length; index++) hydrated.push(await statements[index]._hydrate(results[index]));
+      for (let index = 0; index < results.length; index++) hydrated.push(await statements[index]._hydrate(results[index], true));
       return hydrated;
     },
     async exec(sql) { const statement = prepare(sql); await statement._check(); return statement._base.exec(sql); }
   };
 }
+
 
 async function assertFrozen(env, now) {
   if (modeOf(env) !== 'copying') fail('vistos_archive_copy_mode_required');
