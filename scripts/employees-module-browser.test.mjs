@@ -118,7 +118,18 @@ async function assertUsersTableFits(page) {
       viewport: innerWidth, wrap: box(wrap), scrollLeft: wrap.scrollLeft,
       headers: [...table.querySelectorAll("thead th")].map(node => ({ label: node.textContent.trim(), ...box(node) })),
       rows: [...table.querySelectorAll("[data-access-user-row]")].filter(row => !row.hidden)
-        .map(row => [...row.querySelectorAll("td[data-label]")].map(node => ({ label: node.dataset.label, ...box(node) }))),
+        .map(row => [...row.querySelectorAll("td[data-label]")].map(node => ({
+          label: node.dataset.label, ...box(node),
+          controls: [...node.querySelectorAll(".manager-cell, .manager-select")].map(child => {
+            const css = getComputedStyle(child);
+            return {
+              selector: child.className, ...box(child),
+              widthStyle: css.width, minWidth: css.minWidth, maxWidth: css.maxWidth,
+              boxSizing: css.boxSizing, display: css.display, columns: css.gridTemplateColumns,
+              paddingLeft: css.paddingLeft, paddingRight: css.paddingRight, whiteSpace: css.whiteSpace
+            };
+          })
+        }))),
       controls: [...table.querySelectorAll(".users-actions > button, .manager-select, .access-status")]
         .map(node => ({ ...box(node), cell: box(node.closest("td")) }))
     };
