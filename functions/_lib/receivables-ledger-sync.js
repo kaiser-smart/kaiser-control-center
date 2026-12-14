@@ -3,6 +3,7 @@ import { invoiceAmounts, invoiceStatus, invoiceFlags, invoiceQuality, VISTOS_INV
 import { getReceivablesFinanceReferences, receivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 import { withReceivablesVistosInvoiceSnapshotLease } from "./receivables-vistos-invoice-snapshot.js";
 import { getReceivablesPendingVistosSource } from "./receivables-vistos-source-state.js";
+import { isPublicationOverload, publicationPageOutcome, PUBLICATION_OVERLOAD_RECOVERIES } from "./receivables-publication-recovery.js";
 export { invoiceAmounts, invoiceStatus, invoiceFlags } from "./receivables-invoice-finance.js";
 export const RECEIVABLES_LEDGER_FINANCE_REVISION = "ledger-finance-20261206-v2";
 const VISTOS_IMPORT_KIND = "vistos_invoice_snapshot";
@@ -407,6 +408,9 @@ async function publishVistosLedger(env, payload, lease) {
   let state = await publicationRow(core);
   let wrote = false;
   let pages = 0;
+  let attempts = 0;
+  let overloadRecoveries = 0;
+  let recoveredPages = 0;
   const start = Date.now();
   try {
     // Retain current diagnostics plus the last completed publication, never old accumulated reviews.
@@ -414,15 +418,42 @@ async function publishVistosLedger(env, payload, lease) {
       AND source_version<>COALESCE(?, '') AND ${guardSql()}`)
       .bind(source.version, state.published_source_version, ...guardValues(source, state, owner, new Date().toISOString())).run();
     const maxPages = Math.max(1, boundedInteger(payload.maxPages, 20, 20));
-    const limit = Math.max(1, boundedInteger(payload.limit, 250, 250));
-    while (state.processed_rows < source.totalRows && pages < maxPages && Date.now() - start < PUBLICATION_BUDGET_MS) {
-      await assertSourceCurrent(env, source, lease);
-      const page = await readPublicationPage(source, state.last_row_number, limit);
-      if (!page.length) throw new ReceivablesLedgerSyncError("Ve zdroji chybí očekávané řádky.", 409, "receivables_publication_source_rows_missing");
-      await lease.assertOwned();
-      await commitPublicationPage(core, source, state, owner, page);
-      wrote = true; pages += 1;
-      state = await publicationRow(core);
+    let limit = Math.max(1, boundedInteger(payload.limit, 250, 250));
+    while (state.processed_rows < source.totalRows && attempts < maxPages && Date.now() - start < PUBLICATION_BUDGET_MS) {
+      let page = [];
+      attempts += 1;
+      try {
+        await assertSourceCurrent(env, source, lease);
+        page = await readPublicationPage(source, state.last_row_number, limit);
+        if (!page.length) throw new ReceivablesLedgerSyncError("Ve zdroji chybí očekávané řádky.", 409, "receivables_publication_source_rows_missing");
+        await lease.assertOwned();
+        await commitPublicationPage(core, source, state, owner, page);
+        const observed = await publicationRow(core);
+        state = observed;
+        wrote = true; pages += 1;
+      } catch (error) {
+        if (!isPublicationOverload(error)) throw error;
+        // The batch and its counters commit atomically. Never replay an
+        // uncertain write from a guessed cursor, even when D1 lost its reply.
+        const observed = await publicationRow(core);
+        const outcome = publicationPageOutcome(state, observed, page, owner);
+        if (outcome === "unverified") throw new ReceivablesLedgerSyncError(
+          "Výsledek publikační dávky nelze bezpečně potvrdit. Další zápis byl zastaven.",
+          409, "receivables_publication_progress_unverified");
+        state = observed;
+        if (outcome === "committed") { wrote = true; pages += 1; recoveredPages += 1; }
+        if (state.processed_rows === source.totalRows) break;
+        const delay = 500 * 2 ** overloadRecoveries;
+        if (overloadRecoveries >= PUBLICATION_OVERLOAD_RECOVERIES || attempts >= maxPages
+            || Date.now() - start + delay >= PUBLICATION_BUDGET_MS) {
+          if (outcome === "committed") break;
+          throw error;
+        }
+        overloadRecoveries += 1;
+        limit = Math.max(1, Math.floor(limit / 2));
+        await new Promise(resolve => setTimeout(resolve, delay));
+        // Recheck the source version and both leases on the next iteration.
+      }
     }
     if (state.processed_rows === source.totalRows && !["published", "published_with_review"].includes(state.status)) {
       await assertSourceCurrent(env, source, lease);
@@ -439,7 +470,9 @@ async function publishVistosLedger(env, payload, lease) {
       try { runnerAcknowledged = await acknowledgePublication(source, state, lease); }
       catch { runnerAcknowledged = false; } // CORE committed: next run safely retries only this acknowledgement.
     }
-    return publicationResult(publicationStatus(source, state), { writesLedger: wrote, pages, runnerAcknowledged });
+    return publicationResult(publicationStatus(source, state), {
+      writesLedger: wrote, pages, attempts, overloadRecoveries, recoveredPages, runnerAcknowledged
+    });
   } catch (error) {
     await core.prepare(`UPDATE receivable_ledger_publications SET status='error',last_error=?,updated_at=?
       WHERE id=? AND source_version=? AND lease_owner=?`)

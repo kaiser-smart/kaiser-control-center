@@ -10,6 +10,7 @@ import {
   receivablesVistosInvoiceLookbackWindow
 } from "./receivables-vistos-preview.js";
 import { getArchiveDatabase } from "./databases.js";
+import { isPublicationOverload, PUBLICATION_OVERLOAD_RECOVERIES } from "./receivables-publication-recovery.js";
 import { invoiceAmounts, invoiceStatus, invoiceFlags, invoiceQuality, VISTOS_INVOICE_FINANCE_CONTRACT } from "./receivables-invoice-finance.js";
 import { getReceivablesFinanceReferences, receivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 
@@ -1231,8 +1232,18 @@ export async function withReceivablesVistosInvoiceSnapshotLease(env, options = {
   } };
   try { return await action(lease); }
   finally {
-    await db.prepare("UPDATE receivable_import_batches SET updated_at = '1970-01-01' WHERE id = ? AND raw_payload = ?")
-      .bind(SNAPSHOT_LEASE_ID, owner).run();
+    // Release only this invocation's owner, even if an overloaded reply was
+    // lost after the UPDATE committed. No forced unlock or guessed new owner.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await db.prepare("UPDATE receivable_import_batches SET updated_at = '1970-01-01' WHERE id = ? AND raw_payload = ?")
+          .bind(SNAPSHOT_LEASE_ID, owner).run();
+        break;
+      } catch (error) {
+        if (!isPublicationOverload(error) || attempt >= PUBLICATION_OVERLOAD_RECOVERIES) throw error;
+        await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
+      }
+    }
   }
 }
 
