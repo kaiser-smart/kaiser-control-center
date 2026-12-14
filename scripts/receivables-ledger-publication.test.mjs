@@ -413,7 +413,7 @@ console.log('Durable invoice publication: cursor, atomicity, leases, raw finance
 }
 {
   const f = fixture(101); f.db.afterCommit = () => {
-    f.sqlite.prepare('UPDATE receivable_ledger_publications SET processed_rows=processed_rows+1').run();
+    f.sqlite.prepare('UPDATE receivable_ledger_publications SET last_row_number=last_row_number+1').run();
   };
   f.db.overloadAfterCommit = true;
   await assert.rejects(run(f, { limit: 100 }), e => e.code === 'receivables_publication_progress_unverified');
