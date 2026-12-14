@@ -93,4 +93,29 @@ assert.equal(blockedReceivables.status, "blocked");
 assert.equal(blockedReceivables.capacityGuard, true);
 assert.equal(legacyCalls, 0);
 
+// Scheduled capacity monitoring must not execute unbounded payload probes.
+const { runDatabaseCapacityMonitor } = await import("../functions/_lib/database-capacity-monitor.js");
+const queries = [];
+const fakeDb = {
+  prepare(sql) {
+    queries.push(sql);
+    return {
+      bind() { return this; },
+      async all() { return { results: [], meta: { size_after: 1000000 } }; },
+      async run() { return {}; }
+    };
+  },
+  async batch() { return []; }
+};
+const monitorEnv = { DB_CORE: fakeDb, DB_MESSAGES: fakeDb, DB_AUDIT: fakeDb, DB_ARCHIVE: fakeDb, SMART_ODPADY_DB: fakeDb };
+const monitored = await runDatabaseCapacityMonitor(monitorEnv, { scheduledTime: Date.parse("2026-07-25T10:00:00.000Z") });
+assert.equal(monitored.status, "completed");
+assert.equal(monitored.results.filter(x => !x.skipped).length, 4);
+assert.ok(monitored.results.filter(x => !x.skipped).every(x => x.payloadProbeDeferred && x.indexInventoryDeferred));
+assert.ok(!queries.some(sql => /SUM\s*\(|COUNT\s*\(|sqlite_schema/i.test(sql)));
+queries.length = 0;
+const daily = await runDatabaseCapacityMonitor(monitorEnv, { scheduledTime: Date.parse("2026-07-25T03:15:00.000Z") });
+assert.equal(daily.status, "completed");
+assert.ok(queries.some(sql => /sqlite_schema/i.test(sql)));
+assert.ok(!queries.some(sql => /SUM\s*\(|COUNT\s*\(/i.test(sql)));
 console.log("database architecture tests: ok");
