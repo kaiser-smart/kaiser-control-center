@@ -232,3 +232,73 @@ test('changed page identities and invalid archive cutovers fail safely without w
     assert.ok(!JSON.stringify(result.metadata).includes('SELECT'));
   } finally { f.close(); }
 });
+
+test('bounded contract pages keep one indexed source input under analyzed historical data', async () => {
+  const f = fixture({ empty: true });
+  try {
+    // Thousands of current rows and a larger unrelated history exercise real
+    // planner statistics. A tiny four-row fixture concealed the old repeated
+    // aggregation: the outer self-join could rescan its parent coroutine for
+    // every row in the batch even when LIMIT requested only one result.
+    let rowNumber = 0;
+    f.sqlite.exec('BEGIN');
+    for (let parent = 1; parent <= 256; parent++) for (let child = 1; child <= 12; child++) {
+      f.add({ contract: String(parent), child: String(10000 + (parent - 1) * 12 + child), rowNumber: ++rowNumber });
+    }
+    for (let parent = 257; parent <= 272; parent++) f.add({ contract: String(parent), rowNumber: ++rowNumber });
+    f.sqlite.prepare('UPDATE collection_import_batches SET row_count=? WHERE id=?').run(rowNumber, 'synthetic-batch');
+    f.updateMetadata(meta => ({ ...meta, persistedRowCount: rowNumber }));
+    f.sqlite.prepare("UPDATE collection_import_rows SET summary_json=json_set(summary_json,'$.syntheticPadding',?) WHERE batch_id=?")
+      .run('x'.repeat(1400), 'synthetic-batch');
+    const insertBatch = f.sqlite.prepare('INSERT INTO collection_import_batches VALUES(?,?,?,?,?,?,?,?)');
+    const insertRow = f.sqlite.prepare('INSERT INTO collection_import_rows VALUES(?,?,?,?,?,?)');
+    for (let batch = 1; batch <= 40; batch++) {
+      const batchId = 'synthetic-history-' + batch;
+      insertBatch.run(batchId, 'vistos', 'vistos-komunal-preview', 'ready', 256,
+        '2024-01-01T00:00:00Z', '2024-01-01T00:00:00Z', '{}');
+      for (let row = 1; row <= 256; row++) {
+        insertRow.run(batchId + '-' + row, batchId, row, 'ContractRow', 'Contract:999999:ContractRow:' + row,
+          JSON.stringify({ contractId: '999999', contractRowId: String(row), rowName: 'HISTORY_MUST_NOT_LEAK', extra: 'h'.repeat(1400) }));
+      }
+    }
+    f.sqlite.exec('COMMIT; ANALYZE');
+    assert.ok(f.sqlite.prepare("SELECT stat FROM sqlite_stat1 WHERE idx='idx_collection_import_rows_batch'").get());
+    assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS count FROM collection_import_rows WHERE batch_id<>?').get('synthetic-batch').count, 10240);
+    const states = await readVistosExistingContractStates(f.env, f.scope, f.contract);
+    assert.equal(states.Contract.metadata.count, 272); assert.equal(states.ContractRow.metadata.count, 3072);
+
+    for (const [entity, total, firstIds, secondIds, exactId, missingId] of [
+      ['Contract', 272, ['1','2'], ['3','4'], '272', '999999'],
+      ['ContractRow', 3072, ['10001','10002'], ['10003','10004'], '10014', '1']
+    ]) {
+      const state = states[entity];
+      f.queries.length = 0;
+      const first = await f.read(entity, 'pageSize=2', state);
+      const second = await f.read(entity, 'pageSize=2&page=2', state);
+      const exact = await f.read(entity, 'id=' + exactId, state);
+      const absent = await f.read(entity, 'id=' + missingId, state);
+      assert.equal(first.pagination.total, total); assert.equal(first.pagination.hasNext, true);
+      assert.deepEqual(first.rows.map(row => row.id), firstIds);
+      assert.deepEqual(second.rows.map(row => row.id), secondIds); assert.equal(second.pagination.hasPrevious, true);
+      assert.equal(exact.pagination.total, 1); assert.equal(exact.rows[0].id, exactId);
+      assert.equal(absent.status, 'empty'); assert.equal(absent.pagination.total, 0);
+      assert.ok(!JSON.stringify([first,second,exact,absent]).includes('HISTORY_MUST_NOT_LEAK'));
+      if (entity === 'ContractRow') assert.equal(exact.rows[0].values.Contract_FK.id, '2');
+      const reads = f.queries.filter(query => query.sql.includes('FROM collection_import_rows'));
+      assert.equal(reads.length, 8, 'Each list and exact-ID read retains one batched count plus page');
+      // Check page plans first so the regression exposes the old self-join,
+      // independently of the count query's missing input-bound parameter.
+      for (const query of [...reads.filter(query => !query.sql.startsWith('SELECT COUNT(*)')),
+        ...reads.filter(query => query.sql.startsWith('SELECT COUNT(*)'))]) {
+        const plan = f.sqlite.prepare('EXPLAIN QUERY PLAN ' + query.sql).all(...query.values);
+        const baseAccesses = plan.filter(row => /\b(?:SCAN|SEARCH) (?:collection_import_rows|r)(?:\s|$)/.test(row.detail));
+        assert.equal(baseAccesses.length, 1, entity + ': count and page each need one base-table input; repeated aggregation via a self-join is forbidden: ' + JSON.stringify(plan));
+        assert.match(baseAccesses[0].detail, /SEARCH collection_import_rows USING INDEX idx_collection_import_rows_batch \(batch_id=\?\)/,
+          'History must remain outside the selected indexed batch');
+        assert.equal(query.values[0], 'synthetic-batch');
+        assert.equal(query.values[1], VISTOS_EXISTING_CONTRACT_LIMITS.rows + 1, 'Bound the input before deduplication and pagination');
+        assert.ok(!Object.values(first.rows[0].values).some(value => typeof value === 'string' && value.includes('syntheticPadding')));
+      }
+    }
+  } finally { f.close(); }
+});

@@ -85,6 +85,13 @@ DirectoryBranch view offers an explicit link to the shared directory only if
 that source is available. Bank transactions do not become Vistos Payment records
 merely because they appear in finance.
 
+Contract pages read the same bounded, verified snapshot used for their overview.
+They select one representative per parent before pagination and project only
+permitted scalar fields. They do not join the archive back to an aggregated
+parent list: an unfavorable query plan can otherwise repeat that aggregation
+for every row and exceed the database deadline. Regression tests exercise the
+query plan with unrelated historical batches and updated planner statistics.
+
 ### Dashboard and record presentation
 
 Coverage measures connected data areas. Archive and existing-source record
