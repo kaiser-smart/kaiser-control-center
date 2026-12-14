@@ -199,6 +199,7 @@ try {
     assert.equal(await page.locator(".vsm-record").count(),4);
     assert.equal(await page.locator(".vsm-table.mobile-records").count(),0,"Vistos owns mobile records without a second UI layer");
     assert.equal(await page.locator('[data-vsm-mode] option[value="live"]').isDisabled(),true);
+    assert.equal(await page.locator('[data-vsm-mode] option[value="live"]').evaluate(option=>option.disabled),true);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     await page.screenshot({path:path.join(output,`app-vistos-entity-${width}.png`)});
     const beforeAlias=page.url();

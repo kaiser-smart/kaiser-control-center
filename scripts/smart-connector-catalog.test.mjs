@@ -128,7 +128,7 @@ test('customer directory discovery keeps the existing customer permission and re
     assert.ok(operation, id);
     assert.equal(operation.module, 'vistos');
     assert.equal(operation.action, 'read');
-    assert.match(operation.summary, /Zákazníci/);
+    assert.match(operation.summary, /Vistos/);
     assert.deepEqual(operation.permissions, [{ module: 'vistos', action: 'view' }]);
     assert.deepEqual(operation.queryParams, queryParams);
     assert.deepEqual(operation.bodyFields, []);

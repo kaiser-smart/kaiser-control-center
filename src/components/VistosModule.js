@@ -147,7 +147,7 @@ function bodyMarkup(state) {
   const canRead = selectedReadable(state,item);
   return `<section class="vsm-panel"><header class="vsm-section-head"><div><h2>${escape(entityName(item))}</h2><p>${escape(entityMessage(item) || "Přehled dostupných záznamů této oblasti.")}</p></div>${badge(item.status)}</header>${entityState(item,mode)}
     <p class="vsm-note">Poslední potvrzená aktualizace uložených dat: ${escape(date(item.lastSyncAt))}.</p>
-    <label class="vsm-source-select"><span>Zobrazení dat</span><select data-vsm-mode${state.status === "loading" ? " disabled" : ""}><option value="archive"${mode === "archive" ? " selected" : ""}${archiveReadable(item) ? "" : " disabled"}>Uložená data ve Smart</option><option value="live"${mode === "live" ? " selected" : ""}${liveReadable(item) ? "" : " disabled"}>Živě z API Vistosu</option></select></label>
+    <div class="vsm-source-select"><label for="vsm-data-mode">Zobrazení dat</label><select id="vsm-data-mode" data-vsm-mode${state.status === "loading" ? " disabled" : ""}><option value="archive"${mode === "archive" ? " selected" : ""}${archiveReadable(item) ? "" : " disabled"}>Uložená data ve Smart</option><option value="live"${mode === "live" ? " selected" : ""}${liveReadable(item) ? "" : " disabled"}>Živě z API Vistosu</option></select></div>
     ${!canRead ? '<div class="vsm-empty"><h3>Čtení zatím není dostupné</h3><p>Stav zdroje a potřebné doplnění jsou uvedeny výše. Pokud jsou dostupná uložená data, vyberte je v nabídce zobrazení.</p></div>' : `<p class="vsm-note">${mode === "live" ? "Živé čtení ověří jednu stránku zdroje. Neznamená dokončený import do Smart." : "Seznam používá uložená data. Čas aktualizace zdroje je uveden výše."}</p><form class="vsm-filters" data-vsm-id-form><label><span>Přesné zdrojové ID</span><input name="sourceId" inputmode="numeric" autocomplete="off" pattern="[1-9][0-9]*" maxlength="16" value="${escape(state.query.id)}" aria-describedby="vsm-id-help"></label><button type="submit"${state.status === "loading" ? " disabled" : ""}>Načíst ID</button>${state.query.id ? `<a href="${escape(state.href(vistosModuleRoute({entity:item.entity,mode})))}" data-link>Celý seznam</a>` : ""}<label><span>Na stránce</span><select data-vsm-page-size${state.status === "loading" ? " disabled" : ""}>${[8,25,50].map((size) => `<option${size === state.query.pageSize ? " selected" : ""}>${size}</option>`).join("")}</select></label></form><p id="vsm-id-help" class="vsm-note">ID hledá jeden záznam. Textový filtr níže prohledává pouze aktuální stránku.</p>
     <label class="vsm-page-filter"><span>Filtr aktuální stránky</span><input type="search" data-vsm-filter autocomplete="off" maxlength="160" value="${escape(state.filter)}" placeholder="Hledat v načtených údajích"></label>`}
     ${note}${state.status === "loading" ? '<p role="status">Obnovuji údaje…</p>' : ""}<div data-vsm-results>${rowsMarkup(state)}</div></section>`;
@@ -239,7 +239,13 @@ export function mountVistosModule(app, { apiJson, user, href = (path) => path, n
   root.addEventListener("change", (event) => {
     if (event.target.matches("[data-vsm-nav]")) navigate(event.target.value);
     if (event.target.matches("[data-vsm-page-size]") && state.status !== "loading") go({page:1,pageSize:Number(event.target.value)});
-    if (event.target.matches("[data-vsm-mode]") && state.status !== "loading") go({page:1,mode:event.target.value});
+    if (event.target.matches("[data-vsm-mode]") && state.status !== "loading") {
+      const item = state.catalog?.entities.find((entity) => entity.entity === state.query.entity);
+      const mode = event.target.value;
+      const available = mode === "archive" ? archiveReadable(item) : mode === "live" && liveReadable(item);
+      if (!available) { event.target.value = selectedMode(state,item); return; }
+      go({page:1,mode});
+    }
   },{signal:events.signal});
   root.addEventListener("submit", (event) => {
     if (!event.target.matches("[data-vsm-id-form]")) return;

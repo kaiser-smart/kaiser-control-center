@@ -84,6 +84,11 @@ try{
     await page.locator('.vsm-table').waitFor();
     assert.equal(await page.locator('[data-vsm-mode]').inputValue(),'archive');
     assert.equal(await page.locator('[data-vsm-mode] option[value=live]').isDisabled(),true);
+    assert.equal(await page.locator('[data-vsm-mode] option[value=live]').evaluate(option=>option.disabled),true,'Unavailable live reads must be natively disabled');
+    const beforeBlockedMode=calls.length;
+    await page.locator('[data-vsm-mode]').evaluate(select=>{select.value='live';select.dispatchEvent(new Event('change',{bubbles:true}));});
+    assert.equal(await page.getByLabel('Zobrazení dat',{exact:true}).inputValue(),'archive');
+    assert.equal(calls.length,beforeBlockedMode,'An unavailable mode cannot trigger navigation or provider reads');
     assert.equal(await page.getByLabel('Přesné zdrojové ID',{exact:true}).isVisible(),true,'Stored records remain readable when live reads are blocked');
     await page.evaluate(()=>window.fixtureGo('/vistos?entity=Company'));
     await page.locator('.vsm-table').waitFor();
