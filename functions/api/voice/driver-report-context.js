@@ -15,7 +15,7 @@ export async function onRequestPost({ request, env }) {
     return response;
   }
 
-  if (!hasPermission(user, "dashboard", "view")) {
+  if (!hasPermission(user, "driver-reports", "view")) {
     return json({ error: "Nemáš oprávnění používat Šarlotu." }, 403);
   }
 

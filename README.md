@@ -63,9 +63,12 @@ Práva jsou řízená centrálně v `src/permissions.js` přes role:
 - `garazmistr`
 - `dispecer`
 - `ridic`
+- `pracovnik`
 - `readonly`
 
-Každé pravidlo má tvar `moduleId:action`, například `absence:approve`, `users:edit` nebo `reports:export`. Helpery `hasPermission`, `canViewModule` a `filterModulesByUser` se používají pro menu, routy a viditelnost akcí. `deniedModules` má přednost před rolí, `allowedModules` umí přidat mimořádný view přístup a staré `modules` dál funguje jako omezení jen na vybrané moduly.
+Na uživateli se nastavuje jedna pracovní role a jeden přímý nadřízený. Přístupy, účty a nadřízené spravuje pouze aktivní Admin. Pravidla rolí jsou společná pro UI i API; starší browserová role matice je nemůže přepsat. U propojené zaměstnanecké karty je autoritou role a nadřízeného uživatelský adresář. Personální karta bez účtu sama nezakládá přihlášení.
+
+Každé pravidlo má tvar `moduleId:action`, například `absence:approve` nebo `reports:export`. `hasPermission` vynucuje roli i zachované explicitní zákazy. Starší kladné výjimky nemohou překročit osobní rozsah Řidiče/Pracovníka, spravovat přístupy za jinou roli ani povolit zápis Readonly. Personální rozsah je vlastní / přímí podřízení / oprávněná personální agenda; nadřízený nedostává soukromé dokumenty. Podrobná matice, testy a nasazení: [NAN-22](docs/NAN-22-simple-access.md).
 
 ## Build
 

@@ -24,28 +24,31 @@ export const PERMISSION_MODULES = [
   "feedback"
 ];
 
-export const TEST_MODE_FULL_ACCESS = true;
+export const TEST_MODE_FULL_ACCESS = false;
 export const FULL_ACCESS_ROLES = ["admin"];
-export const TEST_MODE_FULL_ACCESS_ROLES = ["admin", "management"];
+export const TEST_MODE_FULL_ACCESS_ROLES = ["admin"];
+export const SUPERVISOR_ROLES = ["admin", "management", "kancelar", "garazmistr", "dispecer"];
 
 export const ROLE_LABELS = {
   admin: "Admin",
-  management: "Management",
+  management: "Vedení",
   kancelar: "Kancelář",
   garazmistr: "Garážmistr",
   dispecer: "Dispečer",
   ridic: "Řidič",
-  readonly: "Readonly"
+  pracovnik: "Pracovník",
+  readonly: "Pouze čtení"
 };
 
 export const ROLE_DESCRIPTIONS = {
   admin: "Plný přístup ke všem modulům, nastavení, uživatelům a integracím.",
-  management: "Testovací plný přístup stejně jako Admin. Později půjde zpřísnit.",
-  kancelar: "Administrativa, zákazníci, reporty, dovolené a základní práce s uživateli.",
+  management: "Firemní provoz a personální přehled, bez správy přístupů.",
+  kancelar: "Administrativa, zákazníci, reporty a personální agenda, bez správy přístupů.",
   garazmistr: "Vozidla, servis, pneumatiky, hlášení závad a týmové schvalování.",
   dispecer: "Trasy, svozy, řidiči a provozní přehled.",
   ridic: "Uzamčený Řidičský displej s vlastní svozovou trasou a vlastními servisními hlášeními.",
-  readonly: "Pouze čtení vybraných modulů bez úprav."
+  pracovnik: "Vlastní zaměstnanecká karta, dokumenty a žádosti o nepřítomnost.",
+  readonly: "Čtení provozních modulů; v personální agendě pouze vlastní údaje."
 };
 
 const ROLE_ALIASES = {
@@ -54,6 +57,10 @@ const ROLE_ALIASES = {
   driver: "ridic",
   office: "kancelar",
   dispatcher: "dispecer",
+  worker: "pracovnik",
+  delnik: "pracovnik",
+  "dělník": "pracovnik",
+  "pracovník": "pracovnik",
   read_only: "readonly"
 };
 
@@ -92,7 +99,14 @@ function actions(moduleId, actionList) {
 
 export const ROLE_PERMISSIONS = {
   admin: ["*:*"],
-  management: ["*:*"],
+  management: [
+    ...actions("dashboard", ["view"]),
+    ...actions("jobs", ["view"]),
+    ...["ccs-fuel", "fleet", "vehicle-tracking", "data-box", "data-box-plus", "driver-reports", "service-maintenance", "tyres", "collection-routes", "sampling-routes", "vistos", "costs", "receivables", "reports", "rcs-sms-autopilot", "feedback"].flatMap(moduleId => actions(moduleId, ["view", "create", "edit", "delete", "approve", "export", "manage", "parts-search"])),
+    ...actions("absence", ["view", "create", "edit", "approve", "export"]),
+    ...actions("users", ["view"]),
+    ...actions("settings", ["view"])
+  ],
   kancelar: [
     ...actions("dashboard", ["view"]),
     ...actions("fleet", ["view", "edit", "export"]),
@@ -102,9 +116,9 @@ export const ROLE_PERMISSIONS = {
     ...actions("receivables", ["view", "export", "manage"]),
     ...actions("reports", ["view", "export"]),
     ...actions("rcs-sms-autopilot", ["view", "manage", "export"]),
-    ...actions("users", ["view", "edit"]),
+    ...actions("users", ["view"]),
     ...actions("settings", ["view"]),
-    ...actions("absence", ["view", "create", "edit", "export"]),
+    ...actions("absence", ["view", "create", "edit", "approve", "export"]),
     ...actions("feedback", ["view", "create", "edit", "export"])
   ],
   garazmistr: [
@@ -136,13 +150,12 @@ export const ROLE_PERMISSIONS = {
     ...actions("feedback", ["view", "create"])
   ],
   ridic: [
-    ...actions("dashboard", ["view"]),
-    ...actions("fleet", ["view"]),
-    ...actions("vehicle-tracking", ["view"]),
     ...actions("driver-reports", ["view", "create"]),
     ...actions("collection-routes", ["view"]),
-    ...actions("absence", ["view", "create"]),
-    ...actions("feedback", ["view", "create"])
+    ...actions("absence", ["view", "create"])
+  ],
+  pracovnik: [
+    ...actions("absence", ["view", "create"])
   ],
   readonly: [
     ...actions("dashboard", ["view"]),
@@ -158,7 +171,7 @@ export const ROLE_PERMISSIONS = {
     ...actions("receivables", ["view"]),
     ...actions("reports", ["view"]),
     ...actions("absence", ["view"]),
-    ...actions("feedback", ["view", "create"])
+    ...actions("feedback", ["view"])
   ]
 };
 
@@ -210,7 +223,29 @@ function moduleListIncludes(list, moduleId) {
 }
 
 function permissionSetForRole(role) {
-  return new Set(ROLE_PERMISSIONS[normalizeRole(role)] || ROLE_PERMISSIONS.readonly);
+  return new Set(ROLE_PERMISSIONS[normalizeRole(role)] || []);
+}
+
+export function canManageUserAccess(user) {
+  return isUserActive(user) && normalizeRole(user?.role) === "admin";
+}
+
+export function isSupervisorRole(user) {
+  return isUserActive(user) && SUPERVISOR_ROLES.includes(normalizeRole(user?.role));
+}
+
+export function getRoleAccessSummary(role) {
+  const summaries = {
+    admin: { sees: "Všechny moduly a zaměstnance.", can: "Spravovat aplikaci, účty, role a nadřízené.", approves: "Žádosti ostatních zaměstnanců." },
+    management: { sees: "Firemní provoz a personální agendu.", can: "Řídit provoz a upravovat personální údaje.", approves: "Žádosti ostatních zaměstnanců." },
+    kancelar: { sees: "Administrativu, zákazníky a personální agendu.", can: "Zpracovávat administrativu a personální údaje.", approves: "Žádosti přímých podřízených." },
+    garazmistr: { sees: "Vozidla, servis a pracovní přehled přímých podřízených.", can: "Řešit servis, pneumatiky a hlášení.", approves: "Žádosti přímých podřízených." },
+    dispecer: { sees: "Trasy, vozidla a pracovní přehled přímých podřízených.", can: "Plánovat trasy a přidělovat práci.", approves: "Žádosti přímých podřízených." },
+    ridic: { sees: "Vlastní trasu, hlášení, zaměstnaneckou kartu a dokumenty.", can: "Pracovat s přidělenou trasou, zadat vlastní hlášení a nepřítomnost.", approves: "Nic." },
+    pracovnik: { sees: "Vlastní zaměstnaneckou kartu, dokumenty a nepřítomnosti.", can: "Podat vlastní žádost o nepřítomnost.", approves: "Nic." },
+    readonly: { sees: "Povolené provozní přehledy a vlastní personální údaje.", can: "Prohlížet údaje bez úprav.", approves: "Nic." }
+  };
+  return summaries[normalizeRole(role)] || { sees: "Žádné údaje.", can: "Nic.", approves: "Nic." };
 }
 
 export function isFullAccessRole(user) {
@@ -229,20 +264,8 @@ function permissionKey(moduleId, action) {
 }
 
 function rolePermissionSet(user) {
-  const role = normalizeRole(user?.role);
-  const rolePermissions = user?.rolePermissions?.[role];
-
-  if (Array.isArray(rolePermissions)) {
-    return new Set(rolePermissions
-      .filter((permission) => permission?.allowed !== false)
-      .map((permission) => (
-        permission.moduleId === "*" && permission.action === "*"
-          ? "*:*"
-          : permissionKey(permission.moduleId, permission.action)
-      )));
-  }
-
-  return permissionSetForRole(role);
+  // The shared fixed role is authoritative in the browser and the API.
+  return permissionSetForRole(user?.role);
 }
 
 function explicitPermission(user, moduleId, action) {
@@ -272,11 +295,27 @@ export function hasPermission(user, moduleId, action = "view") {
     return true;
   }
 
+  // Access administration cannot be granted by an old module/permission override.
+  if (normalizedModuleId === "users" && normalizedAction !== "view") return false;
+  if (normalizedModuleId === "users" && !["management", "kancelar"].includes(role)) return false;
+  if (normalizedModuleId === "*" || !ROLE_PERMISSIONS[role]) return false;
+  if (role === "readonly" && normalizedAction !== "view") return false;
+
+  const userPermission = explicitPermission(user, normalizedModuleId, normalizedAction);
+  if (userPermission?.allowed === false || moduleListIncludes(user.deniedModules, normalizedModuleId)) return false;
+
+  // Personal roles have a hard ceiling, including legacy positive overrides.
+  if (["ridic", "pracovnik"].includes(role)) {
+    if (!permissionSetForRole(role).has(permissionKey(normalizedModuleId, normalizedAction))) return false;
+    if (role === "ridic" && ["collection-routes", "driver-reports"].includes(normalizedModuleId)) return true;
+    return !Array.isArray(user.modules) || user.modules.length === 0 || moduleListIncludes(user.modules, normalizedModuleId);
+  }
+
   // Other roles still need explicit grants for sensitive Vistos capabilities;
   // the management test-mode wildcard must not broaden these permissions.
   if (normalizedModuleId === 'jobs' || normalizedModuleId === 'integrations' || (normalizedModuleId === 'receivables' && normalizedAction === 'vistos_write')) {
     const grant = explicitPermission(user, normalizedModuleId, normalizedAction);
-    if (normalizedModuleId === 'jobs' && normalizedAction === 'view' && !grant && isFullAccessRole(user)) return true;
+    if (normalizedModuleId === 'jobs' && normalizedAction === 'view' && !grant && role === 'management') return true;
     return role !== 'ridic' && grant?.allowed === true;
   }
 
@@ -288,25 +327,8 @@ export function hasPermission(user, moduleId, action = "view") {
     return true;
   }
 
-  const userPermission = explicitPermission(user, normalizedModuleId, normalizedAction);
   if (userPermission) {
     return userPermission.allowed === true;
-  }
-
-  if (moduleListIncludes(user.deniedModules, normalizedModuleId)) {
-    return false;
-  }
-
-  if (role === "ridic" && normalizedModuleId === "collection-routes" && normalizedAction === "view") {
-    return true;
-  }
-
-  if (
-    role === "ridic" &&
-    normalizedModuleId === "driver-reports" &&
-    ["view", "create"].includes(normalizedAction)
-  ) {
-    return true;
   }
 
   if (normalizedAction === "view" && moduleListIncludes(user.allowedModules, normalizedModuleId)) {

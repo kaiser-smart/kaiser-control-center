@@ -56,7 +56,8 @@ export function normalizeAccessUser(user) {
     deniedModules: Array.isArray(user?.deniedModules) ? [...user.deniedModules] : undefined,
     createdAt: user?.createdAt || new Date().toISOString(),
     updatedAt: user?.updatedAt || new Date().toISOString(),
-    lastLoginAt: user?.lastLoginAt || null
+    lastLoginAt: user?.lastLoginAt || null,
+    accessScopeVersion: user?.accessScopeVersion
   };
 }
 

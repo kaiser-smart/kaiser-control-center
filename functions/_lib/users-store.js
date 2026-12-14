@@ -184,6 +184,10 @@ export function normalizeUserInput(input, options = {}) {
   const email = cleanString(input?.email).toLowerCase();
   const phone = cleanString(input?.phone);
 
+  if (input?.role && !ROLE_LABELS[normalizeRole(input.role)]) {
+    throw new UserStoreError("Vyberte platnou pracovní roli.", 400, "user_role_invalid");
+  }
+
   if (!name) {
     throw new UserStoreError("Vyplňte jméno uživatele.", 400, "user_name_required");
   }
@@ -251,7 +255,8 @@ export async function listStoredUsers(env, { strict = false } = {}) {
       `)
       .all();
 
-    return (result.results || []).map(userFromRow).filter(Boolean);
+    if (result.success === false || !Array.isArray(result.results)) throw new Error("Directory query did not complete");
+    return result.results.map(userFromRow).filter(Boolean);
   } catch (error) {
     // Access administration must not substitute configured defaults for an unavailable directory.
     if (strict) throw new UserStoreError("Adresář uživatelů není dostupný.", 503, "users_unavailable");

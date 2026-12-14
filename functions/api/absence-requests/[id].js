@@ -35,7 +35,7 @@ export async function onRequestGet({ request, env, params }) {
 }
 
 export async function onRequestDelete({ request, env, params }) {
-  const { user, response } = await requireUserPermission(env, request, "absence", "view");
+  const { user, response } = await requireUserPermission(env, request, "absence", "create");
 
   if (response) {
     return response;

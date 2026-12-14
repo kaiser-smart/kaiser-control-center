@@ -1,4 +1,4 @@
-import { getUsers, json, publicUser, requireUserPermission } from "../../../_lib/auth.js";
+import { getUsers, json, publicUser, requireAdmin } from "../../../_lib/auth.js";
 import { UserStoreError, saveStoredUser } from "../../../_lib/users-store.js";
 
 function routeUserId(request, params) {
@@ -22,7 +22,7 @@ function userSaveError(error) {
 }
 
 export async function onRequestPatch({ request, env, params }) {
-  const { user, response } = await requireUserPermission(env, request, "users", "edit");
+  const { user, response } = await requireAdmin(env, request);
 
   if (response) {
     return response;
@@ -43,10 +43,10 @@ export async function onRequestPatch({ request, env, params }) {
 
     const savedUser = await saveStoredUser(env, {
       ...existingUser,
-      id,
+      id: existingUser.id,
       status: "disabled",
       active: false
-    }, { id });
+    }, { id: existingUser.id });
 
     return json({ user: publicUser(savedUser) });
   } catch (error) {

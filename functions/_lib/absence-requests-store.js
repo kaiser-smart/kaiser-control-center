@@ -1,4 +1,4 @@
-import { hasPermission, isFullAccessRole, normalizeRole } from "../../src/permissions.js";
+import { hasPermission, isSupervisorRole, isUserActive, normalizeRole } from "../../src/permissions.js";
 import { getAuditDatabase, getCoreDatabase } from "./databases.js";
 import {
   beginCrossDatabaseWorkflow,
@@ -97,7 +97,8 @@ function normalizeLookup(value) {
 }
 
 function sameId(left, right) {
-  return cleanString(left).toLowerCase() === cleanString(right).toLowerCase();
+  return Boolean(cleanString(left) && cleanString(right)) &&
+    cleanString(left).toLowerCase() === cleanString(right).toLowerCase();
 }
 
 function dateValue(value) {
@@ -216,31 +217,26 @@ function initialStatusForType(type) {
 
 function canViewAllAbsenceRequests(currentUser) {
   const role = normalizeRole(currentUser?.role);
-  return isFullAccessRole(currentUser) || role === "kancelar" || role === "readonly";
-}
-
-function canViewTeamAbsenceRequests(currentUser) {
-  const role = normalizeRole(currentUser?.role);
-  return role === "garazmistr" || role === "dispecer";
+  return hasPermission(currentUser, "absence", "view") && ["admin", "management", "kancelar"].includes(role);
 }
 
 function canCreateForOtherEmployee(currentUser) {
-  return (
-    isFullAccessRole(currentUser) ||
-    hasPermission(currentUser, "absence", "edit") ||
-    hasPermission(currentUser, "absence", "manage")
-  );
+  return canViewAllAbsenceRequests(currentUser) && hasPermission(currentUser, "absence", "edit");
 }
 
-function isTeamMatch(currentUser, item) {
-  const department = cleanString(currentUser?.department).toLowerCase();
-  return Boolean(department && (
-    department === cleanString(item.department).toLowerCase() ||
-    department === cleanString(item.team).toLowerCase()
-  ));
+function currentEmployee(users, item) {
+  return users.find((user) => sameId(user.id, item?.employeeId));
 }
 
-function visibleToUser(currentUser, item) {
+function isDirectManager(currentUser, item, users) {
+  return isSupervisorRole(currentUser) &&
+    sameId(currentUser?.id, currentEmployee(users, item)?.managerId);
+}
+
+function visibleToUser(currentUser, item, users) {
+  if (!hasPermission(currentUser, "absence", "view")) {
+    return false;
+  }
   if (canViewAllAbsenceRequests(currentUser)) {
     return true;
   }
@@ -249,15 +245,13 @@ function visibleToUser(currentUser, item) {
     return true;
   }
 
-  if (sameId(currentUser?.id, item.managerId)) {
-    return true;
-  }
-
-  return canViewTeamAbsenceRequests(currentUser) && isTeamMatch(currentUser, item);
+  return isDirectManager(currentUser, item, users);
 }
 
-function canApproveRequest(currentUser, request) {
-  if (!request || sameId(currentUser?.id, request.employeeId)) {
+function canApproveRequest(currentUser, request, users) {
+  if (!request || !hasPermission(currentUser, "absence", "view") ||
+      !hasPermission(currentUser, "absence", "approve") ||
+      sameId(currentUser?.id, request.employeeId)) {
     return false;
   }
 
@@ -266,28 +260,97 @@ function canApproveRequest(currentUser, request) {
     return false;
   }
 
-  if (isFullAccessRole(currentUser)) {
+  if (["admin", "management"].includes(normalizeRole(currentUser?.role))) {
     return true;
   }
 
-  if (sameId(currentUser?.id, request.managerId)) {
-    return true;
-  }
+  return isDirectManager(currentUser, request, users);
+}
 
-  if (!hasPermission(currentUser, "absence", "approve")) {
-    return false;
-  }
+function canCancelRequest(currentUser, request) {
+  return hasPermission(currentUser, "absence", "create") &&
+    ["pending_approval", "draft"].includes(normalizeStatus(request?.status)) && (
+      sameId(currentUser?.id, request?.employeeId) || canCreateForOtherEmployee(currentUser)
+    );
+}
 
-  const role = normalizeRole(currentUser?.role);
-  if (role === "kancelar") {
-    return true;
+function requestForViewer(currentUser, request, users) {
+  const employee = currentEmployee(users, request);
+  const manager = users.find((user) => sameId(user.id, employee?.managerId));
+  const privateDetails = canViewAllAbsenceRequests(currentUser) || sameId(currentUser?.id, request.employeeId);
+  const result = {
+    ...request,
+    // A changed supervisor takes effect for existing requests immediately.
+    managerId: cleanString(employee?.managerId),
+    managerName: cleanString(manager?.name),
+    managerEmail: cleanString(manager?.email),
+    managerPhone: cleanString(manager?.phone),
+    canApprove: canApproveRequest(currentUser, request, users),
+    canCancel: canCancelRequest(currentUser, request),
+    accessScope: sameId(currentUser?.id, request.employeeId) ? "self" : (privateDetails ? "company" : "team"),
+    canViewPrivateDetails: privateDetails
+  };
+  if (!privateDetails) {
+    for (const key of ["note", "rejectionReason", "employeeEmail", "employeePhone", "managerEmail", "managerPhone"]) {
+      delete result[key];
+    }
+    result.history = [];
   }
+  return result;
+}
 
-  if (role === "garazmistr" || role === "dispecer") {
-    return isTeamMatch(currentUser, request);
+export function absenceRequestForNotification(request, users) {
+  const employee = currentEmployee(users, request);
+  const manager = users.find((user) => sameId(user.id, employee?.managerId));
+  const authorizedManager = manager && isSupervisorRole(manager) &&
+    hasPermission(manager, "absence", "view") && hasPermission(manager, "absence", "approve") ? manager : null;
+  return {
+    ...request,
+    employeeEmail: isUserActive(employee) ? cleanString(employee?.email) : "",
+    employeePhone: isUserActive(employee) ? cleanString(employee?.phone) : "",
+    managerId: cleanString(authorizedManager?.id),
+    managerName: cleanString(authorizedManager?.name),
+    managerEmail: cleanString(authorizedManager?.email),
+    managerPhone: cleanString(authorizedManager?.phone)
+  };
+}
+
+function boundedLimit(value, fallback = 100) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.min(Math.floor(parsed), 200)) : fallback;
+}
+
+function directoryScope(currentUser, users, { mine = false, approval = false, managerId = "" } = {}) {
+  if (!hasPermission(currentUser, "absence", "view") || (approval && !hasPermission(currentUser, "absence", "approve"))) {
+    return { clause: "0 = 1", bindings: [] };
   }
-
-  return false;
+  const global = approval
+    ? ["admin", "management"].includes(normalizeRole(currentUser?.role))
+    : canViewAllAbsenceRequests(currentUser);
+  const clauses = [];
+  const bindings = [];
+  if (mine || !global) {
+    const ids = users.filter((employee) => (
+      mine ? sameId(currentUser?.id, employee.id) : (
+        (!approval && sameId(currentUser?.id, employee.id)) ||
+        (isSupervisorRole(currentUser) && sameId(employee.managerId, currentUser?.id))
+      )
+    )).map((employee) => cleanString(employee.id).toLowerCase());
+    // One bound JSON value avoids D1's parameter ceiling for larger teams.
+    clauses.push("lower(employee_id) IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(ids));
+  }
+  if (approval) {
+    clauses.push("lower(employee_id) <> lower(?)");
+    bindings.push(cleanString(currentUser?.id));
+  }
+  if (managerId) {
+    const ids = users.filter((employee) => sameId(employee.managerId, managerId))
+      .map((employee) => cleanString(employee.id).toLowerCase());
+    clauses.push("lower(employee_id) IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(ids));
+  }
+  return { clause: clauses.join(" AND ") || "1 = 1", bindings };
 }
 
 function historyFromRow(row) {
@@ -360,6 +423,9 @@ function requestFromRow(row, history = []) {
 }
 
 function normalizeInput(input, users, currentUser) {
+  if (!hasPermission(currentUser, "absence", "create")) {
+    throw new AbsenceRequestStoreError("Nemáte oprávnění vytvořit žádost.", 403, "absence_create_forbidden");
+  }
   const type = normalizeType(input?.type);
   const dateFrom = dateValue(input?.dateFrom);
   const rawDateTo = dateValue(input?.dateTo);
@@ -401,7 +467,13 @@ function normalizeInput(input, users, currentUser) {
     throw new AbsenceRequestStoreError("Můžete vytvořit jen vlastní žádost.", 403, "absence_create_forbidden");
   }
 
-  const employee = users.find((user) => sameId(user.id, employeeId)) || currentUser;
+  const employee = users.find((user) => sameId(user.id, employeeId));
+  if (!employee) {
+    throw new AbsenceRequestStoreError("Vybraný zaměstnanec nemá propojený uživatelský účet.", 404, "absence_employee_not_found");
+  }
+  if (!isUserActive(employee)) {
+    throw new AbsenceRequestStoreError("Vybraný uživatelský účet není aktivní.", 400, "absence_employee_inactive");
+  }
   const manager = users.find((user) => sameId(user.id, employee?.managerId));
   const now = isoNow();
   const status = initialStatusForType(type);
@@ -461,7 +533,7 @@ async function executeAbsenceHistoryWorkflow(env, workflow, payload = {}) {
           note,
           idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(idempotency_key) DO NOTHING
+        ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '' DO NOTHING
       `)
       .bind(
         `absence-history-${workflow.id}`,
@@ -630,23 +702,19 @@ export function absenceRequestApiStatus(env) {
 export async function listAbsenceRequests(env, users, currentUser, options = {}) {
   const db = absenceDatabase(env, true);
   const mineOnly = options.mine === true;
-  const limit = Math.max(1, Math.min(Number(options.limit || 100), 200));
-  const query = mineOnly
-    ? db
-        .prepare("SELECT * FROM absence_requests WHERE lower(employee_id) = lower(?) ORDER BY created_at DESC LIMIT ?")
-        .bind(currentUser?.id || "", limit)
-    : db
-        .prepare("SELECT * FROM absence_requests ORDER BY created_at DESC LIMIT ?")
-        .bind(limit);
-  const result = await query.all();
+  const limit = boundedLimit(options.limit);
+  const scope = directoryScope(currentUser, users, { mine: mineOnly });
+  const result = await db.prepare(`SELECT * FROM absence_requests WHERE ${scope.clause} ORDER BY created_at DESC LIMIT ?`)
+    .bind(...scope.bindings, limit).all();
   const requests = (result.results || [])
     .map((row) => requestFromRow(row))
     .filter(Boolean)
     .filter((request) => (
       mineOnly
         ? sameId(currentUser?.id, request.employeeId)
-        : visibleToUser(currentUser, request)
-    ));
+        : visibleToUser(currentUser, request, users)
+    ))
+    .map((request) => requestForViewer(currentUser, request, users));
 
   return requests;
 }
@@ -654,23 +722,25 @@ export async function listAbsenceRequests(env, users, currentUser, options = {})
 export async function listPendingAbsenceRequests(env, users, currentUser, options = {}) {
   const db = absenceDatabase(env, true);
   const managerId = cleanString(options.managerId);
-  const limit = Math.max(1, Math.min(Number(options.limit || 100), 200));
+  const limit = boundedLimit(options.limit);
+  const scope = directoryScope(currentUser, users, { approval: true, managerId });
   const result = await db
     .prepare(`
       SELECT *
       FROM absence_requests
       WHERE status IN ('pending', 'pending_approval')
+        AND ${scope.clause}
       ORDER BY submitted_at ASC, created_at ASC
       LIMIT ?
     `)
-    .bind(limit)
+    .bind(...scope.bindings, limit)
     .all();
   const requests = (result.results || [])
     .map((row) => requestFromRow(row))
     .filter(Boolean)
-    .filter((request) => !managerId || sameId(request.managerId, managerId))
-    .filter((request) => visibleToUser(currentUser, request))
-    .filter((request) => canApproveRequest(currentUser, request));
+    .filter((request) => visibleToUser(currentUser, request, users))
+    .filter((request) => canApproveRequest(currentUser, request, users))
+    .map((request) => requestForViewer(currentUser, request, users));
 
   return requests;
 }
@@ -681,15 +751,17 @@ export async function listEmployeeAvailabilityForSarlota(env, options = {}) {
   const userIds = new Set((Array.isArray(options.userIds) ? options.userIds : [])
     .map((value) => cleanString(value).toLowerCase())
     .filter(Boolean));
+  const userScope = userIds.size ? "AND lower(employee_id) IN (SELECT value FROM json_each(?))" : "";
   const result = await db.prepare(`
     SELECT employee_id, type, date_from, date_to
     FROM absence_requests
     WHERE status IN ('approved', 'recorded')
       AND date_from <= ?
       AND date_to >= ?
+      ${userScope}
     ORDER BY date_from ASC, created_at ASC
     LIMIT 300
-  `).bind(date, date).all();
+  `).bind(date, date, ...(userIds.size ? [JSON.stringify([...userIds])] : [])).all();
 
   return (result.results || [])
     .map((row) => ({
@@ -704,17 +776,20 @@ export async function listEmployeeAvailabilityForSarlota(env, options = {}) {
 
 export async function getAbsenceRequestRecord(env, users, currentUser, requestId) {
   const db = absenceDatabase(env, true);
-  const request = await requestById(env, db, requestId, true);
+  const request = await requestById(env, db, requestId);
 
   if (!request) {
     throw new AbsenceRequestStoreError("Žádost nebyla nalezena.", 404, "absence_request_not_found");
   }
 
-  if (!visibleToUser(currentUser, request)) {
+  if (!visibleToUser(currentUser, request, users)) {
     throw new AbsenceRequestStoreError("Nemáte oprávnění zobrazit tuto žádost.", 403, "absence_request_forbidden");
   }
 
-  return request;
+  if (canViewAllAbsenceRequests(currentUser) || sameId(currentUser?.id, request.employeeId)) {
+    request.history = await historyForRequest(env, requestId);
+  }
+  return requestForViewer(currentUser, request, users);
 }
 
 export async function createAbsenceRequestRecord(env, users, currentUser, input) {
@@ -824,30 +899,30 @@ export async function createAbsenceRequestRecord(env, users, currentUser, input)
     request.createdAt
   );
 
-  return {
+  return requestForViewer(currentUser, {
     ...request,
     typeLabel: TYPE_LABELS[request.type],
     statusLabel: STATUS_LABELS[request.status],
     dateTo: request.dateTo || addDays(request.dateFrom, 0),
     history: await historyForRequest(env, request.id),
     historyStatus: historyResult.ok ? "ok" : "warning"
-  };
+  }, users);
 }
 
 export async function approveAbsenceRequestRecord(env, users, currentUser, requestId, input = {}) {
   const db = absenceDatabase(env, true);
-  const request = await requestById(env, db, requestId, true);
+  const request = await requestById(env, db, requestId);
 
   if (!request) {
     throw new AbsenceRequestStoreError("Žádost nebyla nalezena.", 404, "absence_request_not_found");
   }
 
-  if (!canApproveRequest(currentUser, request)) {
+  if (!canApproveRequest(currentUser, request, users)) {
     throw new AbsenceRequestStoreError("Nemáte oprávnění schválit tuto žádost.", 403, "absence_approve_forbidden");
   }
 
   const now = isoNow();
-  await db
+  const updated = await db
     .prepare(`
       UPDATE absence_requests
       SET status = 'approved',
@@ -858,7 +933,7 @@ export async function approveAbsenceRequestRecord(env, users, currentUser, reque
           rejected_at = NULL,
           rejection_reason = NULL,
           updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND status IN ('pending', 'pending_approval')
     `)
     .bind(
       currentUser?.id || cleanString(input?.approvedByUserId),
@@ -869,6 +944,10 @@ export async function approveAbsenceRequestRecord(env, users, currentUser, reque
       request.id
     )
     .run();
+
+  if (updated?.meta?.changes === 0) {
+    throw new AbsenceRequestStoreError("Žádost již zpracoval jiný uživatel. Obnovte seznam.", 409, "absence_request_conflict");
+  }
 
   await appendHistorySafely(
     env,
@@ -884,19 +963,19 @@ export async function approveAbsenceRequestRecord(env, users, currentUser, reque
 
 export async function rejectAbsenceRequestRecord(env, users, currentUser, requestId, input = {}) {
   const db = absenceDatabase(env, true);
-  const request = await requestById(env, db, requestId, true);
+  const request = await requestById(env, db, requestId);
 
   if (!request) {
     throw new AbsenceRequestStoreError("Žádost nebyla nalezena.", 404, "absence_request_not_found");
   }
 
-  if (!canApproveRequest(currentUser, request)) {
+  if (!canApproveRequest(currentUser, request, users)) {
     throw new AbsenceRequestStoreError("Nemáte oprávnění zamítnout tuto žádost.", 403, "absence_reject_forbidden");
   }
 
   const reason = cleanString(input?.reason);
   const now = isoNow();
-  await db
+  const updated = await db
     .prepare(`
       UPDATE absence_requests
       SET status = 'rejected',
@@ -907,7 +986,7 @@ export async function rejectAbsenceRequestRecord(env, users, currentUser, reques
           rejected_at = ?,
           rejection_reason = ?,
           updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND status IN ('pending', 'pending_approval')
     `)
     .bind(
       currentUser?.id || cleanString(input?.rejectedByUserId),
@@ -919,6 +998,10 @@ export async function rejectAbsenceRequestRecord(env, users, currentUser, reques
       request.id
     )
     .run();
+
+  if (updated?.meta?.changes === 0) {
+    throw new AbsenceRequestStoreError("Žádost již zpracoval jiný uživatel. Obnovte seznam.", 409, "absence_request_conflict");
+  }
 
   await appendHistorySafely(
     env,
@@ -940,8 +1023,7 @@ export async function cancelAbsenceRequestRecord(env, users, currentUser, reques
     throw new AbsenceRequestStoreError("Žádost nebyla nalezena.", 404, "absence_request_not_found");
   }
 
-  const ownRequest = sameId(currentUser?.id, request.employeeId);
-  if (!ownRequest && !canViewAllAbsenceRequests(currentUser)) {
+  if (!sameId(currentUser?.id, request.employeeId) && !canCreateForOtherEmployee(currentUser)) {
     throw new AbsenceRequestStoreError("Nemáte oprávnění zrušit tuto žádost.", 403, "absence_cancel_forbidden");
   }
 
@@ -949,11 +1031,18 @@ export async function cancelAbsenceRequestRecord(env, users, currentUser, reques
     throw new AbsenceRequestStoreError("Tuto žádost už nejde zrušit.", 400, "absence_cancel_invalid_status");
   }
 
+  if (!canCancelRequest(currentUser, request)) {
+    throw new AbsenceRequestStoreError("Nemáte oprávnění zrušit tuto žádost.", 403, "absence_cancel_forbidden");
+  }
+
   const now = isoNow();
-  await db
-    .prepare("UPDATE absence_requests SET status = 'cancelled', updated_at = ? WHERE id = ?")
+  const updated = await db
+    .prepare("UPDATE absence_requests SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('pending', 'pending_approval', 'draft')")
     .bind(now, request.id)
     .run();
+  if (updated?.meta?.changes === 0) {
+    throw new AbsenceRequestStoreError("Žádost již zpracoval jiný uživatel. Obnovte seznam.", 409, "absence_request_conflict");
+  }
   await appendHistorySafely(
     env,
     request.id,
@@ -1005,10 +1094,11 @@ export async function employeeAbsenceDetail(env, users, currentUser, employeeId)
   const items = (result.results || [])
     .map((row) => requestFromRow(row))
     .filter(Boolean)
-    .filter((request) => visibleToUser(currentUser, request));
+    .filter((request) => visibleToUser(currentUser, request, users));
 
   const histories = [];
-  for (const item of items.slice(0, 20)) {
+  const privateDetails = canViewAllAbsenceRequests(currentUser) || sameId(currentUser?.id, employeeId);
+  for (const item of privateDetails ? items.slice(0, 20) : []) {
     histories.push(...(await historyForRequest(env, item.id)));
   }
 
@@ -1020,9 +1110,9 @@ export async function employeeAbsenceDetail(env, users, currentUser, employeeId)
 
   return {
     status: active?.statusLabel || "v práci",
-    sickDaysCurrentYear,
+    ...(privateDetails ? { sickDaysCurrentYear } : {}),
     lastAbsenceDate: items[0]?.dateFrom || "",
-    items,
+    items: items.map((request) => requestForViewer(currentUser, request, users)),
     history: histories.sort((a, b) => String(b.changedAt).localeCompare(String(a.changedAt))),
     note: items.length ? "Historie nepřítomností je načtená z cloud API." : "Zatím tu nejsou žádné žádosti."
   };

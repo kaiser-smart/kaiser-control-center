@@ -21,7 +21,7 @@ function employeeError(error) {
 }
 
 export async function onRequestPatch({ request, env, params }) {
-  const { user, response } = await requireUserPermission(env, request, "absence", "view");
+  const { user, response } = await requireUserPermission(env, request, "absence", "edit");
 
   if (response) {
     return response;

@@ -1,6 +1,7 @@
 import { getUsers, json, requireUserPermission } from "../../_lib/auth.js";
 import {
   AbsenceRequestStoreError,
+  absenceRequestForNotification,
   listAbsenceRequestsForReminder
 } from "../../_lib/absence-requests-store.js";
 import { sendAbsenceApprovalReminders } from "../../_lib/notification-service.js";
@@ -22,10 +23,11 @@ export async function onRequestPost({ request, env }) {
   }
 
   try {
-    await getUsers(env);
-    const requests = await listAbsenceRequestsForReminder(env, {
+    const users = await getUsers(env);
+    const records = await listAbsenceRequestsForReminder(env, {
       hours: Number(env.ABSENCE_APPROVAL_REMINDER_HOURS || 24)
     });
+    const requests = records.map((record) => absenceRequestForNotification(record, users));
     const notifications = await sendAbsenceApprovalReminders(env, requests);
     return json({
       count: requests.length,

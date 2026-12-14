@@ -1,7 +1,7 @@
 import { json, readJson } from "../../_lib/auth.js";
 import { handleSarlotaVoiceRequest, voiceSarlotaErrorResponse } from "../../_lib/voice-sarlota.js";
 import { resolveVoiceUser } from "../../_lib/voice-webhook-auth.js";
-import { hasPermission } from "../../../src/permissions.js";
+import { canUseAssistant } from "../../_lib/assistant-access.js";
 
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -12,7 +12,7 @@ export async function onRequestPost(context) {
     return response;
   }
 
-  if (!hasPermission(user, "dashboard", "view")) {
+  if (!canUseAssistant(user)) {
     return json({ error: "Nemáš oprávnění používat Šarlotu." }, 403);
   }
 

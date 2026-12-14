@@ -1,98 +1,387 @@
-// Local static build with synthetic API responses; no production data or requests.
-import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import path from 'node:path';
+// Static production build with scoped synthetic API fixtures; no production traffic or data.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
+
 const require = createRequire(import.meta.url);
-const { webkit, chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright');
-const root = path.resolve(import.meta.dirname, '..', 'dist');
-const output = process.env.PWA_TEST_OUTPUT ? path.resolve(process.env.PWA_TEST_OUTPUT) : path.resolve(import.meta.dirname, '../../../outputs/employees-module');
-await mkdir(output, {recursive:true});
-const mime = {'.js':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png','.svg':'image/svg+xml','.json':'application/json'};
-const server = createServer(async (req,res) => {
-  let filename = path.join(root, new URL(req.url,'http://localhost').pathname);
-  if (!path.extname(filename)) filename = path.join(filename,'index.html');
+const { webkit, chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
+const root = path.resolve(import.meta.dirname, "..", "dist");
+const output = path.resolve(process.env.PWA_TEST_OUTPUT || path.join(import.meta.dirname, "../output/simple-access-browser"));
+await mkdir(output, { recursive: true });
+const mime = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json" };
+const server = createServer(async (req, res) => {
+  let filename = path.resolve(root, `.${new URL(req.url, "http://localhost").pathname}`);
+  if (!filename.startsWith(`${root}${path.sep}`) && filename !== root) { res.writeHead(400); res.end(); return; }
+  if (!path.extname(filename)) filename = path.join(filename, "index.html");
   let content;
-  try {content = await readFile(filename);} catch {filename=path.join(root,'index.html'); content=await readFile(filename);}
-  res.writeHead(200,{'Content-Type':mime[path.extname(filename)] || 'application/octet-stream'});res.end(content);
+  try { content = await readFile(filename); } catch { filename = path.join(root, "index.html"); content = await readFile(filename); }
+  res.writeHead(200, { "Content-Type": mime[path.extname(filename)] || "application/octet-stream" });
+  res.end(content);
 });
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-const origin=`http://127.0.0.1:${server.address().port}`;
-const employee={id:'test-person',userId:'test-person',firstName:'Testovací',lastName:'Zaměstnanec',name:'Testovací Zaměstnanec',role:'ridic',employmentStatus:'active',position:'Řidič',department:'Provoz'};
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+const roles = ["admin", "management", "kancelar", "garazmistr", "dispecer", "ridic", "pracovnik", "readonly"];
+const companyRoles = new Set(["admin", "management", "kancelar"]);
+const supervisorRoles = new Set(["garazmistr", "dispecer"]);
+const approvalRoles = new Set(["admin", "management", "kancelar", "garazmistr", "dispecer"]);
+const baseEmployee = {
+  id: "test-person", userId: "test-person", firstName: "Testovací", lastName: "Zaměstnanec", name: "Testovací Zaměstnanec", role: "ridic",
+  email: "test@example.test", phone: "", employmentStatus: "active", position: "Řidič", department: "Provoz", managerId: "test-manager", managerName: "Testovací vedoucí",
+  address: "SOUKROMÁ ADRESA", startDate: "2025-01-01", employmentType: "Hlavní pracovní poměr", workload: 1, weeklyHours: 40,
+  vacationEntitlementDays: 20, vacationUsedDays: 5, vacationPendingDays: 1, vacationRemainingDays: 14,
+  currentAbsenceStatus: "v práci", sickDaysCurrentYear: 0, lastAbsenceDate: "", internalNote: "SOUKROMÁ POZNÁMKA"
+};
 let browser;
-const results=[];
+const results = [];
+const uiChecks = [];
+
+async function selectEmployeeTab(page, tabId) {
+  const tab = page.locator(`.employee-detail-tabs [data-employee-detail-tab="${tabId}"]`);
+  if (await tab.isVisible()) {
+    await tab.click();
+  } else {
+    const label = await tab.innerText();
+    await page.locator('.employee-card .mobile-section-select select').selectOption({ label: label.trim() });
+  }
+  assert.equal(await page.locator('[data-employee-detail-active-tab]').getAttribute('data-employee-detail-active-tab'), tabId);
+}
+
+async function openAccessUserEditor(page, userId) {
+  const edit = page.locator(`[data-access-edit-user="${userId}"]`);
+  if (!await edit.isVisible()) {
+    const row = page.locator("[data-access-user-row]").filter({ has: edit });
+    await row.locator('.mobile-record-toggle button[aria-expanded="false"]').click();
+  }
+  await edit.click();
+  const form = page.locator("[data-access-user-form]");
+  await form.waitFor({ state: "visible" });
+  assert.equal(await form.getAttribute("data-user-id"), userId);
+  await page.waitForFunction(id => {
+    const form = document.querySelector("[data-access-user-form]");
+    return form?.dataset.userId === id && form.contains(document.activeElement) && document.activeElement?.name === "name";
+  }, userId);
+  assert.equal(await form.getByLabel("Jméno", { exact: true }).evaluate(input => input === document.activeElement), true, "editing a user focuses the opened form");
+  return form;
+}
+
+async function assertAccessDraft(form, expected) {
+  assert.equal(await form.getByLabel("Jméno", { exact: true }).inputValue(), expected.name, "entered name survives the failed save");
+  assert.equal(await form.getByRole("combobox", { name: "Pracovní role", exact: true }).inputValue(), expected.role, "selected role survives the failed save");
+  assert.equal(await form.getByRole("combobox", { name: "Přímý nadřízený", exact: true }).inputValue(), expected.managerId, "selected manager survives the failed save");
+}
+
+async function assertUsersPageEndsWithContent(page) {
+  if (page.viewportSize().width <= 900) return;
+  const layout = await page.locator('main[data-ui-module="users"]').evaluate(shell => {
+    const box = shell.getBoundingClientRect();
+    const css = getComputedStyle(shell);
+    const content = [...shell.children].filter(node => !node.matches(".ui-pilot-sidebar") && getComputedStyle(node).position !== "fixed" && node.getClientRects().length);
+    const contentBottom = Math.max(...content.map(node => node.getBoundingClientRect().bottom));
+    return { gap: box.bottom - contentBottom, allowance: Math.max(parseFloat(css.paddingBottom), parseFloat(css.minHeight) - (contentBottom - box.top)) };
+  });
+  assert.ok(layout.gap <= layout.allowance + 1, `users page must end after its content without empty grid rows: ${JSON.stringify(layout)}`);
+}
+
+async function assertEmployeeTabKeyboardState(page, tabId) {
+  const tablist = page.getByRole("tablist", { name: "Detail zaměstnance" });
+  const selected = tablist.getByRole("tab", { selected: true });
+  const panel = page.getByRole("tabpanel");
+  assert.equal(await selected.count(), 1, "exactly one employee section is selected");
+  assert.equal(await selected.getAttribute("data-employee-detail-tab"), tabId);
+  assert.equal(await panel.getAttribute("data-employee-detail-active-tab"), tabId);
+  assert.equal(await selected.getAttribute("aria-controls"), await panel.getAttribute("id"));
+  assert.equal(await panel.getAttribute("aria-labelledby"), await selected.getAttribute("id"));
+  assert.equal(await tablist.locator('[tabindex="0"]').count(), 1, "tab navigation has one keyboard entry point");
+  assert.equal(await selected.evaluate(button => button === document.activeElement), true, "focus follows the selected section after rendering");
+}
+
 try {
-  browser=process.env.BROWSER_ENGINE === "chromium"
-    ? await chromium.launch({headless:true, channel:"chrome", timeout:20000})
-    : await webkit.launch({headless:true, timeout:20000, ...(process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE ? {executablePath:process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE} : {})});
-  for (const role of ['admin','management','kancelar','garazmistr','dispecer','ridic','readonly']) {
-    const context=await browser.newContext();
-    const page=await context.newPage();
+  browser = process.env.BROWSER_ENGINE === "chromium"
+    ? await chromium.launch({ headless: true, timeout: 20000, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) })
+    : await webkit.launch({ headless: true, timeout: 20000, ...(process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE } : {}) });
+
+  for (const role of roles) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
     page.setDefaultTimeout(10000);
-    const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.route('**/*',async route=>{
-      const url=new URL(route.request().url());
-      if(url.origin!==origin)return route.abort();
-      if(!url.pathname.startsWith('/api/'))return route.continue();
-      const user={id:'test-person',name:'Testovací Zaměstnanec',email:'test@example.test',role,status:'active',active:true};
-      let body={apiStatus:'ready',settings:{},items:[],requests:[],users:[],messages:[],show:false};
-      if(url.pathname==='/api/me')body={user};
-      else if(url.pathname==='/api/employees')body={employees:[employee],apiStatus:'ready'};
-      else if(url.pathname==='/api/employees/test-person')body={employee,apiStatus:'ready'};
-      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    const errors = [];
+    const forbiddenPrivateRequests = [];
+    const apiRequests = [];
+    const writes = [];
+    const rejectedWrites = [];
+    let rejectAccessWrites = false;
+    page.on("pageerror", error => errors.push(error.message));
+    let actorOverrides = {};
+    const actor = () => ({ id: "test-person", name: "Testovací Zaměstnanec", email: "test@example.test", role, department: "Provoz", status: "active", active: true, accessScopeVersion: "scope-1", ...actorOverrides });
+    let directory = [actor(), { id: "test-report", name: "Přímý podřízený", role: "ridic", email: "report@example.test", managerId: "test-person", active: true, status: "active", permissions: [{ moduleId: "absence", action: "export", allowed: false }, { moduleId: "fleet", action: "view", allowed: true }], allowedModules: ["vehicle-tracking"], deniedModules: ["fleet"] }, { id: "test-manager", name: "Testovací vedoucí", email: "manager@example.test", role: "management", active: true, status: "active" }];
+    const canSee = id => id === "test-person" || companyRoles.has(role) || (supervisorRoles.has(role) && id === "test-report");
+    const hasPrivate = id => id === "test-person" || companyRoles.has(role);
+    const card = id => ({
+      ...baseEmployee, id, userId: id, name: id === "test-person" ? "Testovací Zaměstnanec" : id === "test-report" ? "Přímý podřízený" : "Jiný zaměstnanec",
+      firstName: id === "test-person" ? "Testovací" : "Přímý", lastName: id === "test-person" ? "Zaměstnanec" : "podřízený", role: id === "test-person" ? role : "ridic",
+      managerId: id === "test-report" ? "test-person" : "test-manager",
+      access: { scope: hasPrivate(id) ? "private" : "team", canViewDocuments: hasPrivate(id), canViewPrivateDetails: hasPrivate(id), canEdit: companyRoles.has(role), canManageAccess: role === "admin", canViewMedicalExam: id === "test-person" || ["admin", "management"].includes(role), canEditMedicalExam: ["admin", "management"].includes(role) }
     });
-    for(const width of [375,768,1440]) {
-      await page.setViewportSize({width,height:900});
-      await page.goto(origin);
-      await page.locator('[data-module-search]').waitFor();
-      await page.locator('[data-module-search]').fill('zamestnanci');
-      assert.equal(await page.locator('[data-global-search-results] a[href="/zamestnanci"]').count(),1);
-      assert.equal(await page.locator('[data-launcher-module]:visible').count(),0);
-      await page.locator('[data-module-search]').fill('nic-takoveho');
-      assert.equal(await page.locator('[data-global-search-results] a').count(),0);
-      await page.locator('[data-module-search]').fill('');
-      assert.equal(await page.locator('[data-launcher-module]:visible').count(),2);
-      if(role==='admin')await page.screenshot({path:path.join(output,`launcher-${width}.png`)});
-      await page.locator('[data-launcher-module][href="/zamestnanci"]').click();
-      await page.locator('.absence-table--employees').waitFor();
-      await page.waitForLoadState('networkidle');
-      assert.equal(await page.locator('main[data-ui-module]').getAttribute('data-ui-module'),'employees');
-      assert.equal(await page.locator('.absence-tabs').count(),0);
-      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`List overflow ${role} ${width}`);
-      if(role==='admin') {
-        assert.equal(await page.locator('[data-employee-add-open] span').evaluate(el=>getComputedStyle(el).color),'rgb(36, 49, 22)');
-        await page.screenshot({path:path.join(output,`employees-${width}.png`)});
+    const ownRequest = { id: "own-request", employeeId: "test-person", employeeName: "Testovací Zaměstnanec", type: "vacation", status: "pending_approval", dateFrom: "2026-12-20", dateTo: "2026-12-20", daysCount: 1, createdAt: "2026-12-14T08:00:00Z", accessScope: "self", canApprove: false, canCancel: role !== "readonly" };
+    const teamRequest = { ...ownRequest, id: "team-request", employeeId: "test-report", employeeName: "Přímý podřízený", managerId: "test-person", accessScope: companyRoles.has(role) ? "company" : "team", canApprove: approvalRoles.has(role), canCancel: false };
+    await page.route("**/*", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      if (!url.pathname.startsWith("/api/")) return route.continue();
+      apiRequests.push(url.pathname);
+      let status = 200;
+      let body = { apiStatus: "ready", settings: {}, items: [], requests: [], users: [], messages: [], show: false };
+      if (url.pathname === "/api/me") body = { user: actor() };
+      else if (url.pathname === "/api/employees") body = { employees: ["test-person", "test-report", "test-peer"].filter(canSee).map(card), apiStatus: "ready" };
+      else if (url.pathname === "/api/absence-requests/pending") body = { requests: approvalRoles.has(role) ? [teamRequest] : [], apiStatus: "ready" };
+      else if (url.pathname === "/api/absence-requests") body = { requests: url.searchParams.get("mine") === "1" || !approvalRoles.has(role) ? [ownRequest] : [ownRequest, teamRequest], apiStatus: "ready" };
+      else if (url.pathname === "/api/users") body = { users: directory, apiStatus: "ready" };
+      else if (url.pathname.startsWith("/api/users/") && request.method() === "PATCH") {
+        assert.equal(role, "admin", "only administrator may send an access mutation");
+        const payload = request.postDataJSON();
+        if (rejectAccessWrites) {
+          rejectedWrites.push(payload);
+          status = 503;
+          body = { error: "Syntetická chyba uložení pro browser test.", apiStatus: "unavailable" };
+          // A completed failed request must precede the deliberate retry. Keep it
+          // outside the existing 400 ms mobile guard against accidental repeat taps.
+          await new Promise(resolve => setTimeout(resolve, 500));
+        } else {
+          writes.push(payload);
+          directory = directory.map(item => item.id === payload.id ? { ...item, ...payload } : item);
+          body = { user: directory.find(item => item.id === payload.id), apiStatus: "ready" };
+        }
+      } else if (url.pathname.startsWith("/api/employees/")) {
+        const [, , , id, section] = url.pathname.split("/");
+        if (!canSee(id)) { status = 403; body = { error: "Nemáte oprávnění." }; }
+        else if (["documents", "work-history", "medical-exam"].includes(section) && !hasPrivate(id)) {
+          forbiddenPrivateRequests.push(url.pathname);
+          status = 403; body = { error: "Soukromá část není dostupná." };
+        } else if (!section) body = { employee: card(id), apiStatus: "ready" };
+        else if (section === "documents") body = { documents: [{ id: "doc", name: "Moje školení", type: "Školení", expiresAt: "2026-12-20", fileUrl: `/api/employees/${id}/documents/doc` }], uploadStatus: "ready", apiStatus: "ready" };
+        else if (section === "medical-exam") body = { medicalExam: { employeeId: id, category: "driver_ii", dateOfBirth: "1988-05-12", lastExamDate: "2025-05-12", nextExamDate: "2029-05-12", status: "ok", notificationEnabled: true }, apiStatus: "ready" };
+        else if (section === "vacation-balance") body = { vacationRemainingDays: 14, vacationPendingDays: 1 };
+        else if (section === "absence") body = { items: id === "test-person" ? [ownRequest] : [teamRequest], history: [] };
+        else if (section === "work-history") body = { items: [] };
       }
-      await page.locator('.absence-table--employees a').first().click();
-      await page.locator('#employee-card-title').waitFor();
-      assert.equal(new URL(page.url()).pathname,'/zamestnanci/test-person');
-      await page.locator('.employee-detail-tabs [data-employee-detail-tab="documents"]').click();
-      assert.equal(await page.locator('[data-employee-detail-active-tab]').getAttribute('data-employee-detail-active-tab'),'documents');
-      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`Card overflow ${role} ${width}`);
-      await page.locator('.employee-detail-tabs [data-employee-detail-tab="overview"]').click();
-      if(role==='admin')await page.screenshot({path:path.join(output,`employee-card-${width}.png`)});
+      return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    });
+
+    for (const width of [375, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(origin);
+      await page.locator("[data-module-search]").waitFor();
+      await page.waitForLoadState("networkidle");
+      assert.equal(await page.locator("[data-employee-home-summary]").count(), 1);
+      assert.equal(await page.locator("[data-employee-home-approvals]").count(), approvalRoles.has(role) ? 1 : 0);
+      assert.match(await page.locator("[data-employee-home-own]").innerText(), /1 čeká/);
+      if (["ridic", "pracovnik"].includes(role)) {
+        assert.equal(await page.locator('[data-launcher-additional="dashboard"], [data-launcher-additional="fleet"], [data-launcher-additional="vehicle-tracking"], [data-launcher-additional="feedback"], .user-bar__report').count(), 0);
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `HP overflow ${role} ${width}`);
+      await page.locator("[data-module-search]").fill("zamestnanci");
+      assert.equal(await page.locator('[data-global-search-results] a[href="/zamestnanci"]').count(), 1);
+      assert.equal(await page.locator("[data-launcher-module]:visible").count(), 0);
+      await page.locator("[data-module-search]").fill("nic-takoveho");
+      assert.equal(await page.locator("[data-global-search-results] a").count(), 0);
+      await page.locator("[data-module-search]").fill("");
+      assert.equal(await page.locator("[data-launcher-module]:visible").count(), ["admin", "management"].includes(role) ? 3 : 2);
+      if (role === "admin" || role === "pracovnik") await page.screenshot({ path: path.join(output, `${role}-launcher-${width}.png`) });
+      await page.locator('[data-launcher-module][href="/zamestnanci"]').click();
+      await page.locator(".absence-table--employees").waitFor();
+      await page.waitForLoadState("networkidle");
+      assert.equal(await page.locator("main[data-ui-module]").getAttribute("data-ui-module"), "employees");
+      assert.equal(await page.locator(".absence-tabs").count(), 0);
+      const expectedPeople = companyRoles.has(role) ? 3 : supervisorRoles.has(role) ? 2 : 1;
+      assert.equal(await page.locator(".absence-table--employees tbody tr").count(), expectedPeople);
+      assert.equal(await page.locator("[data-employee-add-open]").count(), companyRoles.has(role) ? 1 : 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `List overflow ${role} ${width}`);
+      await page.locator('.absence-table--employees a[href="/zamestnanci/test-person"]').first().click();
+      await page.locator("#employee-card-title").waitFor();
+      await page.waitForLoadState("networkidle");
+      assert.equal(new URL(page.url()).pathname, "/zamestnanci/test-person");
+      await selectEmployeeTab(page, "documents");
+      assert.equal(await page.locator("[data-employee-detail-active-tab]").getAttribute("data-employee-detail-active-tab"), "documents");
+      const documentDetail = page.locator('.employee-detail-tab-content .mobile-record-toggle button[aria-expanded="false"]:visible').first();
+      if (await documentDetail.count()) await documentDetail.click();
+      assert.match(await page.locator(".employee-detail-tab-content").innerText(), /Moje školení/);
+      assert.equal(await page.locator("[data-employee-document-upload-toggle]").count(), companyRoles.has(role) ? 1 : 0);
+      await selectEmployeeTab(page, "medical");
+      assert.equal(await page.locator("[data-employee-medical-exam-edit]").count() > 0, ["admin", "management"].includes(role));
+      await selectEmployeeTab(page, "overview");
+      if (role === "admin" && width === 1440) {
+        await page.getByRole("tab", { name: "Přehled", exact: true }).focus();
+        await assertEmployeeTabKeyboardState(page, "overview");
+        for (const [key, tabId] of [["ArrowRight", "work"], ["End", "sensitive"], ["Home", "overview"], ["ArrowLeft", "sensitive"], ["ArrowRight", "overview"]]) {
+          await page.keyboard.press(key);
+          await assertEmployeeTabKeyboardState(page, tabId);
+        }
+        uiChecks.push({ role, width, scenario: "Employee tabs: ARIA relationships, arrows, Home/End, wrap and focus", status: "passed" });
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Card overflow ${role} ${width}`);
+      if (companyRoles.has(role)) {
+        await page.locator(".employee-card-header__actions [data-employee-edit-open]").click();
+        assert.equal(await page.locator('[data-employee-card-form] [name="role"]').isDisabled(), role !== "admin");
+        assert.equal(await page.locator('[data-employee-card-form] [name="managerId"]').isDisabled(), role !== "admin");
+        assert.equal(await page.locator('[data-employee-card-form] [name="department"]').isDisabled(), role !== "admin");
+        if (role === "admin" && width === 375) await page.screenshot({ path: path.join(output, "employee-editor-375.png") });
+        await page.locator(".employee-editor__header [data-employee-edit-close]").click();
+      }
+      if (role === "admin") await page.screenshot({ path: path.join(output, `employee-card-${width}.png`) });
       await page.locator('.employee-card-header__actions a[href="/zamestnanci"]').click();
-      await page.locator('.absence-table--employees').waitFor();
-      await page.waitForLoadState('networkidle');
+      await page.locator(".absence-table--employees").waitFor();
       await page.goto(`${origin}/dovolena-nemoc/zamestnanci/test-person?source=old#detail`);
-      await page.locator('#employee-card-title').waitFor();
-      assert.equal(new URL(page.url()).pathname,'/zamestnanci/test-person');
-      assert.equal(new URL(page.url()).search,'?source=old');
-      assert.equal(new URL(page.url()).hash,'#detail');
+      await page.locator("#employee-card-title").waitFor();
+      assert.equal(new URL(page.url()).pathname, "/zamestnanci/test-person");
+      assert.equal(new URL(page.url()).search, "?source=old");
+      assert.equal(new URL(page.url()).hash, "#detail");
       await page.goto(`${origin}/dovolena-nemoc/zamestnanci`);
-      await page.locator('.absence-table--employees').waitFor();
-      await page.waitForLoadState('networkidle');
-      assert.equal(new URL(page.url()).pathname,'/zamestnanci');
+      await page.locator(".absence-table--employees").waitFor();
+      assert.equal(new URL(page.url()).pathname, "/zamestnanci");
       await page.goto(`${origin}/dovolena-nemoc`);
-      await page.locator('.absence-tabs').waitFor({state:'attached'});
-      assert.equal(await page.locator('.absence-tabs a[href*="zamestnanci"]').count(),0);
-      assert.equal(await page.locator('main[data-ui-module]').getAttribute('data-ui-module'),'absence');
-      results.push({role,width,status:'passed'});
+      await page.locator(".absence-tabs").waitFor({ state: "attached" });
+      assert.equal(await page.locator('.absence-tabs a[href*="zamestnanci"]').count(), 0);
+      assert.equal(await page.locator("main[data-ui-module]").getAttribute("data-ui-module"), "absence");
+      results.push({ role, width, status: "passed" });
     }
-    assert.deepEqual(errors,[],`${role} page errors`);
+
+    if (supervisorRoles.has(role)) {
+      await page.goto(`${origin}/zamestnanci/test-report`);
+      await page.locator("#employee-card-title").waitFor();
+      await page.waitForLoadState("networkidle");
+      for (const tab of ["documents", "history", "medical", "sensitive"]) assert.equal(await page.locator(`.employee-detail-tabs [data-employee-detail-tab="${tab}"]`).count(), 0);
+      assert.doesNotMatch(await page.locator(".employee-card").innerText(), /Nemoc tento rok|SOUKROMÁ/);
+      await selectEmployeeTab(page, "work");
+      assert.doesNotMatch(await page.locator(".employee-detail-tab-content").innerText(), /Typ pracovního vztahu|SOUKROMÁ/);
+      assert.deepEqual(forbiddenPrivateRequests, [], "limited supervisor card must not even fetch private sections");
+    }
+    if (["ridic", "pracovnik", "readonly"].includes(role)) {
+      await page.goto(`${origin}/zamestnanci/test-peer`);
+      await page.waitForLoadState("networkidle");
+      assert.equal(await page.locator("#employee-card-title").count(), 0);
+      assert.doesNotMatch(await page.locator("main").first().innerText(), /SOUKROMÁ|Jiný zaměstnanec/);
+    }
+    if (["ridic", "pracovnik"].includes(role)) {
+      const requestStart = apiRequests.length;
+      await page.goto(`${origin}/dovolena-nemoc/pravidla-automatizace`);
+      await page.waitForLoadState("networkidle");
+      assert.equal(await page.locator(".module-rules-panel, .module-event-log").count(), 0);
+      if (role === "ridic") {
+        await page.goto(`${origin}/hlaseni-ridicu`);
+        await page.locator(".driver-reports-page").waitFor();
+        await page.waitForLoadState("networkidle");
+        assert.equal(await page.locator('[data-driver-report-tab="rules"], [data-driver-report-tab="settings"], .module-event-log').count(), 0);
+        assert.equal(await page.locator('[data-driver-report-tab="reports"]').count(), 1);
+      }
+      assert.equal(apiRequests.slice(requestStart).some(url => /\/api\/modules\/.+\/(rules|automation-runs)/.test(url)), false, "personal modules must not request shared rules or audit data");
+    }
+    if (companyRoles.has(role)) {
+      await page.goto(`${origin}/uzivatele`);
+      await page.locator("#users-title").waitFor();
+      await page.waitForLoadState("networkidle");
+      assert.equal(await page.locator("[data-access-user-form]").count(), role === "admin" ? 1 : 0);
+      assert.equal(await page.locator("[data-access-manager-select]").count() > 0, role === "admin");
+      assert.equal(await page.locator(".access-permissions-table, [data-access-role-form]").count(), 0);
+      await assertUsersPageEndsWithContent(page);
+      if (role === "admin") {
+        for (const width of [375, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          await page.goto(`${origin}/uzivatele`);
+          await page.locator("#users-title").waitFor();
+          await page.waitForLoadState("networkidle");
+          let form = await openAccessUserEditor(page, "test-report");
+          assert.equal(await form.locator('[name="managerId"] option[value="test-report"]').count(), 0, "personal roles cannot be assigned as supervisor");
+          assert.match(await form.locator(".access-role-summary").innerText(), /Uvidí[\s\S]*Může[\s\S]*Schvaluje/);
+
+          if (width === 375) {
+            const roleField = form.getByRole("combobox", { name: "Pracovní role", exact: true });
+            const initialSummary = await form.locator(".access-role-summary").innerText();
+            await roleField.selectOption("dispecer");
+            assert.notEqual(await form.locator(".access-role-summary").innerText(), initialSummary, "role summary changes with the selection");
+            assert.match(await form.locator(".access-role-summary").innerText(), /Plánovat trasy/);
+            assert.equal(await roleField.evaluate(input => input === document.activeElement), true, "role selection keeps keyboard focus after rendering");
+            await roleField.selectOption("pracovnik");
+            assert.match(await form.locator(".access-role-summary").innerText(), /Podat vlastní žádost/);
+            assert.equal(await roleField.evaluate(input => input === document.activeElement), true);
+
+            const draft = { name: "Testovací pracovník po úpravě", role: "pracovnik", managerId: "test-manager" };
+            await form.getByLabel("Jméno", { exact: true }).fill(draft.name);
+            await form.getByRole("combobox", { name: "Přímý nadřízený", exact: true }).selectOption(draft.managerId);
+            await form.getByLabel("E-mail", { exact: true }).fill("");
+            await form.getByLabel("Telefon", { exact: true }).fill("");
+            const writeCount = writes.length;
+            await form.getByRole("button", { name: "Uložit uživatele", exact: true }).click();
+            await form.getByRole("alert").filter({ hasText: "Vyplňte alespoň e-mail nebo telefon." }).waitFor();
+            await assertAccessDraft(form, draft);
+            assert.equal(await form.getByLabel("E-mail", { exact: true }).inputValue(), "");
+            assert.equal(await form.getByLabel("E-mail", { exact: true }).evaluate(input => input === document.activeElement), true);
+            assert.equal(writes.length, writeCount, "client validation must not submit an invalid user");
+            assert.equal(rejectedWrites.length, 0);
+
+            await form.getByLabel("E-mail", { exact: true }).fill("report@example.test");
+            const savedDirectoryUser = structuredClone(directory.find(item => item.id === "test-report"));
+            rejectAccessWrites = true;
+            await form.getByRole("button", { name: "Uložit uživatele", exact: true }).click();
+            await form.getByRole("alert").filter({ hasText: "Změny se teď nepodařilo uložit." }).waitFor();
+            await assertAccessDraft(form, draft);
+            assert.equal(await form.getByLabel("E-mail", { exact: true }).inputValue(), "report@example.test");
+            assert.equal(rejectedWrites.length, 1, "the failure scenario reached the synthetic API");
+            assert.equal(writes.length, writeCount);
+            assert.deepEqual(directory.find(item => item.id === "test-report"), savedDirectoryUser, "a failed save leaves the synthetic authoritative directory unchanged");
+
+            rejectAccessWrites = false;
+            await form.getByRole("button", { name: "Uložit uživatele", exact: true }).click();
+            await form.getByRole("status").filter({ hasText: "Změny byly uloženy." }).waitFor();
+            assert.equal(writes.length, writeCount + 1);
+            assert.equal(writes.at(-1).name, draft.name);
+            assert.equal(writes.at(-1).role, draft.role);
+            assert.equal(writes.at(-1).managerId, draft.managerId);
+            assert.ok(writes.at(-1).permissions.some(permission => permission.allowed === false));
+            assert.equal(writes.at(-1).permissions.some(permission => permission.allowed === true), false);
+            assert.deepEqual(writes.at(-1).allowedModules, []);
+            assert.deepEqual(writes.at(-1).deniedModules, ["fleet"]);
+            uiChecks.push({ role, width, scenario: "Open editor from mobile row, live role summary and focus, preserve draft on validation and HTTP 503, retry save with restrictions", status: "passed" });
+            form = await openAccessUserEditor(page, "test-report");
+          }
+
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Access editor overflow ${width}`);
+          await assertUsersPageEndsWithContent(page);
+          if (width > 900) await page.evaluate(() => window.scrollTo(0, 0));
+          await page.screenshot({ path: path.join(output, `admin-simple-access-${width}.png`), fullPage: true });
+          if (width === 375) {
+            await form.locator(".access-role-preview").scrollIntoViewIfNeeded();
+            await page.screenshot({ path: path.join(output, `admin-simple-access-${width}-permissions.png`) });
+          }
+          const catalogue = page.locator("[data-access-role-catalog]");
+          assert.equal(await catalogue.getByText("Každá role má pevná pravidla.", { exact: false }).isVisible(), true, "role catalogue explanation stays visible");
+          assert.equal(await catalogue.locator(".access-role-card:visible").count(), 0, "the long role catalogue starts collapsed");
+          await catalogue.locator("summary").click();
+          assert.equal(await catalogue.locator(".access-role-card:visible").count(), roles.length);
+          assert.equal(await catalogue.getByRole("heading", { name: "Pracovník", exact: true }).isVisible(), true);
+          await catalogue.locator("summary").click();
+          assert.equal(await catalogue.locator(".access-role-card:visible").count(), 0);
+          uiChecks.push({ role, width, scenario: "Access editor layout and expandable role catalogue", status: "passed" });
+        }
+      }
+    }
+    if (["kancelar", "management", "pracovnik", "readonly"].includes(role)) {
+      actorOverrides = { deniedModules: ["dashboard"] };
+      const requestStart = apiRequests.length;
+      await page.goto(`${origin}/dashboard`);
+      await page.locator("#module-title").filter({ hasText: "Nemáte oprávnění" }).waitFor();
+      assert.equal(await page.locator("#home-title").count(), 0);
+      assert.equal(apiRequests.slice(requestStart).some(url => /\/api\/vehicles|\/api\/vehicle-tracking/.test(url)), false);
+    }
+    assert.deepEqual(errors, [], `${role} page errors`);
     await context.close();
   }
-  await writeFile(path.join(output,'browser-results.json'),JSON.stringify(results,null,2));
-  console.log(`Passed ${results.length} role/viewport combinations: launcher search, list, card tabs, back link, old URLs, absence separation and overflow.`);
-} finally {await browser?.close(); await new Promise(resolve=>server.close(resolve));}
+  await writeFile(path.join(output, "browser-results.json"), JSON.stringify(results, null, 2));
+  await writeFile(path.join(output, "browser-ui-checks.json"), JSON.stringify(uiChecks, null, 2));
+  console.log(`Passed ${results.length} role/viewport combinations and negative checks: HP, direct routes, own/team data, private tabs, Admin-only edits, medical read-only, legacy URLs, mobile overflow.`);
+} finally {
+  await browser?.close();
+  await new Promise(resolve => server.close(resolve));
+}

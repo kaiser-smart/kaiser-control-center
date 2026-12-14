@@ -219,22 +219,6 @@ function availabilityByEmployee(items = []) {
   return result;
 }
 
-function safeAbsentDispatchers(users = [], availability = []) {
-  const unavailable = availabilityByEmployee(availability);
-  return users
-    .filter((user) => isUserActive(user) && normalizeRole(user.role) === "dispecer")
-    .map((user) => ({ user, absence: unavailable.get(cleanString(user.id).toLowerCase()) }))
-    .filter((item) => item.absence && item.absence.availability !== "available")
-    .map(({ user, absence }) => ({
-      id: cleanString(user.id),
-      name: cleanString(user.name),
-      status: cleanString(absence.availability || "unavailable"),
-      label: cleanString(absence.label || "Mimo pracoviště")
-    }))
-    .filter((item) => item.id && item.name)
-    .slice(0, 20);
-}
-
 function weatherLocationForRoute(detail) {
   const points = (Array.isArray(detail?.stops) ? detail.stops : [])
     .map((stop) => ({ latitude: Number(stop?.latitude), longitude: Number(stop?.longitude) }))
@@ -332,12 +316,17 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
     );
   }
   const operationalUser = simulationAllowed ? simulatedUser : user;
+  if (!cleanString(operationalUser.id)) {
+    throw new CollectionRoutesSarlotaContextError("Chybí ověřená identita řidiče.", 403, "collection_routes_sarlota_forbidden");
+  }
   const date = dateValue(options.date) || pragueDate();
   const detail = options.detailOverride !== undefined
     ? options.detailOverride
     : await getMyCollectionDailyRoute(env, operationalUser, { scope });
   const users = options.usersOverride !== undefined ? options.usersOverride : await getUsers(env);
-  const userIds = users.map((item) => cleanString(item.id)).filter(Boolean);
+  const actorId = cleanString(operationalUser.id).toLowerCase();
+  const actorUsers = users.filter((item) => actorId && cleanString(item.id).toLowerCase() === actorId);
+  const userIds = actorId ? [cleanString(operationalUser.id)] : [];
   const [vehicleResult, weather, availability, memory, news] = await Promise.all([
     options.vehiclesOverride !== undefined
       ? options.vehiclesOverride
@@ -365,12 +354,14 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
         items: []
       })
   ]);
-  const availabilityRows = Array.isArray(availability) ? availability : [];
-  const availabilityVerified = Array.isArray(availability);
+  const availabilityRows = (Array.isArray(availability) ? availability : [])
+    .filter((item) => actorId && cleanString(item.employeeId).toLowerCase() === actorId);
   const route = safeRoute(detail, operationalUser);
   const vehicles = safeVehicles(vehicleResult);
-  const directory = sanitizeKaiserDirectoryForSarlota(users, availabilityRows);
-  const crew = safeCrew(detail, directory);
+  const directory = sanitizeKaiserDirectoryForSarlota(actorUsers, availabilityRows);
+  // The assigned route may name its crew. Their contacts and HR availability are
+  // not part of the driver's personal directory or voice context.
+  const crew = safeCrew(detail, sanitizeKaiserDirectoryForSarlota(users));
   const vehicle = options.trustTestRouteVehicle === true && scope === "test" && route.vehicleLabel
     ? {
         assigned: true,
@@ -405,7 +396,6 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
   const voiceRoute = voiceSafeRoute(route, vehicle);
   const voiceVehicle = voiceSafeVehicleAssignment(vehicle);
   const actorVariables = userDynamicVariablesForAi(operationalUser);
-  const absentDispatchers = safeAbsentDispatchers(users, availabilityRows);
   const voiceIntro = collectionDailyRouteVoiceIntroState(detail?.run || {}, {
     sessionId: options.tabletTestSessionId
   });
@@ -436,8 +426,8 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
       unit: "",
       source: "T-Cars"
     },
-    absentDispatchers,
-    absentDispatchersVerified: availabilityVerified,
+    absentDispatchers: [],
+    absentDispatchersVerified: false,
     voiceIntro,
     readiness,
     vehicles,
@@ -447,7 +437,7 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
       summary: ""
     },
     directory,
-    directoryPolicy: "Pouze jméno, pracovní kontakt, funkce, nadřízený a bezpečný stav dostupnosti bez soukromého nebo zdravotního důvodu.",
+    directoryPolicy: "Adresář obsahuje pouze přihlášeného řidiče a jeho vlastní dostupnost. U přidělené osádky se zobrazují pouze jména a pracovní funkce z potvrzené trasy.",
     news: news?.status === "ready" ? news : {
       ok: false,
       status: cleanString(news?.status || "unavailable"),

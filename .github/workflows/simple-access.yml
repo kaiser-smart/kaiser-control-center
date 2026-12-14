@@ -1,0 +1,91 @@
+name: NAN-22 roles and employee access
+
+on:
+  pull_request:
+    paths:
+      - 'functions/**'
+      - 'src/**'
+      - 'scripts/*access*.mjs'
+      - 'scripts/auth-session.test.mjs'
+      - 'scripts/employee*.mjs'
+      - 'scripts/absence-*.mjs'
+      - 'scripts/driver-*.mjs'
+      - 'scripts/collection-*.mjs'
+      - 'scripts/sarlota-driver-reports-e2e-mock.test.mjs'
+      - 'scripts/pwa*.mjs'
+      - 'scripts/*icon*.mjs'
+      - 'scripts/receivables-ui-source*'
+      - 'patches/receivables-current-finance.patch'
+      - 'public/icons/ui/**'
+      - 'docs/nan22-openart-icons.json'
+      - 'docs/icon-reference/nan22/**'
+      - 'scripts/build.mjs'
+      - 'scripts/deploy-pages-production.mjs'
+      - 'scripts/generate-smart-connector-catalog.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/simple-access.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Role boundaries, identity, documents and approvals
+        run: npm run test:simple-access
+      - name: Existing employee, absence and session regressions
+        run: |
+          node scripts/employees-module.test.mjs
+          node scripts/employees-routes.test.mjs
+          node scripts/employee-detail-ui.test.mjs
+          node scripts/absence-modular-databases.test.mjs
+          node scripts/absence-approval-rcs.test.mjs
+          npm run test:auth-session
+          npm run test:driver-reports
+          node scripts/sarlota-driver-reports-e2e-mock.test.mjs
+          node scripts/collection-daily-routes.test.mjs
+          node scripts/collection-routes-driver-outputs.test.mjs
+          node scripts/collection-routes-sarlota-context.test.mjs
+          node scripts/collection-routes-sarlota-voice.test.mjs
+          node scripts/collection-routes-admin-tablet-test.test.mjs
+      - name: API catalog, syntax and application build
+        run: |
+          node scripts/generate-smart-connector-catalog.mjs --check
+          npm run lint
+          npm run build
+          npm run test:icons
+          node --test scripts/receivables-ui-source.test.mjs scripts/receivables-finance-ui.test.mjs
+          node scripts/pwa.test.mjs
+      - name: Install isolated browser test runtime
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          npx playwright install --with-deps chromium webkit
+      - name: Employee access on mobile and desktop in WebKit
+        env:
+          BROWSER_ENGINE: webkit
+          PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/employees-webkit
+        run: node scripts/employees-module-browser.test.mjs
+      - name: Employee access on mobile and desktop in Chromium
+        env:
+          BROWSER_ENGINE: chromium
+          PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/employees-chromium
+        run: node scripts/employees-module-browser.test.mjs
+      - name: Real session handlers, offline lock and revoked access in WebKit
+        env:
+          PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/session-webkit
+        run: node scripts/pwa-browser.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nan-22-access-proof
+          path: ${{ runner.temp }}/nan-22-proof
+          if-no-files-found: ignore
+          retention-days: 7

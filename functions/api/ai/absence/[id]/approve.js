@@ -1,6 +1,7 @@
 import { getUsers, json, readJson, requireUserPermission } from "../../../../_lib/auth.js";
 import {
   AbsenceRequestStoreError,
+  absenceRequestForNotification,
   approveAbsenceRequestRecord
 } from "../../../../_lib/absence-requests-store.js";
 import { recordAiAction } from "../../../../_lib/ai-action-log-store.js";
@@ -39,7 +40,7 @@ export async function onRequestPost({ request, env, params }) {
   try {
     const users = await getUsers(env);
     const absenceRequest = await approveAbsenceRequestRecord(env, users, user, requestId(request, params), payload);
-    const notification = await sendAbsenceApprovalRcsNotification(env, absenceRequest);
+    const notification = await sendAbsenceApprovalRcsNotification(env, absenceRequestForNotification(absenceRequest, users));
 
     await recordAiAction(env, user, {
       assistantId: payload.assistantId || "",

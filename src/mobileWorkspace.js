@@ -45,13 +45,15 @@ function fold(node, label, key, state) {
   sync();
 }
 function compactTabs(shell) {
-  shell.querySelectorAll('.fleet-tabs, .collection-routes-tabs, .absence-tabs, .receivables-tabs, .tyres-tabs, .driver-report-tabs').forEach((tabs, i) => {
+  shell.querySelectorAll('.fleet-tabs, .collection-routes-tabs, .absence-tabs, .receivables-tabs, .tyres-tabs, .driver-report-tabs, .employee-detail-tabs').forEach((tabs, i) => {
     const entries = [...tabs.querySelectorAll('a, button')];
     if (entries.length < 3) return;
     const label = el('label', 'mobile-section-select');
-    label.append(el('span', '', 'Sekce'));
+    label.append(el('span', '', tabs.matches('.employee-detail-tabs') ? 'Sekce karty' : 'Sekce'));
     const select = el('select', '');
     select.setAttribute('aria-label', tabs.getAttribute('aria-label') || 'Sekce modulu');
+    const panelId = entries.find(entry => entry.getAttribute('aria-controls'))?.getAttribute('aria-controls');
+    if (panelId) select.setAttribute('aria-controls', panelId);
     entries.forEach((entry, index) => {
       const option = el('option', '', entry.textContent.trim());
       option.value = String(index);
@@ -233,7 +235,7 @@ function otherWorkspaces(shell, state) {
     ['.module-settings-panel', 'Stav a nastavení modulu'],
     ['.notification-center:not(.customer-messaging)', 'Notifikace e-mailů a SMS'],
     ['.customer-messaging', 'Provozní zprávy zákazníkům'],
-    ['.access-editor', 'Detail a úprava uživatele'], ['.access-roles', 'Role a oprávnění'],
+    ['.access-editor', 'Detail a úprava uživatele'], ['.access-roles:not([data-access-role-catalog])', 'Role a oprávnění'],
     ['.self-repair-overview', 'Stav automatické kontroly'], ['.self-repair-filters', 'Hledat a filtrovat případy'],
     ['.fuel-filters', 'Hledat a filtrovat tankování'], ['.fuel-trend', 'Vývoj tankování'],
     ['.fuel-source-note', 'Zdroj a omezení údajů'], ['.absence-panels', 'Schvalování a tento týden']

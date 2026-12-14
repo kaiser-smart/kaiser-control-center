@@ -36,7 +36,7 @@ export async function onRequestGet({ request, env, params }) {
   try {
     const users = await getUsers(env);
     const employee = await getEmployeeCard(env, users, user, employeeId(request, params));
-    const absence = await employeeAbsenceDetail(env, users, user, employee.id);
+    const absence = await employeeAbsenceDetail(env, users, user, employee.userId || employee.id);
     return json({
       ...absence,
       sickDaysCurrentYear: absence.sickDaysCurrentYear || employee.sickDaysCurrentYear,

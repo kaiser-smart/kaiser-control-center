@@ -1,4 +1,5 @@
-import { json, requireUserPermission } from "../../../_lib/auth.js";
+import { json } from "../../../_lib/auth.js";
+import { canUseAssistantRoute, requireAssistantPermission } from "../../../_lib/assistant-access.js";
 import { recordAiAction } from "../../../_lib/ai-action-log-store.js";
 import {
   recordSarlotaIntroAnnouncement,
@@ -649,11 +650,13 @@ export async function onRequestGet({ request, env }) {
   const debug = isDebugRequest(request);
 
   try {
-    const { user, response } = await requireUserPermission(env, request, "dashboard", "view");
+    const { user, response } = await requireAssistantPermission(env, request);
 
     if (response) {
       return response;
     }
+
+    if (!canUseAssistantRoute(user, new URL(request.url).searchParams.get("currentRoute"))) return json({ error: "Nemáte oprávnění k vybranému modulu." }, 403);
 
     return await signedUrlPayload({ request, env, user, assistant, debug });
   } catch (error) {

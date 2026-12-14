@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Jednoduché role a vlastní údaje", text: "Admin nastavuje jednu pracovní roli a přímého nadřízeného. Pracovníci vidí vlastní personální údaje, řidiči také přidělené trasy a vozidla. Vedoucí mají pracovní přehled přímých podřízených; soukromé dokumenty zůstávají chráněné." },
   { title: "Párování jízd: menší dávky a přesnější diagnostika", text: "Kontrola jízd zpracovává celé sedmidenní období po menších dávkách. Neúspěšný přepočet má dohledatelný důvod; kandidátní výsledky zůstávají v kontrolním režimu." },
   { title: "Trasy svozu: samostatný archiv a obnova denních návrhů", text: "Svozové podklady mají vlastní kapacitní dohled. Při výpadku během vytváření denních návrhů se celý zápis bezpečně vrátí zpět a plánovač jej může zopakovat." },
   { title: "CCS: příprava měsíčního načítání", text: "Import předchozího měsíce ověřuje počet transakcí i celkovou částku a brání opakovanému načtení dokončeného období. Přehled rozlišuje konfiguraci, skutečné připojení a chybu vyžadující zásah správce. Automatický provoz vyžaduje samostatnou aktivaci a úspěšný cloudový běh." },

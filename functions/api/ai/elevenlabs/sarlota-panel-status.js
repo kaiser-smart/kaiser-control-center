@@ -1,4 +1,5 @@
-import { json, requireUserPermission } from "../../../_lib/auth.js";
+import { json } from "../../../_lib/auth.js";
+import { requireAssistantPermission } from "../../../_lib/assistant-access.js";
 import { sarlotaPanelStatusPayload } from "./sarlota-status.js";
 
 function cleanString(value) {
@@ -71,7 +72,7 @@ function failedPanelStatusPayload(error) {
 
 export async function onRequestGet({ request, env }) {
   try {
-    const { user, response } = await requireUserPermission(env, request, "dashboard", "view");
+    const { user, response } = await requireAssistantPermission(env, request);
 
     if (response) {
       return response;

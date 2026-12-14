@@ -1,6 +1,6 @@
-import { getUsers, json, publicUser, readJson, requireUserPermission } from "../_lib/auth.js";
+import { getUsers, json, publicUser, readJson, requireAdmin, requireUserPermission } from "../_lib/auth.js";
 import { UserStoreError, saveStoredUser } from "../_lib/users-store.js";
-import { isFullAccessRole } from "../../src/permissions.js";
+import { assertCurrentUserAccess, validateUserManager } from "../_lib/user-access.js";
 
 function userSaveError(error) {
   if (error instanceof UserStoreError) {
@@ -20,46 +20,6 @@ function sameUserId(left, right) {
   return String(left || "").trim().toLowerCase() === String(right || "").trim().toLowerCase();
 }
 
-function normalizeManagerPayload(payload, users, id = "", currentUser = null) {
-  if (!Object.prototype.hasOwnProperty.call(payload || {}, "managerId")) {
-    return payload;
-  }
-
-  const managerId = String(payload.managerId || "").trim();
-
-  if (managerId && !isFullAccessRole(currentUser)) {
-    throw new UserStoreError("Nemáte oprávnění měnit nadřízeného.", 403, "user_manager_forbidden");
-  }
-
-  if (managerId && id && sameUserId(managerId, id)) {
-    throw new UserStoreError("Uživatel nesmí být sám sobě nadřízený.", 400, "user_manager_self");
-  }
-
-  if (!managerId) {
-    return {
-      ...payload,
-      managerId: "",
-      managerName: ""
-    };
-  }
-
-  const manager = users.find((item) => (
-    sameUserId(item.id, managerId) &&
-    item.active !== false &&
-    String(item.status || "active").toLowerCase() !== "disabled"
-  ));
-
-  if (!manager) {
-    throw new UserStoreError("Vybraný nadřízený není aktivní uživatel.", 400, "user_manager_invalid");
-  }
-
-  return {
-    ...payload,
-    managerId: manager.id,
-    managerName: manager.name || ""
-  };
-}
-
 export async function onRequestGet({ request, env }) {
   const { response } = await requireUserPermission(env, request, "users", "view");
 
@@ -72,7 +32,7 @@ export async function onRequestGet({ request, env }) {
 }
 
 export async function onRequestPost({ request, env }) {
-  const { user, response } = await requireUserPermission(env, request, "users", "edit");
+  const { user, response } = await requireAdmin(env, request);
 
   if (response) {
     return response;
@@ -81,8 +41,12 @@ export async function onRequestPost({ request, env }) {
   try {
     const users = await getUsers(env);
     const rawPayload = await readJson(request);
-    const payload = normalizeManagerPayload(rawPayload, users, rawPayload?.id || "", user);
-    const savedUser = await saveStoredUser(env, payload);
+    const existing = users.find(item => sameUserId(item.id, rawPayload?.id));
+    const id = existing?.id || rawPayload?.id || "";
+    const payload = validateUserManager(rawPayload, users, id, user);
+    const nextUser = { ...existing, ...payload, ...(id ? { id } : {}) };
+    assertCurrentUserAccess(user, nextUser, id);
+    const savedUser = await saveStoredUser(env, nextUser);
     return json({ user: publicUser(savedUser) }, 201);
   } catch (error) {
     return userSaveError(error);
