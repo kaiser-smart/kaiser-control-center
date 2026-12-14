@@ -15,7 +15,11 @@ function fixture(count = 1, migration = true) {
   const db = { sqlite, transactions: 0, queries: 0, sourcePages: [], prepare(sql) {
     const self = this; let values = [];
     return { sql, bind(...items) { assert.ok(items.length <= 100, 'D1 bound parameter budget'); values = items; this.boundValues = items; return this; },
-      async first() { self.queries++; return sqlite.prepare(sql).get(...values) || null; },
+      async first() { self.queries++;
+        if (self.overloadRead && sql === "SELECT * FROM receivable_ledger_publications WHERE id = ?") {
+          self.overloadRead = false; throw Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
+        }
+        return sqlite.prepare(sql).get(...values) || null; },
       async all() { self.queries++; const rows = sqlite.prepare(sql).all(...values);
         if (sql.includes('WITH bounded')) { self.sourcePages.push(rows); assert.ok(rows.length <= 250);
           assert.ok(Buffer.byteLength(JSON.stringify(rows)) < 1_510_000, 'source page bounded before transfer'); }
@@ -34,12 +38,22 @@ function fixture(count = 1, migration = true) {
       for (const statement of statements) {
         results.push(await statement.run());
         if (this.failAtomic && statement.sql.includes('UPDATE receivable_invoices')) { this.failAtomic = false; throw Error('injected transaction failure'); }
+        if (this.overloadsRemaining && statement.sql.includes('UPDATE receivable_invoices')) {
+          this.overloadsRemaining--; throw Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
+        }
       }
       sqlite.exec('COMMIT');
       if (this.afterCommit) { const f = this.afterCommit; this.afterCommit = null; f(); }
       if (this.loseAck) { this.loseAck = false; throw Error('injected committed response loss'); }
+      if (this.overloadAfterCommit) {
+        this.overloadAfterCommit = false; throw Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
+      }
       return results;
-    } catch (error) { if (sqlite.isTransaction) sqlite.exec('ROLLBACK'); throw error; }
+    } catch (error) {
+      if (sqlite.isTransaction) sqlite.exec('ROLLBACK');
+      if (this.afterRollback) { const f = this.afterRollback; this.afterRollback = null; f(); }
+      throw error;
+    }
   } };
   const env = { DB_CORE: db, DB_ARCHIVE: db, DB_AUDIT: db };
   const summary = { invoiceEntity: 'InvoiceIssued', mappingRevision: 'initial', syncedThrough: '2026-12-06T10:30:00.000Z' };
@@ -323,3 +337,83 @@ const run = (f, options = {}) => publish(f.env, { persist: true, ...options });
 }
 
 console.log('Durable invoice publication: cursor, atomicity, leases, raw finance, manual holds, review retention, source barrier, UTF-8 bounds and internal auth passed.');
+
+{
+  const f = fixture(101); f.db.overloadsRemaining = 1;
+  const result = await run(f, { limit: 100 });
+  assert.equal(result.done, true); assert.equal(result.overloadRecoveries, 1);
+  assert.equal(result.attempts, 4); assert.equal(result.pages, 3);
+  assert.equal(result.publication.processedRows, 101);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 101);
+  assert.deepEqual(f.db.sourcePages.map(rows => rows.length), [100, 50, 50, 1],
+    'after an atomic rollback the next source read uses the unchanged cursor and half-sized pages');
+  f.close();
+}
+{
+  const f = fixture(101); f.db.overloadAfterCommit = true;
+  const result = await run(f, { limit: 100 });
+  assert.equal(result.done, true); assert.equal(result.recoveredPages, 1);
+  assert.equal(result.publication.processedRows, 101); assert.equal(result.pages, 2);
+  assert.equal(result.attempts, 2);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 101);
+  assert.deepEqual(f.db.sourcePages.map(rows => rows.length), [100, 1],
+    'a committed overload reply never replays the first page or its counters');
+  f.close();
+}
+{
+  const f = fixture(2); f.db.overloadAfterCommit = true;
+  const result = await run(f);
+  assert.equal(result.done, true); assert.equal(result.recoveredPages, 1);
+  assert.equal(result.pages, 1); assert.equal(result.attempts, 1);
+  assert.equal(result.publication.processedRows, 2); f.close();
+}
+{
+  const f = fixture(101); f.db.afterCommit = () => { f.db.overloadRead = true; };
+  const result = await run(f, { limit: 100 });
+  assert.equal(result.done, true); assert.equal(result.recoveredPages, 1);
+  assert.equal(result.pages, 2, 'overload in the checkpoint read counts the committed page exactly once');
+  assert.equal(result.publication.processedRows, 101); f.close();
+}
+{
+  const f = fixture(10); f.db.overloadsRemaining = 99;
+  await assert.rejects(run(f, { limit: 8 }));
+  assert.equal(f.db.transactions, 3, 'two bounded recoveries, never infinite retry');
+  assert.deepEqual(f.db.sourcePages.map(rows => rows.length), [8, 4, 2]);
+  assert.equal((await status(f.env)).processedRows, 0);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 0);
+  f.db.overloadsRemaining = 0;
+  assert.equal((await run(f)).done, true, 'the following invocation resumes the original durable cursor');
+  f.close();
+}
+{
+  const f = fixture(10); f.db.overloadsRemaining = 1;
+  await assert.rejects(run(f, { limit: 8, maxPages: 1 }));
+  assert.equal(f.db.transactions, 1, 'a failed attempt also consumes the caller batch budget');
+  assert.equal((await status(f.env)).processedRows, 0); f.close();
+}
+{
+  const f = fixture(10); f.db.overloadsRemaining = 1;
+  f.db.afterRollback = () => f.version('source-changed-during-overload');
+  await assert.rejects(run(f), e => e.code === 'receivables_publication_source_changed');
+  assert.equal(f.db.transactions, 1);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 0);
+  f.close();
+}
+{
+  const f = fixture(101); f.db.afterCommit = () => {
+    f.sqlite.prepare('UPDATE receivable_ledger_publications SET processed_rows=processed_rows+1').run();
+  };
+  f.db.overloadAfterCommit = true;
+  await assert.rejects(run(f, { limit: 100 }), e => e.code === 'receivables_publication_progress_unverified');
+  assert.equal(f.db.transactions, 1, 'an unexplained durable transition cannot be replayed');
+  f.close();
+}
+{
+  const f = fixture(101); f.db.afterCommit = () => {
+    f.sqlite.prepare("UPDATE receivable_ledger_publications SET lease_owner='other-owner'").run();
+  };
+  f.db.overloadAfterCommit = true;
+  await assert.rejects(run(f, { limit: 100 }), e => e.code === 'receivables_publication_progress_unverified');
+  assert.equal(f.db.transactions, 1); f.close();
+}
+console.log('Publication overload recovery: rollback, committed reply loss, read failure, bounded retries, source and ownership changes passed.');
