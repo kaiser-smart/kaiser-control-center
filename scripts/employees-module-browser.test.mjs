@@ -107,11 +107,12 @@ async function assertUsersPageEndsWithContent(page) {
 }
 
 async function assertUsersTableFits(page) {
-  if (page.viewportSize().width <= 900) return;
+  if (page.viewportSize().width <= 720) return;
+  await page.evaluate(() => document.fonts.ready);
   const layout = await page.locator("[data-access-users-panel] .users-table-wrap").evaluate(wrap => {
     const box = node => {
       const rect = node.getBoundingClientRect();
-      return { left: rect.left, right: rect.right, width: rect.width, height: rect.height, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth, overflow: node.scrollWidth - node.clientWidth };
+      return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth, overflow: node.scrollWidth - node.clientWidth };
     };
     const isNativeSelect = node => node instanceof HTMLSelectElement && !node.multiple && node.size <= 1 && getComputedStyle(node).appearance !== "none";
     const cellBox = node => {
@@ -128,8 +129,12 @@ async function assertUsersTableFits(page) {
         }
       }
       const label = nativeSelect ? node.querySelector(".manager-cell") : null;
+      const fieldLabel = getComputedStyle(node, "::before");
       return {
         label: node.dataset.label, ...box(node), nativeSelect, nativeLabel: label ? box(label) : null, textRects,
+        display: getComputedStyle(node).display,
+        fieldLabel: fieldLabel.content.replace(/^["']|["']$/g, ""),
+        fieldLabelVisible: fieldLabel.display !== "none" && fieldLabel.visibility !== "hidden",
         controls: [...node.querySelectorAll(".manager-cell, .manager-select")].map(child => {
           const css = getComputedStyle(child);
           return {
@@ -142,13 +147,30 @@ async function assertUsersTableFits(page) {
       };
     };
     const table = wrap.querySelector(".users-table");
+    const rows = [...table.querySelectorAll("[data-access-user-row]")].filter(row => !row.hidden);
+    const textContext = document.createElement("canvas").getContext("2d");
     return {
       viewport: innerWidth, wrap: box(wrap), scrollLeft: wrap.scrollLeft,
+      records: innerWidth <= 1200, tableDisplay: getComputedStyle(table).display,
+      editable: Boolean(document.querySelector("[data-access-user-form]")),
       headers: [...table.querySelectorAll("thead th")].map(node => ({ label: node.textContent.trim(), ...box(node) })),
-      rows: [...table.querySelectorAll("[data-access-user-row]")].filter(row => !row.hidden)
-        .map(row => [...row.querySelectorAll("td[data-label]")].map(cellBox)),
-      controls: [...table.querySelectorAll(".users-actions > button, .manager-select, .access-status")]
-        .map(node => ({ ...box(node), nativeSelect: isNativeSelect(node), cell: box(node.closest("td")) }))
+      rows: rows.map(row => [...row.querySelectorAll("td[data-label]")].map(cellBox)),
+      recordBoxes: rows.map(row => ({ ...box(row), actions: [...row.querySelectorAll(".users-actions > button")]
+        .map(button => button.hasAttribute("data-access-edit-user") ? "edit" : button.matches("[data-access-enable-user], [data-access-disable-user]") ? "status" : "unknown") })),
+      hiddenRows: [...table.querySelectorAll("tbody > tr[hidden]")].map(box),
+      controls: rows.flatMap(row => [...row.querySelectorAll(".users-actions > button, .manager-select, .access-status")])
+        .map(node => {
+          const css = getComputedStyle(node);
+          const selectedText = node instanceof HTMLSelectElement ? node.selectedOptions[0]?.label.trim() || "" : null;
+          if (selectedText !== null) textContext.font = css.font || `${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+          return {
+            ...box(node), nativeSelect: isNativeSelect(node), cell: box(node.closest("td")),
+            interactive: node.matches("button, select"), visibility: css.visibility,
+            selectedText, font: css.font,
+            selectedTextWidth: selectedText === null ? null : textContext.measureText(selectedText).width + Math.max(0, selectedText.length - 1) * (parseFloat(css.letterSpacing) || 0),
+            availableTextWidth: node.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+          };
+        })
     };
   });
   try {
@@ -156,7 +178,23 @@ async function assertUsersTableFits(page) {
     assert.ok(layout.wrap.left >= -2 && layout.wrap.right <= layout.viewport + 2, "users table wrapper fits the viewport");
     assert.ok(layout.wrap.overflow <= 2 && Math.abs(layout.scrollLeft) <= 2, "all user columns fit without horizontal scrolling");
     assert.deepEqual(layout.headers.map(cell => cell.label), columns);
-    for (const cells of [layout.headers, ...layout.rows]) {
+    if (layout.records) {
+      assert.equal(layout.tableDisplay, "block", "tablet users use readable records instead of seven narrow columns");
+      assert.ok(layout.rows.length > 0, "tablet record checks exercise populated users");
+      for (const [index, cells] of layout.rows.entries()) {
+        const record = layout.recordBoxes[index];
+        assert.deepEqual(record.actions, layout.editable ? ["edit", "status"] : [], "each record preserves authorized edit and account-status actions");
+        for (const [fieldIndex, cell] of cells.entries()) {
+          assert.equal(cell.display, "grid", "tablet fields retain their label and value layout");
+          assert.equal(cell.fieldLabel, cell.label, "every tablet field has its visible data label");
+          assert.equal(cell.fieldLabelVisible, true);
+          assert.ok(cell.top >= record.top - 2 && cell.bottom <= record.bottom + 2 && (!fieldIndex || cell.top >= cells[fieldIndex - 1].bottom - 2),
+            `all seven record fields remain visible without overlap: ${JSON.stringify({ record, cell })}`);
+        }
+      }
+      for (const row of layout.hiddenRows) assert.equal(row.height, 0, "record styles preserve hidden search rows");
+    }
+    for (const cells of [...(layout.records ? [] : [layout.headers]), ...layout.rows]) {
       assert.deepEqual(cells.map(cell => cell.label), columns, "all seven user columns remain present");
       for (const cell of cells) {
         assert.ok(cell.width > 0 && cell.height > 0 && cell.left >= layout.wrap.left - 2 && cell.right <= layout.wrap.right + 2,
@@ -174,8 +212,11 @@ async function assertUsersTableFits(page) {
       }
     }
     for (const control of layout.controls) {
-      assert.ok(control.width > 0 && control.height > 0 && control.left >= control.cell.left - 2 && control.right <= control.cell.right + 2 && (control.nativeSelect || control.overflow <= 2),
+      assert.ok(control.width > 0 && control.height > 0 && control.visibility === "visible" && control.left >= control.cell.left - 2 && control.right <= control.cell.right + 2 && (control.nativeSelect || control.overflow <= 2),
         `user status and controls fit their own column: ${JSON.stringify(control)}`);
+      if (layout.records && control.interactive) assert.ok(control.width >= 44 && control.height >= 44, "tablet record actions retain 44px touch targets");
+      if (layout.records && control.selectedText !== null) assert.ok(control.selectedTextWidth <= control.availableTextWidth,
+        `the full selected manager is readable without opening its popup: ${JSON.stringify(control)}`);
     }
   } catch (error) {
     const diagnostic = await page.locator("[data-access-users-panel] .users-table-wrap").evaluate(wrap => {

@@ -1,0 +1,70 @@
+name: NAN-22 verified CSS source transport
+
+on:
+  push:
+    branches: [codex/nan-22-simple-access]
+    paths:
+      - '.github/workflows/nan22-materialize-source.yml'
+      - 'patches/nan22-source-transport.patch'
+
+permissions: {}
+
+jobs:
+  materialize:
+    if: github.repository == 'kaiser-smart/kaiser-control-center' && github.ref == 'refs/heads/codex/nan-22-simple-access' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify the exact reviewed stylesheet and complete target tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'kaiser-smart/kaiser-control-center'
+          test "$GITHUB_REF" = 'refs/heads/codex/nan-22-simple-access'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git hash-object src/styles.css)" = '11a0fcd38634dc863c5cd2e0414454d94e15493a'
+          test "$(sha256sum patches/nan22-source-transport.patch | cut -d ' ' -f1)" = '27c6d2eb4c515fe2e682fda6034dbefbf4a6b4536d73651e276240a72548f13a'
+          git apply --check --index patches/nan22-source-transport.patch
+          git apply --index patches/nan22-source-transport.patch
+          test "$(git hash-object src/styles.css)" = '18916db2eab51ab8639d13ada113e15031cc1280'
+          test "$(git diff --cached --name-only)" = 'src/styles.css'
+          git update-index --force-remove .github/workflows/nan22-materialize-source.yml patches/nan22-source-transport.patch
+          test "$(git write-tree)" = '7fd49a00ef67855ad12b7a01283dc789fdff53c3'
+      - name: Transfer the verified immutable CSS blob without updating any branch
+        shell: bash
+        env:
+          NAN22_GIT_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PYTHON'
+          import hashlib, json, os, urllib.request
+          from pathlib import Path
+          assert os.environ['GITHUB_REPOSITORY'] == 'kaiser-smart/kaiser-control-center'
+          assert os.environ['GITHUB_REF'] == 'refs/heads/codex/nan-22-simple-access'
+          data = Path('src/styles.css').read_bytes()
+          expected = '18916db2eab51ab8639d13ada113e15031cc1280'
+          actual = hashlib.sha1(('blob ' + str(len(data)) + '\0').encode() + data).hexdigest()
+          assert actual == expected, 'Unexpected stylesheet content'
+          body = json.dumps({'encoding': 'utf-8', 'content': data.decode('utf-8')}).encode()
+          request = urllib.request.Request(
+              'https://api.github.com/repos/kaiser-smart/kaiser-control-center/git/blobs',
+              data=body, method='POST',
+              headers={'Authorization': 'Bearer ' + os.environ['NAN22_GIT_TOKEN'],
+                       'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json',
+                       'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'NAN22-verified-source-transport'})
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(RejectRedirect())
+          with opener.open(request, timeout=45) as response:
+              result = json.load(response)
+          assert result.get('sha') == expected, 'Unexpected remote blob SHA'
+          print(expected)
+          PYTHON

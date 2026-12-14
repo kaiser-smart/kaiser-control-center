@@ -1,0 +1,86 @@
+diff --git a/src/styles.css b/src/styles.css
+index 11a0fcd3..18916db2 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -18631,6 +18631,81 @@ body:has(.ai-assistant-promo-modal) {
+   }
+ }
+ 
++/* Keep every user field readable before seven columns have enough space.
++   The mobile workspace continues to own its compact records below 721px. */
++@media (min-width: 721px) and (max-width: 1200px) {
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) {
++    position: relative;
++    display: block;
++    width: 100%;
++    min-width: 0;
++    table-layout: auto;
++    background: transparent;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) thead {
++    position: absolute;
++    width: 1px;
++    height: 1px;
++    margin: -1px;
++    overflow: hidden;
++    clip: rect(0, 0, 0, 0);
++    clip-path: inset(50%);
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) tbody {
++    display: grid;
++    gap: 12px;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) tbody > tr:not([hidden]) {
++    display: block;
++    min-width: 0;
++    border: 1px solid var(--ui-v2-line, var(--line));
++    border-radius: var(--ui-v2-control-radius, 14px);
++    background: var(--ui-v2-surface-strong, #fff);
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) tbody > tr.users-table__row--selected:not([hidden]) {
++    background: var(--ui-v2-primary-pale, rgba(117, 189, 37, 0.08));
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td {
++    display: block;
++    min-width: 0;
++    padding: 10px 12px;
++    background: transparent;
++    white-space: normal;
++    overflow-wrap: anywhere;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td[data-label] {
++    display: grid;
++    grid-template-columns: minmax(8rem, 0.35fr) minmax(0, 1fr);
++    align-items: center;
++    gap: 8px 16px;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td[data-label]::before {
++    content: attr(data-label);
++    color: var(--ui-v2-muted, var(--muted));
++    font-size: 0.72rem;
++    font-weight: 900;
++    line-height: 1.2;
++    text-transform: uppercase;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td:last-child {
++    border-bottom: 0;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.users-contact, .manager-cell, .users-actions) {
++    min-width: 0;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .manager-cell {
++    grid-template-columns: minmax(0, 1fr);
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .access-status {
++    justify-self: start;
++  }
++  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.manager-select, .users-actions > button) {
++    min-width: 44px;
++    max-width: 100%;
++    min-height: 44px;
++  }
++}
++
+ .secondary-link--compact,
+ .text-action--compact {
+   min-height: 40px;
