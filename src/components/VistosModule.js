@@ -168,8 +168,7 @@ export function vistosModuleSection() {
 function navigation(state) {
   const current = state.query.entity;
   const tabs = [{ entity: "", label: "Dashboard" }, ...(state.catalog?.entities || [])];
-  return `<nav class="vsm-tabs" aria-label="Datové oblasti Vistosu">${tabs.map((item) => `<a href="${escape(state.href(vistosModuleRoute({ entity:item.entity })))}" data-link${current === item.entity ? ' aria-current="page"' : ""}>${entityIcon(item.entity)}<span>${escape(item.label)}</span></a>`).join("")}</nav>
-    <label class="vsm-mobile-nav"><span>Datová oblast</span><select data-vsm-nav>${tabs.map((item) => `<option value="${escape(state.href(vistosModuleRoute({ entity:item.entity })))}"${current === item.entity ? " selected" : ""}>${escape(item.label)}</option>`).join("")}</select></label>`;
+  return `<nav class="vsm-tabs" aria-label="Datové oblasti Vistosu">${tabs.map((item) => `<a href="${escape(state.href(vistosModuleRoute({ entity:item.entity })))}" data-link${current === item.entity ? ' aria-current="page"' : ""}>${entityIcon(item.entity)}<span>${escape(item.label)}</span></a>`).join("")}</nav>`;
 }
 
 export function renderVistosDashboard(payload, href = (path) => path) {
@@ -261,7 +260,7 @@ function dispose() {
   active.events.abort(); clearTimeout(active.timer); active = null;
 }
 function cancel(state) { if (state) { state.revision++; state.request?.abort(); if (state.status === "loading") state.status = "idle"; } }
-const FOCUS_ATTRIBUTES = ["data-vsm-refresh", "data-vsm-nav", "data-vsm-mode", "data-vsm-page-size", "data-vsm-filter", "data-vsm-id-submit", "data-vsm-key", "data-vsm-page", "name", "href"];
+const FOCUS_ATTRIBUTES = ["data-vsm-refresh", "data-vsm-mode", "data-vsm-page-size", "data-vsm-filter", "data-vsm-id-submit", "data-vsm-key", "data-vsm-page", "name", "href"];
 const FOCUS_REGIONS = [".vsm-tabs", ".vsm-bars", ".vsm-entity-grid", ".vsm-header", ".vsm-source-select", ".vsm-filters", ".vsm-pagination", ".vsm-alert", ".vsm-empty"];
 const focusRegion = (element) => FOCUS_REGIONS.find((selector) => element.closest(selector)) || "";
 function renderFocus(root, pending) {
@@ -289,17 +288,9 @@ function paint(state, onlyRows = false) {
   root.dataset.view = state.query.entity ? "entity" : "dashboard";
   if (onlyRows) { root.querySelector("[data-vsm-results]").innerHTML = rowsMarkup(state); return; }
   state.renderFocus = renderFocus(root,state.renderFocus);
-  const previousTabs = root.querySelector(".vsm-tabs"), tabScroll = previousTabs?.scrollLeft || 0;
-  const hadCurrentTab = !!previousTabs?.querySelector('[aria-current="page"]');
   root.innerHTML = `<header class="vsm-header"><div class="vsm-header-copy"><p class="vsm-eyebrow">SMART ODPADY / PŘEHLED DAT</p><h1>Vistos</h1><p>Datové oblasti, připojené zdroje a jejich aktualizace.</p></div><div class="vsm-header-art">${artIcon("vistos",state.href)}</div>
     <div class="vsm-header-footer"><div><span class="vsm-read-only">${SmartIcon("info")}Pouze pro čtení</span><p class="vsm-timestamp">${state.error && state.payload ? "Dříve načtený přehled" : "Přehled načten"}: ${escape(date(state.loadedAt))}${!state.query.entity ? " · Obnova přehledu každou minutu" : ""}</p></div><button type="button" data-vsm-refresh${state.status === "loading" ? " disabled" : ""}>${SmartIcon("refresh")}<span>${state.status === "loading" ? "Načítám…" : state.error ? "Zkusit znovu" : "Obnovit přehled"}</span></button></div></header>
     ${navigation(state)}${bodyMarkup(state)}`;
-  const tabs = root.querySelector(".vsm-tabs"), currentTab = tabs?.querySelector('[aria-current="page"]');
-  if (tabs) tabs.scrollLeft = tabScroll;
-  if (!hadCurrentTab && currentTab && tabs.clientWidth) {
-    const box = tabs.getBoundingClientRect(), selected = currentTab.getBoundingClientRect();
-    if (selected.left < box.left || selected.right > box.right) tabs.scrollLeft += selected.left - box.left - 5;
-  }
   restoreRenderFocus(root,state);
 }
 function schedule(state) {
@@ -374,7 +365,6 @@ export function mountVistosModule(app, { apiJson, user, href = (path) => path, n
     navigate(href(vistosModuleRoute({...state.query,mode:selectedMode(state,item) || "",...change})));
   };
   root.addEventListener("change", (event) => {
-    if (event.target.matches("[data-vsm-nav]")) navigate(event.target.value);
     if (event.target.matches("[data-vsm-page-size]") && state.status !== "loading") go({page:1,pageSize:Number(event.target.value)});
     if (event.target.matches("[data-vsm-mode]") && state.status !== "loading") {
       const item = state.catalog?.entities.find((entity) => entity.entity === state.query.entity);

@@ -35,7 +35,7 @@ const server=createServer(async(request,response)=>{
 });
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const origin=`http://127.0.0.1:${server.address().port}`;
-const definitions=[['Company','Firmy'],['DirectoryBranch','Provozovny'],['Contact','Kontakty'],['Contract','Smlouvy'],['ContractRow','Položky smluv'],['ServiceList','Zakázky'],['ServiceListItem','Položky zakázek'],['InvoiceIssued','Vydané faktury'],['Payment','Úhrady'],['Vehicle','Vozidla'],['AnalysesIvo','Rozbory'],['DirectoryWithBranch','Společný adresář']];
+const definitions=[['Company','Firmy'],['DirectoryBranch','Pobočky'],['Contact','Kontakty'],['Contract','Smlouvy'],['ContractRow','Položky smluv'],['ServiceList','Zakázkové listy'],['ServiceListItem','Položky zakázek'],['InvoiceIssued','Vydané faktury'],['Payment','Platby'],['Vehicle','Vozidla'],['AnalysesIvo','Rozbory'],['DirectoryWithBranch','Adresář firem a poboček']];
 function entities(storedCount=60,{invoiceExisting=true,directoryAvailable=true}={}){
   return definitions.map(([entity,label])=>{
     const archived=entity==='Company'?storedCount:entity==='ServiceList'?2:entity==='InvoiceIssued'?3:0;
@@ -61,12 +61,32 @@ function pagePayload(url,catalog){
   if(url.searchParams.has('id'))all=all.filter(row=>row.id===url.searchParams.get('id'));
   return {entity,status:all.length?'ready':'empty',readOnly:true,columns,rows:all.slice((page-1)*pageSize,page*pageSize),pagination:{page,pageSize,total:all.length,hasPrevious:page>1,hasNext:page*pageSize<all.length},source:{...source,loadedAt:new Date().toISOString(),countVerified:true,orderVerified:true,filterVerified:true}};
 }
+async function verifyNavigation(page,entity=''){
+  const nav=page.getByRole('navigation',{name:'Datové oblasti Vistosu',exact:true});
+  assert.deepEqual(await nav.locator('a>span').allTextContents(),['Dashboard',...definitions.map(([,label])=>label)]);
+  assert.equal(await page.locator('[data-vsm-nav],.vsm-mobile-nav').count(),0,'All viewports use the same direct links, without a hidden mobile selector');
+  const layout=await nav.evaluate(element=>{
+    const box=element.getBoundingClientRect();
+    return {overflow:element.scrollWidth>element.clientWidth+1,links:[...element.querySelectorAll('a')].map(link=>{
+      const rect=link.getBoundingClientRect(),label=link.querySelector('span');
+      return {text:label.textContent,inside:rect.left>=box.left-1&&rect.right<=box.right+1&&rect.top>=box.top-1&&rect.bottom<=box.bottom+1,
+        touch:rect.width>=44&&rect.height>=44,unclipped:label.scrollWidth<=label.clientWidth+1&&label.scrollHeight<=label.clientHeight+1};
+    })};
+  });
+  assert.equal(layout.overflow,false,'The area navigation must never hide links in horizontal overflow');
+  assert.equal(layout.links.length,13);
+  for(const link of layout.links){assert.ok(link.inside,`Navigation clips ${link.text}`);assert.ok(link.touch,`Small target: ${link.text}`);assert.ok(link.unclipped,`Truncated label: ${link.text}`);}
+  const current=nav.locator('[aria-current="page"]');
+  assert.equal(await current.count(),1);
+  assert.equal(new URL(await current.getAttribute('href'),'http://fixture').searchParams.get('entity')||'',entity);
+  return nav;
+}
 let browser;
 const errors=[],checks=[];
 try{
   await mkdir(output,{recursive:true});
   browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH}:{})});
-  for(const width of [320,375,768,1440]){
+  for(const width of [320,375,768,1024,1440,2048]){
     const context=await browser.newContext({viewport:{width,height:950},serviceWorkers:'block'});
     await context.addInitScript(()=>{Storage.prototype.setItem=()=>{throw Error('Vistos must not persist source records in browser storage');};indexedDB.open=()=>{throw Error('Vistos must not open browser data stores');};});
     let failDashboard=true,failEntity=null,slowEntity=null,releaseSlow=null,stored=60,invoiceExisting=true,directoryAvailable=true;
@@ -119,7 +139,15 @@ try{
     }
     assert.equal(calls.some(url=>url.startsWith('/api/vistos/entities/')),false,'The dashboard must not fetch every entity');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    const navigation=await verifyNavigation(page);
     await page.screenshot({path:path.join(output,`vistos-dashboard-${width}.png`)});
+    await navigation.getByRole('link',{name:'Adresář firem a poboček',exact:true}).click();
+    await page.locator('.vsm-table').waitFor();
+    assert.equal(new URL(calls.at(-1),origin).pathname,'/api/vistos/entities/DirectoryWithBranch');
+    const lastNavigation=await verifyNavigation(page,'DirectoryWithBranch');
+    await lastNavigation.screenshot({path:path.join(output,`vistos-navigation-${width}.png`)});
+    await lastNavigation.getByRole('link',{name:'Dashboard',exact:true}).click();
+    await page.locator('.vsm-kpis').waitFor();
     await page.locator('.vsm-bar-row[href$="entity=Company"]').evaluate(link=>link.focus({preventScroll:true}));
     const beforeTick=calls.length,tick=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/vistos/dashboard');
     await page.clock.fastForward(60001);await tick;
@@ -157,7 +185,7 @@ try{
     await page.getByRole('heading',{name:'Čtení zatím není dostupné'}).waitFor();
     await page.getByRole('link',{name:'Otevřít společný adresář firem a poboček',exact:true}).click();
     await page.locator('.vsm-table').waitFor();
-    assert.ok((await page.locator('.vsm-section-head h2').textContent()).includes('Společný adresář'));
+    assert.ok((await page.locator('.vsm-section-head h2').textContent()).includes('Adresář firem a poboček'));
     assert.equal(new URL(calls.at(-1),origin).pathname,'/api/vistos/entities/DirectoryWithBranch');
     directoryAvailable=false;
     await page.evaluate(()=>window.fixtureGo('/vistos?entity=DirectoryBranch'));
@@ -251,7 +279,7 @@ try{
     assert.equal(calls.length,beforeDeny,'A denied user must never request entity data');
     assert.deepEqual(blocked,[]);
     assert.deepEqual(resourceErrors,[],'Every requested stylesheet, script and approved icon must exist');
-    checks.push({width,sharedStyleCascade:true,decorativeIcons:true,waitingVsBlocked:true,keyboardFocusPreserved:true,keyboardDetails:true,mobileTableHeaders:true,dynamicDashboard:true,metadataOnlyPolling:true,nativeSourcesWithoutArchive:true,existingSourcePrecedence:true,qualityBadges:true,sourceChangeClearsRows:true,sharedDirectoryLink:true,unknownCounts:true,escaping:true,exactId:true,pageFilterOnly:true,serverPaging:true,sourceMode:true,staleError:true,authorizationClearsRows:true,lateResponsesIgnored:true,noStorage:true,noMutations:true});
+    checks.push({width,allTabsVisible:true,fullTabLabels:true,lastTabReachable:true,sharedStyleCascade:true,decorativeIcons:true,waitingVsBlocked:true,keyboardFocusPreserved:true,keyboardDetails:true,mobileTableHeaders:true,dynamicDashboard:true,metadataOnlyPolling:true,nativeSourcesWithoutArchive:true,existingSourcePrecedence:true,qualityBadges:true,sourceChangeClearsRows:true,sharedDirectoryLink:true,unknownCounts:true,escaping:true,exactId:true,pageFilterOnly:true,serverPaging:true,sourceMode:true,staleError:true,authorizationClearsRows:true,lateResponsesIgnored:true,noStorage:true,noMutations:true});
     await context.close();
   }
   assert.deepEqual(errors,[]);
