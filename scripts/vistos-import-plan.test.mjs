@@ -142,6 +142,17 @@ test('unknown stored version, changed field coverage, mappings or tombstones req
   assert.equal(remapped.records[0].reason, 'stored_mapping_or_columns_differ');
 });
 
+test('unqualified local timestamps keep their source wall clock instead of collapsing into the same day', async () => {
+  const first = (await plan({ payload: payload('2. 1. 2024 10:00:00') })).records[0];
+  const second = await plan({ payload: payload('2. 1. 2024 11:00:00'), observations: [exists(first)] });
+  assert.equal(first.sourceModified, null);
+  assert.equal(first.fields.Modified.source, '2. 1. 2024 10:00:00');
+  assert.equal(second.records[0].fields.Modified.source, '2. 1. 2024 11:00:00');
+  assert.notEqual(first.contentHash, second.records[0].contentHash);
+  assert.equal(second.records[0].reason, 'precise_modified_required_for_update');
+  assert.equal(second.summary.unchanged, 0);
+});
+
 test('unmapped columns and label references block proposed business writes', async () => {
   const unknown = await plan({ payload: { ...payload(), columns: [...payload().columns, 'Unknown'],
     rows: [payload().rows[0].concat('SYNTHETIC_UNMAPPED')] } });

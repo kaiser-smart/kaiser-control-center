@@ -445,11 +445,12 @@ async function analyzeVistosExport(payload, contract, options = {}, records = nu
       else if (!isBlank(value) && !['string', 'number', 'boolean'].includes(typeof value)) collector.add('error', 'unsupported_cell_type', { rowNumber, column: payload.columns[cellIndex] });
       else if (typeof value === 'number' && !Number.isFinite(value)) collector.add('error', 'nonfinite_cell_number', { rowNumber, column: payload.columns[cellIndex] });
     }
-    const values = new Map();
+    const values = new Map(), sourceCells = records ? new Map() : null;
     let sourceId = null, preciseModified = false, unresolvedReference = false;
     for (const { index: cellIndex, column, field } of mapping) {
       const parsed = fieldValue(cells[cellIndex], field, contract);
       values.set(field.key, parsed);
+      sourceCells?.set(field.key, cells[cellIndex]);
       if (parsed.missing) {
         if (field.required || field.role === 'id') collector.add('error', field.role === 'id' ? 'source_id_missing' : 'required_value_missing', { rowNumber, column });
         else if (field.role === 'modified') collector.add('warning', 'source_modified_missing', { rowNumber, column });
@@ -483,7 +484,8 @@ async function analyzeVistosExport(payload, contract, options = {}, records = nu
     if (records && sourceId) {
       const fields = Object.fromEntries([...values].filter(([, value]) => !value.ignored).map(([key, value]) =>
         [key, value.missing ? null : own(value, 'canonical') ? value.canonical
-          : { day: value.day ?? null, instant: value.instant ?? null, precision: value.precision ?? null }]));
+          : { day: value.day ?? null, instant: value.instant ?? null, precision: value.precision ?? null,
+            ...(!value.instant || value.uncertain ? { source: sourceCells.get(key) } : {}) }]));
       records.push({ rowNumber, sourceId, sourceModified: preciseModified ? values.get(modifiedField.key).instant : null,
         unresolvedReference, fields });
     }
