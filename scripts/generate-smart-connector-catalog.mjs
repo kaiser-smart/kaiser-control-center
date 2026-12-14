@@ -73,7 +73,7 @@ const MODULE_NAMES = {
   'modules': 'Pravidla modulů', 'notifications': 'Oznámení', 'receivables': 'Pohledávky',
   'rcs-sms-autopilot': 'RCS a SMS', 'self-repair': 'Samoopravy', 'settings': 'Nastavení',
   'tyres': 'Pneumatiky', 'users': 'Uživatelé', 'vehicle-tracking': 'Sledování vozidel',
-  'vistos': 'Zákazníci'
+  'vistos': 'Vistos'
 };
 
 const VISTOS_QUERIES = {
@@ -90,6 +90,7 @@ const DELEGATED_QUERY_HINTS = {
   'GET /api/ccs': ['from', 'to', 'plate', 'product', 'driver', 'card', 'state', 'offset'],
   'GET /api/customers/companies': ['id', 'page', 'pageSize'],
   'GET /api/customers/contacts': ['companyId', 'id', 'page', 'pageSize'],
+  'GET /api/vistos/entities/{entity}': ['page', 'pageSize', 'id', 'mode', 'columns'],
   'GET /api/communication/unmatched-replies': ['status', 'limit', 'offset'],
   'GET /api/notifications': ['dateFrom', 'dateTo', 'channel', 'status', 'type', 'employeeId', 'managerId', 'search', 'page', 'pageSize'],
   'GET /api/notifications/summary': ['dateFrom', 'dateTo']
@@ -98,10 +99,15 @@ const DELEGATED_QUERY_HINTS = {
 // contracts explicit so discovery includes required concurrency fields as well
 // as optional business fields, without widening the original authorization.
 const REVIEW_BODY_HINTS = {
+  'POST /api/vistos/import-preview': ['entity', 'columns', 'rows', 'exportedAt', 'scope'],
   'PATCH /api/communication/unmatched-replies/{id}': ['expectedUpdatedAt', 'assignedToUserId', 'status', 'note'],
   'PATCH /api/notifications/{id}/review': ['expectedRevision', 'reviewed', 'note']
 };
 const REVIEW_PERMISSION_HINTS = {
+  'GET /api/vistos/dashboard': [{ module: 'vistos', action: 'view' }],
+  'GET /api/vistos/entities': [{ module: 'vistos', action: 'view' }],
+  'GET /api/vistos/entities/{entity}': [{ module: 'vistos', action: 'view' }],
+  'POST /api/vistos/import-preview': [{ module: 'vistos', action: 'view' }, { module: 'integrations', action: 'manage' }],
   'GET /api/communication/unmatched-replies': [{ module: 'settings', action: 'view' }],
   'GET /api/communication/unmatched-replies/{id}': [{ module: 'settings', action: 'view' }],
   'PATCH /api/communication/unmatched-replies/{id}': [{ module: 'settings', action: 'view' }, { module: 'settings', action: 'manage' }],
@@ -109,6 +115,10 @@ const REVIEW_PERMISSION_HINTS = {
   'PATCH /api/notifications/{id}/review': [{ module: 'reports', action: 'view' }, { module: 'reports', action: 'edit' }]
 };
 const REVIEW_CONTRACT_NOTES = {
+  'GET /api/vistos/dashboard': 'Read-only scoped Vistos overview. Counts describe stored records, not provider totals or proof of a complete import. No background source scan or business mutation.',
+  'GET /api/vistos/entities': 'Read-only entity registry with stored/live availability, source provenance and unverified completeness explicitly distinguished. An unavailable source is not an empty imported entity.',
+  'GET /api/vistos/entities/{entity}': 'Bounded source-ID lookup and pagination for an allowlisted entity. Existing company and field disclosure permissions apply. Live reads require a verified source contract; text filtering of the current page is not a global search.',
+  'POST /api/vistos/import-preview': 'Admin-only read-only analysis of a decoded CSV/XLSX slice: at most 500 rows, 250 columns and 1 MiB JSON. Source schema is read from Vistos; client schema/verified flags are rejected. Returns counts, safe row/column diagnostics and audit hash, never source rows. Does not upload files, persist records, advance sync or authorize an import. Currency, references, scope, export completeness and API cutover still require review.',
   'GET /api/integrations/vistos/status': 'Read-only bounded synchronization summary, exact parent-checkpoint totals and latest 50 company-scoped runs with error codes. Capacity is measured against the approved plan; allowed capacity is not proof of completed synchronization. view=checkpoints returns metadata-only keyset pages; limit is 1–100 (default 50), cursor uses the previous nextCursor. Individual comparison payloads are not embedded in summaries or pages.',
   'GET /api/integrations/vistos/readiness': 'Admin-only bounded readiness summary. view=capacity measures approved capacity without loading checkpoints. view=checkpoints returns metadata-only keyset pages; limit is 1–100 (default 50), cursor uses the previous nextCursor. Truncation flags distinguish bounded summary lists from exact parent-checkpoint totals.',
   'GET /api/customers/companies': 'Read-only live Vistos company and branch directory. page starts at 1; pageSize is 1–50 (default 25). Optional id is an exact source record ID. No global text search or background import. Source identity, counts and pagination are validated; blocked source reads are errors, never an empty directory.',

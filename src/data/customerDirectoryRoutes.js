@@ -3,11 +3,10 @@ export const CUSTOMER_COMPANIES_ROUTE = `${CUSTOMER_DIRECTORY_ROUTE}/firmy`;
 export const CUSTOMER_CONTACTS_ROUTE = `${CUSTOMER_DIRECTORY_ROUTE}/kontakty`;
 export const CUSTOMER_DASHBOARD_ROUTE = `${CUSTOMER_DIRECTORY_ROUTE}/dashboard`;
 
-// Vistos remains the integration and permission identifier. Only these former
-// customer pages move; /vistos/propojeni and technical API paths stay separate.
+// The customer directory stays directly available. Vistos now has its own live
+// module/dashboard; only the former customer dashboard shares that overview.
 export const CUSTOMER_DIRECTORY_LEGACY_ROUTES = Object.freeze({
-  "/vistos": CUSTOMER_DIRECTORY_ROUTE,
-  "/vistos/dashboard": CUSTOMER_DASHBOARD_ROUTE
+  "/zakaznici/dashboard": "/vistos/dashboard"
 });
 
 export function resolveCustomerDirectoryPath(pathname) {

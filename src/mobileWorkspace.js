@@ -111,8 +111,8 @@ function paginate(container, rows, key, state, size = 8) {
 }
 function compactTables(shell, state) {
   shell.querySelectorAll('table, .fleet-table, .fleet-work-table').forEach((table, tableIndex) => {
-    // The customer directory owns its mobile cards, details and server paging.
-    if (table.matches('.customer-directory-table')) return;
+    // These source views own their mobile cards, details and server paging.
+    if (table.matches('.customer-directory-table,.vsm-table')) return;
     // Multi-span calendars keep their existing structure; permission inputs stay in their original form.
     if (table.querySelector('th[colspan], th[rowspan]') || /calendar/.test(table.className)) return;
     const headers = [...table.querySelectorAll('thead th, [role="columnheader"]')].map(node => node.textContent.trim());
