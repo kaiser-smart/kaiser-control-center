@@ -2344,6 +2344,9 @@ body:has(.employee-editor-backdrop) {
   .employee-editor__footer > div {
     display: grid;
     grid-template-columns: 1fr;
+  }
+
+  .employee-editor__footer > div {
     width: 100%;
   }
 
@@ -18589,6 +18592,39 @@ body:has(.ai-assistant-promo-modal) {
   }
   #app .ui-system-v2[data-ui-module="users"]:has(> [data-access-users-panel]) > .ui-pilot-sidebar {
     grid-row: 1 / span calc(var(--access-layout-rows) + var(--access-feedback-rows) + var(--access-error-rows));
+  }
+
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(th, td) {
+    padding-inline: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(1) { width: 15%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(2) { width: 20%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(3) { width: 10%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(4) { width: 17%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(5) { width: 11%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(6) { width: 13%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(7) { width: 14%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.users-contact, .manager-cell, .users-actions) {
+    min-width: 0;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.manager-select, .users-actions > button, .access-status) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .users-actions > button {
+    padding-inline: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .access-status {
+    padding-inline: 6px;
   }
 }
 

@@ -27,6 +27,8 @@ Aktuálně ověřená produkční metadata potvrzují verzi `0.1.943`, commit `8
 | Vlastní karta s odlišným ID účtu se mohla jevit jako cizí. | Vlastnictví se vyhodnocuje přes ověřené propojení karty na účet; stejné pravidlo používá backend i osobní odkazy. | Vlastní personální část funguje i pro starší stabilní ID karty. |
 | Starší neplatná hierarchie mohla blokovat i prostou opravu kontaktních údajů účtu. | Čistě kontaktní PATCH proti uloženému původnímu stavu obsahuje jen jméno, e-mail a telefon. Změny přístupových polí ponechávají úplnou validaci. | Admin může opravit kontakt bez přepisu nadřízeného; skutečná změna neplatné vazby zůstává odmítnutá. |
 | Přepínač přihlášení znovu odesílal nadřízeného a mohl zablokovat vypnutí účtu. | Samostatný PATCH obsahuje pouze stav a příznak aktivního účtu. | Admin může vypnout přístup i při historické vadě hierarchie; ostatní údaje zůstanou zachované a relace se obnoví. |
+| Dlouhá jména a e-maily vytlačovaly pravé sloupce tabulky za vodorovný posun i na desktopu. | Rozložení sloupců respektuje dostupnou šířku, dlouhé texty se zalamují a ovládací prvky se vejdou do své buňky. | Stav, poslední přihlášení a akce účtu jsou viditelné bez hledání vnitřního posuvníku. Mobilní karty zachovávají původní ovládání. |
+| Mobilní spodní lišta editoru nepokrývala celou šířku dialogu a vpravo prosvítal formulář. | Lišta zahrnuje i vodorovné okraje formuláře a tlačítka se zarovnávají se vstupy. | Ukládání a zrušení mají souvislé pozadí a správnou šířku i na úzkém mobilu. |
 
 Důležité stavy vysvětluje text; barva ani ikona nejsou jejich jediným nositelem. Formulář používá popisky, vysvětlení kontaktního požadavku, typ `tel`, automatické doplnění a živě oznamovaný souhrn role. Záložky mají minimální výšku 44 px, rozbalení katalogu 48 px a kontaktní odkazy na mobilu 44 px; telefon a e-mail jsou přímé odkazy.
 
@@ -80,6 +82,8 @@ Publikovaný commit `9fe1ef2b8a37217ddf1cb930f6e8f193e57b108d` následně úspě
 PWA kontrola nyní používá dva skutečné buildy a ověřuje využití HTTP cache před aktualizací i načtení nového hlavního skriptu, vnořených importů a build metadat po aktualizaci. Finální výsledky konkrétního commitu jsou vedené v [PR #367](https://github.com/kaiser-smart/kaiser-control-center/pull/367). Přístup k živému Pages náhledu vyžaduje Cloudflare Access; jeho přihlášené rozhraní tímto nebylo ověřeno.
 
 Stabilní navazující sada před publikací prošla **80/80 testů přístupů**, **9/9 testů zdroje/UI pohledávek v8**, syntaxí a kontrolou změn. Testy skutečného handleru pokrývají také samostatné vypnutí a zapnutí staršího účtu bez zásahu do hierarchie či grantů; vydaná relace při vypnutí přístup ztratí. Výsledky rozšířené matice 48 kombinací na prohlížeč a dvou skutečných PWA buildů musí potvrdit CI pro přesný publikovaný commit.
+
+Vizuální kontrola syntetických snímků doplnila opravy desktopové tabulky a mobilní spodní lišty. Browser sada měří skutečnou viditelnost pravých sloupců a akcí i zarovnání lišty a tlačítek; samotné nepřetečení celého dokumentu nestačí.
 
 ## Kontroly před sloučením a nasazením
 

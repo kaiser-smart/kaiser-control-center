@@ -106,6 +106,67 @@ async function assertUsersPageEndsWithContent(page) {
   assert.ok(layout.gap <= layout.allowance + 1, `users page must end after its content without empty grid rows: ${JSON.stringify(layout)}`);
 }
 
+async function assertUsersTableFits(page) {
+  if (page.viewportSize().width <= 900) return;
+  const layout = await page.locator("[data-access-users-panel] .users-table-wrap").evaluate(wrap => {
+    const box = node => {
+      const rect = node.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, width: rect.width, height: rect.height, overflow: node.scrollWidth - node.clientWidth };
+    };
+    const table = wrap.querySelector(".users-table");
+    return {
+      viewport: innerWidth, wrap: box(wrap), scrollLeft: wrap.scrollLeft,
+      headers: [...table.querySelectorAll("thead th")].map(node => ({ label: node.textContent.trim(), ...box(node) })),
+      rows: [...table.querySelectorAll("[data-access-user-row]")].filter(row => !row.hidden)
+        .map(row => [...row.querySelectorAll("td[data-label]")].map(node => ({ label: node.dataset.label, ...box(node) }))),
+      controls: [...table.querySelectorAll(".users-actions > button, .manager-select, .access-status")]
+        .map(node => ({ ...box(node), cell: box(node.closest("td")) }))
+    };
+  });
+  const columns = ["Jméno", "Kontakt", "Role", "Nadřízený", "Stav", "Poslední přihlášení", "Akce"];
+  assert.ok(layout.wrap.left >= -2 && layout.wrap.right <= layout.viewport + 2, "users table wrapper fits the viewport");
+  assert.ok(layout.wrap.overflow <= 2 && Math.abs(layout.scrollLeft) <= 2, "all user columns fit without horizontal scrolling");
+  assert.deepEqual(layout.headers.map(cell => cell.label), columns);
+  for (const cells of [layout.headers, ...layout.rows]) {
+    assert.deepEqual(cells.map(cell => cell.label), columns, "all seven user columns remain present");
+    for (const cell of cells) {
+      assert.ok(cell.width > 0 && cell.height > 0 && cell.left >= layout.wrap.left - 2 && cell.right <= layout.wrap.right + 2,
+        `user column remains visible inside the wrapper: ${JSON.stringify(cell)}`);
+      assert.ok(cell.overflow <= 2, `user column content wraps inside its cell: ${JSON.stringify(cell)}`);
+    }
+  }
+  for (const control of layout.controls) {
+    assert.ok(control.width > 0 && control.height > 0 && control.left >= control.cell.left - 2 && control.right <= control.cell.right + 2 && control.overflow <= 2,
+      `user status and controls fit their own column: ${JSON.stringify(control)}`);
+  }
+}
+
+async function assertEmployeeEditorFooterFits(page) {
+  if (page.viewportSize().width > 760) return;
+  const layout = await page.locator("[data-employee-card-form]").evaluate(form => {
+    const box = node => {
+      const rect = node.getBoundingClientRect();
+      return { left: rect.left, right: rect.right };
+    };
+    const left = form.getBoundingClientRect().left + form.clientLeft;
+    return {
+      viewport: { left, right: left + form.clientWidth },
+      footer: box(form.querySelector(".employee-editor__footer")),
+      input: box(form.querySelector('[name="firstName"]')),
+      buttons: [...form.querySelectorAll(".employee-editor__footer > button")].map(box)
+    };
+  });
+  for (const edge of ["left", "right"]) {
+    assert.ok(Math.abs(layout.footer[edge] - layout.viewport[edge]) <= 2,
+      `mobile employee footer covers the form scroll viewport, excluding native scrollbar/border: ${JSON.stringify(layout)}`);
+    assert.equal(layout.buttons.length, 2);
+    for (const button of layout.buttons) {
+      assert.ok(Math.abs(button[edge] - layout.input[edge]) <= 2,
+        `mobile employee actions align with the input edges: ${JSON.stringify(layout)}`);
+    }
+  }
+}
+
 async function assertEmployeeTabKeyboardState(page, tabId) {
   const tablist = page.getByRole("tablist", { name: "Detail zaměstnance" });
   const selected = tablist.getByRole("tab", { selected: true });
@@ -139,7 +200,7 @@ try {
     page.on("pageerror", error => errors.push(error.message));
     let actorOverrides = {};
     const actor = () => ({ id: "test-person", name: "Testovací Zaměstnanec", email: "test@example.test", role, department: "Provoz", status: "active", active: true, accessScopeVersion: "scope-1", ...actorOverrides });
-    let directory = [actor(), { id: "test-report", name: "Přímý podřízený", role: "ridic", email: "report@example.test", managerId: "test-person", active: true, status: "active", permissions: [{ moduleId: "absence", action: "export", allowed: false }, { moduleId: "fleet", action: "view", allowed: true }], allowedModules: ["vehicle-tracking"], deniedModules: ["fleet"] }, { id: "test-manager", name: "Testovací vedoucí", email: "manager@example.test", role: "management", active: true, status: "active" }];
+    let directory = [actor(), { id: "test-report", name: "Přímý podřízený", role: "ridic", email: "report@example.test", managerId: "test-person", active: true, status: "active", lastLoginAt: "2026-12-14T08:42:00.000Z", permissions: [{ moduleId: "absence", action: "export", allowed: false }, { moduleId: "fleet", action: "view", allowed: true }], allowedModules: ["vehicle-tracking"], deniedModules: ["fleet"] }, { id: "test-manager", name: "Testovací vedoucí", email: "manager@example.test", role: "management", active: true, status: "active" }];
     const employeeUserId = id => id === ownCardId ? "test-person" : id === foreignCardId ? "test-peer" : id;
     const canSee = id => employeeUserId(id) === "test-person" || companyRoles.has(role) || (supervisorRoles.has(role) && employeeUserId(id) === "test-report");
     const hasPrivate = id => employeeUserId(id) === "test-person" || companyRoles.has(role);
@@ -298,6 +359,7 @@ try {
         assert.equal(await page.locator('[data-employee-card-form] [name="role"]').isDisabled(), role !== "admin");
         assert.equal(await page.locator('[data-employee-card-form] [name="managerId"]').isDisabled(), role !== "admin");
         assert.equal(await page.locator('[data-employee-card-form] [name="department"]').isDisabled(), role !== "admin");
+        await assertEmployeeEditorFooterFits(page);
         if (role === "admin" && width === 375) await page.screenshot({ path: path.join(output, "employee-editor-375.png") });
         await page.locator(".employee-editor__header [data-employee-edit-close]").click();
       }
@@ -371,6 +433,7 @@ try {
       assert.equal(await page.locator("[data-access-enable-user], [data-access-disable-user]").count() > 0, role === "admin");
       assert.equal(await page.locator(".access-permissions-table, [data-access-role-form]").count(), 0);
       await assertUsersPageEndsWithContent(page);
+      await assertUsersTableFits(page);
       if (role === "admin") {
         directory.push(
           { id: "legacy-cycle-a", name: "Historický cyklus A", email: "cycle-a@example.invalid", role: "management", active: true, status: "active", managerId: "legacy-cycle-b", managerName: "Historický cyklus B", permissions: [{ moduleId: "absence", action: "export", allowed: false }], modules: ["employees", "absence"], allowedModules: ["fleet"], deniedModules: ["vehicle-tracking"] },
@@ -511,6 +574,7 @@ try {
 
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Access editor overflow ${width}`);
           await assertUsersPageEndsWithContent(page);
+          await assertUsersTableFits(page);
           if (width > 900) await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: path.join(output, `admin-simple-access-${width}.png`), fullPage: true });
           if (width === 375) {
