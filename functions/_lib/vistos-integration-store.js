@@ -1,3 +1,6 @@
+import {orderedVistosDetails} from './vistos-detail-prefetch.js';
+import {budgetedVistosPageSize} from './vistos-read-page-budget.js';
+import {praguePlanningDay,plannedJobsWindow,plannedJobsFilter,plannedJobsEnabled,plannedJobMatches} from './vistos-job-planning-window.js';
 import {withVerifiedReferenceLabels} from './vistos-reference-labels.js';
 import {jobAuditFilter} from './vistos-read-audit.js';
 import {getVistosJobReadSession} from './vistos-job-read-session.js';
@@ -57,17 +60,18 @@ export async function normalizeImportedRecord(db,row,options) {
   return record;
 }
 export async function syncVistosBatch(env,{installation,entity,mode='initial_backfill',actor='scheduler',pageSize=100,source=null,detailSource=null,now=new Date().toISOString()}={}) {
-  if(!['ServiceList','ServiceListItem','Payment','InvoiceIssued'].includes(entity)||(!['initial_backfill','delta','reconciliation','priority_backfill','recent_refresh'].includes(mode)&&!/^parent:[1-9][0-9]*$/.test(mode))) throw integrationError('invalid_sync_stream',400);
+  if(!['ServiceList','ServiceListItem','Payment','InvoiceIssued'].includes(entity)||(!['initial_backfill','delta','reconciliation','priority_backfill','recent_refresh','current_planned'].includes(mode)&&!/^parent:[1-9][0-9]*$/.test(mode))) throw integrationError('invalid_sync_stream',400);
   if(String(env.VISTOS_READ_SYNC_ENABLED)!=='true') throw integrationError('vistos_read_sync_disabled',503);
   const db=integrationDb(env),contract=await loadIntegrationContract(db,installation),rules=contract.entities?.[entity];
   if(!rules?.readVerified || !rules.orderVerified || !contract.companyIds?.length || !contract.capacityEvidence?.approvedAt) throw integrationError('vistos_read_contract_unverified',503);
-  const priority=mode==='priority_backfill',recent=mode==='recent_refresh',parentId=mode.startsWith('parent:')?mode.slice(7):null;
+  const priority=mode==='priority_backfill',recent=mode==='recent_refresh',current=mode==='current_planned',parentId=mode.startsWith('parent:')?mode.slice(7):null;
   let boundedFilter=null,parentFingerprint=null;
   if(priority) {
     if(entity!=='ServiceList'||!rules.priorityFilterVerified||!rules.detailOnImport)throw integrationError('vistos_priority_filter_unverified');
     boundedFilter=jobAuditFilter({entity,modifiedFrom:rules.priorityWindow?.from,modifiedTo:rules.priorityWindow?.to});
     if(!boundedFilter)throw integrationError('vistos_priority_filter_unverified');
   }
+  if(current&&(entity!=='ServiceList'||!plannedJobsEnabled(rules)))throw integrationError('vistos_planning_filter_unverified');
   if(recent&&(entity!=='ServiceList'||!recentJobsRefreshEnabled(rules)))throw integrationError('vistos_recent_refresh_unverified');
   if(parentId) {
     if(entity!=='ServiceListItem'||!rules.parentFilterVerified||rules.parentField!=='ServiceList_FK')throw integrationError('vistos_parent_filter_unverified');
@@ -97,9 +101,19 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
       await db.prepare("UPDATE vistos_sync_checkpoints SET generation=generation+1,offset=0,last_source_id=NULL,expected_count=NULL,status='queued',error_code=NULL,window_from=?,window_to=? WHERE id=?").bind(rules.priorityWindow.from,rules.priorityWindow.to,cp.id).run();
       cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
     }
+    if(current){
+      const desired=plannedJobsWindow(praguePlanningDay(now));
+      // Keep unfinished windows fixed across midnight and retries. A completed
+      // day advances only on a later invocation; it never replaces a partial page.
+      if(!cp.window_to||(cp.status==='compared'&&(cp.window_from!==desired.from||cp.window_to!==desired.to))){
+        await db.prepare("UPDATE vistos_sync_checkpoints SET generation=generation+1,offset=0,last_source_id=NULL,expected_count=NULL,status='queued',error_code=NULL,window_from=?,window_to=? WHERE id=?").bind(desired.from,desired.to,cp.id).run();
+        cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
+      }
+      boundedFilter=plannedJobsFilter({from:cp.window_from,to:cp.window_to});
+    }
     const parentCurrent=parentId&&JSON.parse(cp.comparison_json||'null')?.parentFingerprint===parentFingerprint&&cp.last_success_at>new Date(Date.parse(now)-86400000).toISOString();
     if(recent&&!recentJobsRefreshDue(cp,now))return {status:'compared',alreadyRead:true};
-    if(cp.status==='compared' && (mode==='initial_backfill'||parentCurrent||priority)) return {status:'compared',alreadyRead:true};
+    if(cp.status==='compared' && (mode==='initial_backfill'||parentCurrent||priority||current)) return {status:'compared',alreadyRead:true};
     if(cp.status==='compared') {
       await db.prepare(`UPDATE vistos_sync_checkpoints SET generation=generation+1,offset=0,last_source_id=NULL,expected_count=NULL,status='queued',window_from=NULL,window_to=NULL WHERE id=?`).bind(cp.id).run();
       cp=await db.prepare('SELECT * FROM vistos_sync_checkpoints WHERE id=?').bind(cp.id).first();
@@ -123,6 +137,8 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
     const readEnv={...env,VISTOS_EXACT_DECIMALS:true,VISTOS_REQUIRE_SHARED_BUDGET:true,syncRequestDeadline:Math.min(env.syncRequestDeadline||Infinity,Date.now()+90000)};
     if(!source)assertVistosInstallation(env,contract);
     const session=source?null:await getVistosJobReadSession(readEnv,installation);
+    pageSize=await budgetedVistosPageSize(readEnv,{requested:pageSize,detailOnImport:rules.detailOnImport,
+      reserveRequests:['ServiceList','ServiceListItem'].includes(entity)&&cp.offset>0?1:0});
     const filter=boundedFilter||(mode==='delta'?{Modified_From:cp.window_from,Modified_To:cp.window_to}:null);
     const page=source?await source({offset:cp.offset,length:pageSize,filter}):await getVistosPage(readEnv,session,entity,rules.columns,filter,cp.offset,pageSize,{order:rules.idOrder});
     if(!page.countEvidence?.filteredReported || !Number.isSafeInteger(page.filtered)||page.filtered<0) throw integrationError('vistos_count_unverified');
@@ -132,27 +148,38 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
       // Count decreases, moved anchors and bounded streams still restart safely.
       const growingJobs=entity==='ServiceList'&&mode==='initial_backfill'&&page.filtered>cp.expected_count;
       if(!growingJobs)throw integrationError('vistos_page_count_changed');
-      if(cp.offset>0){
-        const anchor=source?await source({offset:cp.offset-1,length:1,filter}):await getVistosPage(readEnv,session,entity,rules.columns,filter,cp.offset-1,1,{order:rules.idOrder});
-        if(!anchor.countEvidence?.filteredReported||anchor.filtered!==page.filtered||anchor.rows.length!==1||numericId(anchor.rows[0]?.Id)!==cp.last_source_id)throw integrationError('vistos_page_count_changed');
-      }
+    }
+    // A deletion plus an insertion can keep the source count unchanged while
+    // shifting an offset. Check the preceding ID on every resumed job page.
+    if(['ServiceList','ServiceListItem'].includes(entity)&&cp.offset>0){
+      const anchor=source?await source({offset:cp.offset-1,length:1,filter}):await getVistosPage(readEnv,session,entity,rules.columns,filter,cp.offset-1,1,{order:rules.idOrder});
+      if(!anchor.countEvidence?.filteredReported||anchor.filtered!==page.filtered||anchor.rows.length!==1||numericId(anchor.rows[0]?.Id)!==cp.last_source_id)throw integrationError('vistos_page_count_changed');
     }
     if(page.rows.length>pageSize||(!page.rows.length&&cp.offset<page.filtered)||cp.offset+page.rows.length>page.filtered) throw integrationError('vistos_page_range_mismatch');
     let last=cp.last_source_id?BigInt(cp.last_source_id):0n;
-    const statements=[];let pendingBytes=0;
+    // Validate the entire list page before starting any look-ahead detail read.
     for(const row of page.rows) {
       const id=numericId(row.Id); if(!id||BigInt(id)<=last) throw integrationError('vistos_page_order_unstable'); last=BigInt(id);
       if(mode==='delta') { const t=sourceTime(row.Modified).instant;if(!t||t<cp.window_from||t>=cp.window_to) throw integrationError('vistos_modified_filter_ignored'); }
       if(parentId&&!referenceIds(row,'ServiceList_FK','list').includes(parentId))throw integrationError('vistos_parent_filter_ignored');
+    }
+    if(rules.detailOnImport&&source&&!detailSource)throw integrationError('vistos_detail_source_missing');
+    const readDetail=async row=>!rules.detailOnImport?null:detailSource?detailSource(numericId(row.Id)):
+      (await getVistosById(readEnv,session,entity,numericId(row.Id),rules.detailColumns||rules.columns||[])).row;
+    // The automatic jobs run reuses one scoped login. Direct calls and finance
+    // retain sequential reads; all fetches still consume the same atomic budget.
+    const concurrency=rules.detailOnImport&&['ServiceList','ServiceListItem'].includes(entity)&&readEnv.vistosJobReadSessions instanceof Map?2:1;
+    const statements=[];let pendingBytes=0;
+    for await(const {row,detail} of orderedVistosDetails(page.rows,readDetail,{concurrency})) {
+      const id=numericId(row.Id);
       const previous=await db.prepare('SELECT * FROM vistos_source_records WHERE installation=? AND entity=? AND source_id=?').bind(installation,entity,id).first();
       let record=await normalizeImportedRecord(db,row,{installation,entity,contract,previous,now});
       if(rules.detailOnImport) {
         // A failed detail rolls back this page's data/checkpoint; retry is read-only.
         // One shared login and a bounded page prevent a detail call per new session.
-        if(source&&!detailSource)throw integrationError('vistos_detail_source_missing');
-        const detail=detailSource?await detailSource(id):(await getVistosById(readEnv,session,entity,id,rules.detailColumns||rules.columns||[])).row;
         if(numericId(detail?.Id)!==id)throw integrationError('vistos_detail_identity_mismatch');
         if(parentId&&!referenceIds(detail,'ServiceList_FK','detail').includes(parentId))throw integrationError('vistos_parent_filter_ignored');
+        if(current&&!plannedJobMatches(detail,{from:cp.window_from,to:cp.window_to}))throw integrationError('vistos_planning_filter_ignored');
         if(priority||recent) {
           const t=detail.Modified;
           if(typeof t!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(t)||t<cp.window_from||t>=cp.window_to)throw integrationError('vistos_modified_filter_ignored');

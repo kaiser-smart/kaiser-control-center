@@ -1,3 +1,4 @@
+import {plannedJobsWindow,plannedJobsFilter,plannedJobMatches} from './vistos-job-planning-window.js';
 import {getVistosById, getVistosPage, getVistosSchemaEntity, loginVistosExecute} from './vistos-execute-client.js';
 import {vistosSchemaColumnNames} from './vistos-contacts-audit.js';
 import {numericId, referenceIds} from './vistos-values.js';
@@ -42,10 +43,11 @@ async function jobFieldMetadata(env,session,entity) {
   }catch(error){return {status:'unavailable',errorCode:/^[a-z0-9_]+$/.test(error.code||'')?error.code:'metadata_unavailable'};}
 }
 function ascending(rows) { return rows.every((r,i) => numericId(r.Id) && (i===0 || BigInt(r.Id)>BigInt(rows[i-1].Id))); }
-export function jobAuditFilter({entity,modifiedFrom=null,modifiedTo=null,parentId=null}) {
-  if(!modifiedFrom&&!modifiedTo&&!parentId)return null;
+export function jobAuditFilter({entity,modifiedFrom=null,modifiedTo=null,parentId=null,planningDay=null}) {
+  if(!modifiedFrom&&!modifiedTo&&!parentId&&planningDay===null)return null;
   const invalid=()=>{throw Object.assign(new Error('invalid_job_audit_filter'),{code:'invalid_job_audit_filter',status:400});};
   if(!['ServiceList','ServiceListItem'].includes(entity))invalid();
+  if(planningDay!==null){if(entity!=='ServiceList'||parentId||modifiedFrom||modifiedTo)invalid();return plannedJobsFilter(plannedJobsWindow(planningDay));}
   if(parentId) {
     if(entity!=='ServiceListItem'||!numericId(parentId)||modifiedFrom||modifiedTo)invalid();
     return {ServiceList_FK:[Number(parentId)]};
@@ -55,9 +57,9 @@ export function jobAuditFilter({entity,modifiedFrom=null,modifiedTo=null,parentI
   if(!valid(modifiedFrom)||!valid(modifiedTo)||modifiedFrom>=modifiedTo||Date.parse(modifiedTo+'Z')-Date.parse(modifiedFrom+'Z')>92*86400000)invalid();
   return {Modified_From:modifiedFrom,Modified_To:modifiedTo};
 }
-export async function auditVistosRead(env,{entity='ServiceList',id=null,start=0,modifiedFrom=null,modifiedTo=null,parentId=null}={}) {
+export async function auditVistosRead(env,{entity='ServiceList',id=null,start=0,modifiedFrom=null,modifiedTo=null,parentId=null,planningDay=null}={}) {
   if (!AUDIT_ENTITIES.includes(entity)||!Number.isSafeInteger(start)||start<0||start>10000000||(id!==null&&!numericId(id))) throw Object.assign(new Error('invalid_read_audit'),{code:'invalid_read_audit',status:400});
-  const filter=jobAuditFilter({entity,modifiedFrom,modifiedTo,parentId});
+  const filter=jobAuditFilter({entity,modifiedFrom,modifiedTo,parentId,planningDay});
   const readEnv={...env,VISTOS_EXACT_DECIMALS:true,syncRequestDeadline:Date.now()+90000};
   const session=await loginVistosExecute(readEnv),schema=await getVistosSchemaEntity(readEnv,session,entity);
   const fields=vistosSchemaColumnNames(schema).filter(k=>!EXCLUDE.test(k));
@@ -82,7 +84,7 @@ export async function auditVistosRead(env,{entity='ServiceList',id=null,start=0,
   };
   if(filter) {
     const rows=[...first.rows,...second.rows,...repeat.rows];
-    const matches=row=>parentId?referenceIds(row,'ServiceList_FK','list').includes(String(parentId)):
+    const matches=row=>planningDay?plannedJobMatches(row,plannedJobsWindow(planningDay)):parentId?referenceIds(row,'ServiceList_FK','list').includes(String(parentId)):
       typeof row.Modified==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(row.Modified)&&row.Modified>=modifiedFrom&&row.Modified<modifiedTo;
     result.filterEvidence={requested:filter,rowsChecked:rows.length,allObservedRowsMatch:rows.every(matches),nonEmpty:first.rows.length>0,
       excludedRowsReported:first.countEvidence.totalReported&&first.countEvidence.filteredReported&&first.filtered<first.total,completeProof:false};
@@ -91,7 +93,7 @@ export async function auditVistosRead(env,{entity='ServiceList',id=null,start=0,
       for(const sourceId of ids) {
         try {
           const {row}=await detailRead(sourceId);
-          checks.push({id:sourceId,modified:typeof row.Modified==='string'?row.Modified.slice(0,50):null,matches:matches(row)});
+          checks.push({id:sourceId,modified:typeof row.Modified==='string'?row.Modified.slice(0,50):null,...(planningDay?{dateStart:row.DateStart,dateEnd:row.DateEnd}:{}),matches:matches(row)});
         } catch(error) { checks.push({id:sourceId,matches:false,errorCode:/^[a-z0-9_]+$/.test(error.code||'')?error.code:'detail_unavailable'}); }
       }
       result.filterEvidence.listModifiedMissing=rows.filter(r=>!Object.hasOwn(r,'Modified')).length;
@@ -99,6 +101,7 @@ export async function auditVistosRead(env,{entity='ServiceList',id=null,start=0,
       result.filterEvidence.allObservedDetailsMatch=checks.length>0&&checks.every(c=>c.matches);
     }
   }
+  if(planningDay)result.planningWindow={day:planningDay,...plannedJobsWindow(planningDay),meaning:'provider_superset_local_calendar_filters_authoritative'};
   result.count={total:first.total,filtered:first.filtered,evidence:first.countEvidence};
   result.order={requested:order,ascending:ascending([...first.rows,...second.rows]),repeatStable:JSON.stringify(first.rows.map(r=>r.Id))===JSON.stringify(repeat.rows.map(r=>r.Id)),
     countStable:first.filtered===second.filtered&&first.filtered===repeat.filtered,ids:[...first.rows,...second.rows].map(r=>numericId(r.Id))};

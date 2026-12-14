@@ -1,3 +1,4 @@
+import {readJobItemsSnapshot} from './vistos-job-items-snapshot.js';
 import { json, requireUserPermission } from './auth.js';
 import {jobsSyncHealth} from './vistos-jobs-health.js';
 import {capacityContractStatus,measureVistosCapacity,readVistosCheckpointSummary,readVistosCheckpointPage} from './vistos-sync-diagnostics.js';
@@ -42,13 +43,17 @@ export async function listJobs(scope,url) {
   const sorts={term:'COALESCE(planned_start,planned_day) IS NULL, COALESCE(planned_start,planned_day) ASC',number:'number ASC',status:'status ASC'};
   const sort=sorts[params.get('sort')||'term'];if(!sort)throw integrationError('invalid_sort',400);
   const filter=where.join(' AND ');
-  const stats=await scope.db.prepare(`SELECT COUNT(*) AS total,COALESCE(SUM(status='in_progress'),0) AS inProgress,COALESCE(SUM(unassigned),0) AS unassigned,COALESCE(SUM(needs_review),0) AS review,
-    COALESCE(SUM(planned_day IS NULL AND planned_start IS NULL),0) AS unknownDate FROM vistos_source_records WHERE ${filter}`).bind(...bind).first();
+  // D1 executes a batch in one transaction. Counts and page rows must share
+  // the same snapshot while the import runner commits new headers.
+  const statements=[scope.db.prepare(`SELECT COUNT(*) AS total,COALESCE(SUM(status='in_progress'),0) AS inProgress,COALESCE(SUM(unassigned),0) AS unassigned,COALESCE(SUM(needs_review),0) AS review,
+    COALESCE(SUM(planned_day IS NULL AND planned_start IS NULL),0) AS unknownDate FROM vistos_source_records WHERE ${filter}`).bind(...bind)];
   if(dateFilterIndex>=0){
     const withoutDate=where.filter((_,i)=>i!==dateFilterIndex),withoutDateBind=bind.filter((_,i)=>i<dateBindStart||i>=dateBindStart+dateBindCount);
-    const unknown=await scope.db.prepare(`SELECT COUNT(*) AS count FROM vistos_source_records WHERE ${withoutDate.join(' AND ')} AND planned_day IS NULL AND planned_start IS NULL`).bind(...withoutDateBind).first();stats.unknownDate=unknown.count;
+    statements.push(scope.db.prepare(`SELECT COUNT(*) AS count FROM vistos_source_records WHERE ${withoutDate.join(' AND ')} AND planned_day IS NULL AND planned_start IS NULL`).bind(...withoutDateBind));
   }
-  const {results=[]}=await scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${filter} ORDER BY ${sort},source_id,id LIMIT ? OFFSET ?`).bind(...bind,size,(page-1)*size).all();
+  statements.push(scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${filter} ORDER BY ${sort},source_id,id LIMIT ? OFFSET ?`).bind(...bind,size,(page-1)*size));
+  const snapshot=await scope.db.batch(statements),stats=snapshot[0].results[0],results=snapshot.at(-1).results||[];
+  if(dateFilterIndex>=0)stats.unknownDate=snapshot[1].results[0].count;
   const {results:streams=[]}=await scope.db.prepare(`SELECT mode,status,offset,expected_count,last_success_at,updated_at,error_code FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList'`).bind(scope.installation).all();
   const importProgress=await scope.db.prepare(`SELECT COUNT(*) AS total,MAX(r.received_at) AS lastReceivedAt,
     COALESCE(SUM(CASE WHEN c.status='compared' AND json_extract(c.comparison_json,'$.parentFingerprint')=r.fingerprint THEN 0 ELSE 1 END),0) AS itemsPending
@@ -110,6 +115,17 @@ async function transfers(scope,url,env) {
   return {candidates,rows:results.map(r=>({...r,payload:JSON.parse(r.payload_json),payload_json:undefined})),pending:pending.map(r=>({id:r.allocation_id,payload:JSON.parse(r.payload_json)})),stats,page,pagination:{page,pageSize,hasNext:candidatesMore||results.length===pageSize,total:stats.filter(s=>!status||s.state===status).reduce((n,s)=>n+s.count,0)},writerEnabled:String(env.VISTOS_PAYMENT_WRITE_ENABLED)==='true'};
 }
 const ERROR_TEXT={vistos_company_scope_required:'Chybí potvrzený firemní rozsah přístupu.',vistos_company_forbidden:'K této firmě nemáte přístup.',vistos_read_sync_disabled:'Načítání zatím není aktivováno.',vistos_read_contract_unverified:'Nejprve je nutné ověřit datový kontrakt Vistosu.',d1_bulk_capacity_blocked:'Import čeká na ověření kapacity databáze.',transfer_gate_blocked:'Přenos čeká na ověření účetních podmínek.',tracking_permission_required:'Nemáte oprávnění ke sledování vozidel.'};
+// Available only to operators who already have both sensitive job disclosures.
+// Values, long identifiers and URLs are removed; no raw request or SQL bindings.
+export function storageReadDiagnostic(error,user) {
+  if(!hasPermission(user,'integrations','manage')||
+    !hasPermission(user,'jobs','view_finance')||!hasPermission(user,'jobs','view_personal'))return null;
+  const clean=value=>String(value||'').replace(/https?:\/\/\S+/gi,'[url]').replace(/(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g,'[value]')
+    .replace(/\b[A-Za-z0-9_+\/-]{32,}={0,2}\b/g,'[identifier]').replace(/\b\d{4,}(?:[.,]\d+)?\b/g,'#').replace(/[\r\n]+/g,' ').slice(0,240);
+  const frames=String(error?.stack||'').split('\n').slice(1,6).map(line=>line.match(/\bat\s+(?:async\s+)?([A-Za-z0-9_$.<>]+)/)?.[1]).filter(Boolean);
+  return {name:/^[A-Za-z0-9_.]{1,60}$/.test(error?.name||'')?error.name:'Error',message:clean(error?.message),cause:clean(error?.cause?.message),frames};
+}
+
 export async function handleVistosRequest(context,action,readAttempt=0) {
   const {request,env,params={}}=context,url=new URL(request.url),mutating=request.method==='POST';
   const module=action.startsWith('transfer')||action==='allocation-confirm'?'receivables':action.startsWith('integration')?'integrations':'jobs';
@@ -152,12 +168,11 @@ export async function handleVistosRequest(context,action,readAttempt=0) {
     if(action==='job-detail') {
       const page=Number(url.searchParams.get('itemsPage')||1),pageSize=100;
       if(!Number.isSafeInteger(page)||page<1||page>100000)throw integrationError('invalid_page',400);
-      const itemScope="entity='ServiceListItem' AND installation=? AND parent_id=? AND company_id IN ("+scope.companies.map(()=>'?')+")";
-      const total=(await scope.db.prepare(`SELECT COUNT(*) AS total FROM vistos_source_records WHERE ${itemScope}`).bind(scope.installation,job.source_id,...scope.companies).first()).total;
-      const {results:items=[]}=await scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${itemScope} ORDER BY source_id,id LIMIT ? OFFSET ?`).bind(scope.installation,job.source_id,...scope.companies,pageSize,(page-1)*pageSize).all();
+      const snapshot=await readJobItemsSnapshot(scope,job,{page,pageSize});
+      const {items,total}=snapshot;
       const contract=await loadIntegrationContract(scope.db,scope.installation);
-      const coverage=await scope.db.prepare("SELECT status,comparison_json FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceListItem' AND mode=?").bind(scope.installation,'parent:'+job.source_id).first();
-      return json({job:publicSourceRecord(job,scope.rights,contract.entities?.ServiceList),items:items.map(r=>publicSourceRecord(r,scope.rights,contract.entities?.ServiceListItem)),itemsPagination:{page,pageSize,total,hasNext:page*pageSize<total},itemsPartial:coverage?.status!=='compared'||JSON.parse(coverage?.comparison_json||'null')?.parentFingerprint!==job.fingerprint,
+      return json({job:publicSourceRecord(job,scope.rights,contract.entities?.ServiceList),items:items.map(r=>publicSourceRecord(r,scope.rights,contract.entities?.ServiceListItem)),itemsPagination:{page,pageSize,total,hasNext:page*pageSize<total},itemsPartial:snapshot.partial,
+        itemsRetainedOutsideComparison:snapshot.retainedOutsideComparison,
         itemsAvailable:contract.entities?.ServiceListItem?.readVerified===true&&Boolean(contract.entities.ServiceListItem.parentField),attachmentsAvailable:false,rights:scope.rights});
     }
     if(action==='job-history') {
@@ -189,6 +204,7 @@ export async function handleVistosRequest(context,action,readAttempt=0) {
       await new Promise(resolve=>setTimeout(resolve,150));
       return handleVistosRequest(context,action,1);
     }
-    return json({error:ERROR_TEXT[code]||'Údaje se nepodařilo načíst nebo ověřit. Zkontrolujte podmínky propojení.',code},error.status||503);
+    const diagnostic=request.method==='GET'&&['jobs-list','job-detail','job-history'].includes(action)&&code==='vistos_storage_unavailable'?storageReadDiagnostic(error,auth.user):null;
+    return json({error:ERROR_TEXT[code]||'Údaje se nepodařilo načíst nebo ověřit. Zkontrolujte podmínky propojení.',code,...(diagnostic?{diagnostic}:{})},error.status||503);
   }
 }

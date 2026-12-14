@@ -116,6 +116,7 @@ export function mountVistosWorkspace(app,{apiJson:requestJson,user}) {
               const paging=fresh.itemsPagination||{page:1,total:fresh.items.length,hasNext:false};
               content.innerHTML=`<h3>Položky zakázky</h3><p>Načteno položek: ${escape(paging.total)}</p>${message?`<p role="status">${escape(message)}</p>`:''}
                 ${fresh.itemsPartial?'<p class="vj-notice">Položky této zakázky se ještě doplňují z Vistosu.</p>':''}
+                ${fresh.itemsRetainedOutsideComparison>0?`<p class="vj-notice">Starší položky mimo poslední dokončené porovnání s Vistosem: ${escape(fresh.itemsRetainedOutsideComparison)}. Jsou uchované v historii a nejsou započtené do tohoto seznamu.</p>`:''}
                 ${fresh.items.length?itemRows(fresh.items,fresh.rights):`<div class="vj-empty"><h4>${!fresh.itemsAvailable?'Položky zatím nejsou dostupné z Vistosu.':fresh.itemsPartial?'Položky zatím nejsou načtené.':'Zakázka nemá položky.'}</h4><p>${fresh.itemsPartial?'Import této zakázky není dokončen.':'Zobrazený stav vychází z dostupného zdroje.'}</p></div>`}${headerPrices(fresh.job,fresh.rights)}
                 <div class="vj-pagination"><button type="button" data-items-reload>Obnovit zobrazení položek</button>${fresh.itemsAvailable&&fresh.rights?.manage?'<button type="button" data-items-import>Načíst položky z Vistosu</button>':''}</div>
                 ${paging.total>100?`<div class="vj-pagination"><button type="button" data-items-prev ${paging.page<=1?'disabled':''}>Předchozí položky</button><span>Strana ${paging.page}</span><button type="button" data-items-next ${paging.hasNext?'':'disabled'}>Další položky</button></div>`:''}`;
@@ -165,7 +166,7 @@ export function mountVistosWorkspace(app,{apiJson:requestJson,user}) {
     if(pending)return;pending=true;el.disabled=true;
     try{
       if(action==='sync')await post('/api/integrations/vistos/sync',{entity:el.dataset.entity,mode:'initial_backfill'});
-      if(action==='refresh'&&view==='jobs'&&hasPermission(user,'integrations','manage'))await post('/api/integrations/vistos/sync',{entity:'ServiceList',mode:'initial_backfill'});
+      // Refresh the displayed snapshot without starting a historical import.
       if(action==='preview'){const ids=data.pending.map(r=>r.id),preview=await post('/api/receivables/vistos/payment-transfers/preview',{ids});opener=el;const dlg=modal('Potvrdit přenos úhrad',`<p>${preview.allocations.length} alokací</p>${preview.allocations.map(a=>`<p>Firma ${escape(a.payload.companyId)} · faktura ${escape(a.payload.invoiceSourceId)} · ${escape(a.payload.amount)} ${escape(a.payload.currencyId)}${a.gate.enabled?'':`<br>${escape(a.gate.reasons.join(', '))}`}</p>`).join('')}${preview.ready?button('Potvrdit zápis do Vistosu','submit','class="vj-primary"'):'<p>Přenos je zablokovaný konkrétními podmínkami výše.</p>'}`);dlg.querySelector('[data-vj-action="submit"]')?.addEventListener('click',async e=>{e.target.disabled=true;try{await post('/api/receivables/vistos/payment-transfers/submit',{ids,fingerprint:preview.fingerprint});closeModal();await load();}catch(err){dlg.querySelector('[data-dialog-body]').insertAdjacentHTML('beforeend',`<p role="alert">${escape(err.message)}</p>`);}});}
       else await load();
     }catch(err){error(err.message);}finally{pending=false;if(el.isConnected)el.disabled=false;}

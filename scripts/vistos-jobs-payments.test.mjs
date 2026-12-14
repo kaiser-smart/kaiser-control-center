@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {decimal,addDecimal,compareDecimal,exactJsonParse,referenceIds,invoiceAccountingState,fingerprint} from '../functions/_lib/vistos-values.js';
 import {mergeSourceFields,discloseFields,normalizeSourceRecord} from '../functions/_lib/vistos-source-model.js';
 import {syncVistosBatch,authorizedIntegrationScope,persistVerifiedSourceReadback} from '../functions/_lib/vistos-integration-store.js';
-import {listJobs,pragueDayBounds,handleVistosRequest} from '../functions/_lib/vistos-jobs-api.js';
+import {listJobs,pragueDayBounds,handleVistosRequest,storageReadDiagnostic} from '../functions/_lib/vistos-jobs-api.js';
 import {deriveJobExecution} from '../functions/_lib/vistos-job-execution.js';
 import {verifiedTcarsTime} from '../functions/_lib/vistos-tracking-enrichment.js';
 import {loadJobTrackingInterval,vehicleTrackingHistoryPoint} from '../functions/_lib/vehicle-tracking-history.js';
@@ -23,7 +23,7 @@ export function fixtureDb(){
  CREATE TABLE receivable_payment_transactions(id TEXT PRIMARY KEY,raw_payload TEXT,bank_transaction_id TEXT,booking_date TEXT,currency TEXT,source TEXT);
  CREATE TABLE receivable_invoices(id TEXT PRIMARY KEY,visto_invoice_id TEXT);`);
  for(const file of ['archive/0003_vistos_jobs_payments.sql','core/0006_vistos_integration_controls.sql','audit/0005_vistos_jobs_payments_audit.sql'])sqlite.exec(readFileSync(new URL('../migrations/modular/'+file,import.meta.url),'utf8'));
- const db={sqlite,failBatch:false,prepare(sql){let values=[];return {sql,bind(...v){assert.ok(v.length<=100);values=v;return this;},async first(){return sqlite.prepare(sql).get(...values)||null;},async all(){return {results:sqlite.prepare(sql).all(...values),meta:{size_after:1024}};},async run(){const r=sqlite.prepare(sql).run(...values);return {meta:{changes:Number(r.changes)}};}};},async batch(stmts){sqlite.exec('BEGIN');try{const output=[];for(const stmt of stmts){output.push(await stmt.run());if(db.failBatch&&stmt.sql.includes('vistos_sync_checkpoints SET offset')){db.failBatch=false;throw Error('injected checkpoint crash');}}sqlite.exec('COMMIT');return output;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};return db;
+ const db={sqlite,failBatch:false,prepare(sql){let values=[];return {sql,bind(...v){assert.ok(v.length<=100);values=v;return this;},async first(){return sqlite.prepare(sql).get(...values)||null;},async all(){return {results:sqlite.prepare(sql).all(...values),meta:{size_after:1024}};},async run(){const r=sqlite.prepare(sql).run(...values);return {meta:{changes:Number(r.changes)}};}};},async batch(stmts){sqlite.exec('BEGIN');try{const output=[];for(const stmt of stmts){output.push(/^SELECT\b/i.test(stmt.sql)?await stmt.all():await stmt.run());if(db.failBatch&&stmt.sql.includes('vistos_sync_checkpoints SET offset')){db.failBatch=false;throw Error('injected checkpoint crash');}}sqlite.exec('COMMIT');return output;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};return db;
 }
 const mapping={apiOrigin:'https://fixture.invalid',installation:'test',revision:'fixture-v1',companyIds:['1'],capacityEvidence:{approvedAt:'2026-10-01',estimateEvidenceId:'fixture-estimate',domains:Object.fromEntries(['core','archive','audit'].map(d=>[d,{maxSizeBytes:10000000}]))},entities:{ServiceList:{readVerified:true,orderVerified:true,modifiedFilterVerified:true,fixedCompanyId:'1',verifiedFields:['Number','Planned','Customer'],plannedField:'Planned',numberField:'Number',customerField:'Customer',idOrder:'Id asc'}}};
 function environment(db,contract=mapping){db.sqlite.prepare('INSERT OR REPLACE INTO vistos_integration_contracts VALUES(?,?,?,?,?)').run('test',contract.revision,JSON.stringify(contract),'fixture','2026-10-25');return {DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db,VISTOS_READ_SYNC_ENABLED:'true',VISTOS_INSTALLATION_ID:'test',VISTOS_API_BASE_URL:'https://fixture.invalid'};}
@@ -450,7 +450,28 @@ test('Job items: paging beyond 100, company isolation and explicit scoped refres
  insert.run('parent','ServiceList','1','1',null,'JOB');insert.run('foreign','ServiceList','2','2',null,'OTHER');
  for(let i=0;i<101;i++)insert.run('item-'+i,'ServiceListItem',String(i+1),'1','1','ITEM');
  insert.run('foreign-item','ServiceListItem','102','2','1','SECRET');
+ db.sqlite.exec('BEGIN');
+ for(let i=0;i<12000;i++)insert.run('noise-'+i,'ServiceListItem',String(i+1000),'1','other-parent','NOISE');
+ db.sqlite.exec('COMMIT');
+ const prepare=db.prepare.bind(db),queries=[];
+ db.prepare=sql=>{const statement=prepare(sql),bind=statement.bind.bind(statement);statement.bind=(...values)=>{if(sql.includes('FROM vistos_source_records')&&sql.includes("entity='ServiceListItem'"))queries.push({sql,values});return bind(...values);};return statement;};
  const first=await (await call('job-detail')).json(),second=await (await call('job-detail','parent','?itemsPage=2')).json();
+ const rowCount=db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n;
+ const itemMigration=readFileSync(new URL('../migrations/modular/archive/20261213_vistos_job_items_parent_cover.sql',import.meta.url),'utf8');
+ db.sqlite.exec(itemMigration);db.sqlite.exec(itemMigration);
+ for(const analyzed of [false,true]){
+  if(analyzed)db.sqlite.exec('ANALYZE');
+  queries.length=0;
+  assert.deepEqual(await (await call('job-detail')).json(),first);
+  assert.deepEqual(await (await call('job-detail','parent','?itemsPage=2')).json(),second);
+  assert.ok(queries.length>=4);
+  for(const query of queries){
+   const plan=db.sqlite.prepare('EXPLAIN QUERY PLAN '+query.sql).all(...query.values);
+   assert.ok(plan.some(r=>r.detail.includes('idx_vistos_job_items_parent_cover')&&r.detail.includes('parent_id=?')&&r.detail.includes('company_id=?')),JSON.stringify(plan));
+   assert.ok(!plan.some(r=>r.detail.includes('TEMP B-TREE')),JSON.stringify(plan));
+  }
+ }
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,rowCount);
  assert.equal(first.items.length,100);assert.equal(first.itemsPagination.total,101);assert.equal(first.itemsPagination.hasNext,true);
  assert.equal(second.items.length,1);assert.equal(second.itemsPagination.hasNext,false);assert.ok(!first.items.some(i=>i.id==='foreign-item'));
  assert.equal((await call('job-detail','parent','?itemsPage=-1')).status,400);
@@ -578,7 +599,7 @@ test('recent jobs refresh persists a native clock window, resumes failures, and 
  cp=db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='recent_refresh'").get();
  assert.equal(cp.confirmed_through,'2026-12-13T12:00:00');assert.equal(cp.offset,2);
  assert.equal((await syncVistosBatch(env,{...args,now:'2026-12-13T12:03:00Z'})).alreadyRead,true);
- assert.equal(filters.length,3);
+ assert.equal(filters.length,5);
  db.failBatch=true;
  await assert.rejects(syncVistosBatch(env,{...args,now:'2026-12-13T12:18:00Z'}));
  cp=db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='recent_refresh'").get();
@@ -677,4 +698,61 @@ test('a read retry rechecks company scope and cannot disclose data after access 
  const response=await handleVistosRequest({env,params:{id:'parent'},request:new Request('https://fixture.invalid/api/jobs/parent',{headers:{Cookie:cookie}})},'job-detail');
  assert.equal(response.status,403);assert.equal(attempts,1);
  assert.equal((await response.json()).code,'vistos_company_scope_required');db.sqlite.close();
+});
+
+test('storage diagnostics redact values and remain restricted to fully authorized operators',()=>{
+ const operator={role:'admin',permissions:[]};
+ const error=Object.assign(Error("D1_ERROR: database is locked, value 'Private Example', https://example.invalid/path?secret=hidden, id 12345678901234567890123456789012"),{cause:Error('SQLITE_BUSY')});
+ const diagnostic=storageReadDiagnostic(error,operator);
+ assert.equal(diagnostic.name,'Error');assert.ok(diagnostic.message.includes('database is locked'));
+ for(const value of ['Private Example','example.invalid','hidden','12345678901234567890123456789012'])assert.ok(!JSON.stringify(diagnostic).includes(value));
+ assert.ok(!diagnostic.frames.some(frame=>frame.includes('/')));
+ assert.equal(storageReadDiagnostic(error,{role:'driver',permissions:[]}),null);
+ const limited={role:'custom',permissions:[{moduleId:'integrations',action:'manage',allowed:true},{moduleId:'jobs',action:'view_finance',allowed:true}]};
+ assert.equal(storageReadDiagnostic(error,limited),null);
+});
+
+test('planned current jobs retain a window across retries and midnight and advance only after a completed generation',async()=>{
+ const db=fixtureDb(),contract=structuredClone(mapping),rules=contract.entities.ServiceList;
+ Object.assign(rules,{plannedFilterVerified:true,plannedDateRange:true,plannedField:'DateStart',plannedEndField:'DateEnd',verifiedFields:['DateStart','DateEnd'],detailOnImport:true,detailVerified:true});
+ const env=environment(db,contract),filters=[];
+ const source=async({offset,filter})=>{filters.push(filter);return {rows:[{Id:10+offset}],filtered:2,countEvidence:{filteredReported:true}};};
+ const detailSource=async id=>({Id:Number(id),Number:'planned-'+id,DateStart:'2026-12-13T10:00:00',DateEnd:'2026-12-13T11:00:00',Modified:'2026-11-01T00:00:00'});
+ const args={installation:'test',entity:'ServiceList',mode:'current_planned',pageSize:1,source,detailSource,now:'2026-12-13T12:00:00Z'};
+ assert.equal((await syncVistosBatch(env,args)).offset,1);
+ assert.deepEqual(filters[0],{DateStart_To:'2026-12-14T00:00:00',DateEnd_From:'2026-12-12T00:00:00'});
+ await assert.rejects(syncVistosBatch(env,{...args,now:'2026-12-13T23:30:00Z',detailSource:async()=>{throw Object.assign(Error('limited'),{code:'vistos_request_budget_exhausted',status:429});}}),e=>e.code==='vistos_request_budget_exhausted');
+ let cp=db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='current_planned'").get();
+ assert.equal(cp.offset,1);assert.equal(cp.window_to,'2026-12-14T00:00:00');
+ assert.equal((await syncVistosBatch(env,{...args,now:'2026-12-13T23:31:00Z'})).status,'compared');
+ assert.deepEqual(filters[2],filters[0]);
+ assert.equal((await syncVistosBatch(env,args)).alreadyRead,true);
+ assert.equal((await syncVistosBatch(env,{...args,now:'2026-12-14T00:00:00Z'})).offset,1);
+ cp=db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='current_planned'").get();
+ assert.equal(cp.window_from,'2026-12-13T00:00:00');assert.equal(cp.window_to,'2026-12-15T00:00:00');
+ assert.equal(db.sqlite.prepare("SELECT COUNT(*) n FROM vistos_source_records").get().n,2);
+ db.sqlite.close();
+});
+test('unverified or ignored planning filters cannot commit data or advance checkpoints',async()=>{
+ const db=fixtureDb(),contract=structuredClone(mapping);let calls=0;
+ Object.assign(contract.entities.ServiceList,{plannedDateRange:true,plannedField:'DateStart',plannedEndField:'DateEnd',verifiedFields:['DateStart','DateEnd'],detailOnImport:true,detailVerified:true});
+ let env=environment(db,contract);
+ const args={installation:'test',entity:'ServiceList',mode:'current_planned',now:'2026-12-13T12:00:00Z',source:async()=>{calls++;return {rows:[{Id:10}],filtered:1,countEvidence:{filteredReported:true}};},detailSource:async()=>({Id:10,DateStart:'2027-01-01T00:00:00',DateEnd:'2027-01-01T00:00:00'})};
+ await assert.rejects(syncVistosBatch(env,args),e=>e.code==='vistos_planning_filter_unverified');assert.equal(calls,0);
+ contract.entities.ServiceList.plannedFilterVerified=true;env=environment(db,contract);
+ await assert.rejects(syncVistosBatch(env,args),e=>e.code==='vistos_planning_filter_ignored');
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,0);
+ assert.equal(db.sqlite.prepare("SELECT offset FROM vistos_sync_checkpoints WHERE mode='current_planned'").get().offset,0);
+ assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);
+ db.sqlite.close();
+});
+test('queue gives the verified current calendar window precedence over history and returns to history when complete',async()=>{
+ const {db,contract}=queueFixture(0),now='2026-12-13T12:00:00Z';
+ Object.assign(contract.entities.ServiceList,{plannedFilterVerified:true,plannedDateRange:true,plannedField:'DateStart',plannedEndField:'DateEnd',verifiedFields:['DateStart','DateEnd'],detailOnImport:true,detailVerified:true});
+ const collect=async at=>{const calls=[];await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{maxBatches:1,clock:()=>Date.parse(at),deadline:Date.parse(at)+80000,syncBatch:async(_env,args)=>{calls.push(args.mode);return {status:'compared'};}});return calls;};
+ assert.deepEqual(await collect(now),['current_planned']);
+ db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,window_from,window_to,updated_at) VALUES('planned','test','ServiceList','current_planned','compared','2026-12-12T00:00:00','2026-12-14T00:00:00',?)").run(now);
+ assert.deepEqual(await collect(now),['initial_backfill']);
+ assert.deepEqual(await collect('2026-12-13T23:30:00Z'),['current_planned']);
+ db.sqlite.close();
 });
