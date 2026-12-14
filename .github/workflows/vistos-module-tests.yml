@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'functions/_lib/vistos-*.js'
+      - 'functions/_lib/fleet-vistos-vehicle-preview.js'
       - 'functions/api/vistos/**'
       - 'src/components/VistosModule.js'
       - 'src/data/vistosModuleRoutes.js'
@@ -39,7 +40,9 @@ jobs:
         with:
           node-version: 24
       - name: Source identity, import safety, scopes and live-read contracts
-        run: npm run test:vistos-module
+        run: |
+          npm run test:vistos-module
+          npm run test:fleet-vistos
       - name: Catalog, syntax and integrated application build
         run: |
           node scripts/generate-smart-connector-catalog.mjs --check

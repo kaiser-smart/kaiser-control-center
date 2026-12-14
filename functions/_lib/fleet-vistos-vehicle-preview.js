@@ -33,9 +33,9 @@ const FLEET_VISTOS_VEHICLE_COLUMNS = [
   "Ridic_FK",
   "c_GpsProvider_FK"
 ];
-const FLEET_VISTOS_VEHICLE_ACTIVE_FILTER = {
-  Stavvozidla_FK: [16541]
-};
+export const FLEET_VISTOS_VEHICLE_ACTIVE_FILTER = Object.freeze({
+  Stavvozidla_FK: Object.freeze([16541])
+});
 const FLEET_VISTOS_VEHICLE_TERM_SPECS = [
   {
     field: "stkValidTo",
@@ -574,7 +574,7 @@ function caption(row, baseKey) {
   ]);
 }
 
-function shortVin(vin) {
+export function shortVin(vin) {
   const value = clean(vin);
   if (!value) {
     return "";

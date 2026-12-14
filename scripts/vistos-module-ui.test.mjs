@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { filterVistosPage, validVistosPage, vistosCellText, renderVistosDashboard } from "../src/components/VistosModule.js";
+import { filterVistosPage, validVistosPage, vistosCellText, renderVistosDashboard,
+  vistosEntitySources, vistosEntityDefaultMode, vistosEntityConnected } from "../src/components/VistosModule.js";
 import { vistosModuleQuery, vistosModuleRoute } from "../src/data/vistosModuleRoutes.js";
 import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
 
@@ -12,6 +13,9 @@ test("entity navigation preserves only an exact identity and a bounded supported
   const query = vistosModuleQuery("?entity=Company&pageSize=8&id=42&mode=live");
   assert.equal(query.valid,true);
   assert.equal(vistosModuleRoute(query),"/vistos?entity=Company&pageSize=8&id=42&mode=live");
+  const existing = vistosModuleQuery("?entity=InvoiceIssued&mode=existing");
+  assert.equal(existing.valid,true);
+  assert.equal(vistosModuleRoute(existing),"/vistos?entity=InvoiceIssued&mode=existing");
   assert.equal(vistosModuleRoute(),"/vistos/dashboard");
 });
 
@@ -22,6 +26,8 @@ test("the displayed page must match the requested entity, page and exact ID", ()
   for(const change of [{entity:"Contact"},{readOnly:false},{status:"blocked"},{source:{...payload.source,countVerified:false}},{pagination:{...payload.pagination,page:2}},{pagination:{...payload.pagination,total:2}},{rows:[{id:"43",values:{Name:"Cizí záznam"}}]},{columns:[{key:"Name"},{key:"Name"}]}]) {
     assert.equal(validVistosPage({...payload,...change},query),false);
   }
+  assert.equal(validVistosPage({...payload,source:{...payload.source,mode:"existing"}},{...query,mode:"existing"}),true);
+  assert.equal(validVistosPage({...payload,source:{...payload.source,mode:"archive"}},{...query,mode:"existing"}),false);
 });
 
 test("source values preserve null, missing, zero, false and exact decimal strings", () => {
@@ -41,12 +47,13 @@ test("page text filtering is accent-insensitive and uses only disclosed columns"
   assert.deepEqual(filterVistosPage(rows,columns,""),rows);
 });
 
-test("dashboard uses observed stored counts and never presents unknown or sample counts as complete", () => {
-  const entities=[{entity:"Company",label:'Firmy <img src=x onerror="alert(1)">',storedCount:3,sourceCount:7,sourceCountVerified:false,completeness:"sample",status:"partial",syncStatus:"blocked"},{entity:"Payment",label:"Úhrady",storedCount:null,sourceCount:null,completeness:"unknown",status:"blocked",error:{message:"Zdroj není dostupný"}}];
+test("dashboard separates archive completeness, connection coverage and historical source counts", () => {
+  const entities=[{entity:"Company",label:'Firmy <img src=x onerror="alert(1)">',storedCount:3,storageAvailable:true,sourceCount:7,sourceCountVerified:false,completeness:"sample",status:"partial",syncStatus:"blocked"},{entity:"Payment",label:"Úhrady",storedCount:null,sourceCount:null,completeness:"unknown",status:"blocked",error:{message:"Zdroj není dostupný"}}];
   const html=renderVistosDashboard({entities});
   assert.ok(html.includes("&lt;img"));
   assert.equal(html.includes("<img"),false);
-  assert.match(html,/Počet ověřen u 1 z 2 oblastí/);
+  assert.match(html,/Připojené oblasti<\/span><strong>1<\/strong>/);
+  assert.match(html,/Oblasti s archivními záznamy<\/span><strong>1<\/strong>/);
   assert.match(html,/Vzorek/);
   assert.match(html,/Neověřeno/);
   assert.match(html,/Zdroj není dostupný/);
@@ -54,6 +61,66 @@ test("dashboard uses observed stored counts and never presents unknown or sample
   assert.match(html,/7 · neověřeno/);
   assert.match(html,/Vyžaduje řešení<\/span><strong>2<\/strong>/);
   assert.equal(html.includes("Úplnost ověřena"),false);
+});
+
+test("native live sources remain connected with an empty archive and without inventing a zero count", () => {
+  const entities=[['Contact','Kontakty','Zákaznický adresář · živě'],['Vehicle','Vozidla','Vozový park · živě']].map(([entity,label,sourceLabel]) => ({
+    entity,label,storedCount:0,connected:true,defaultMode:"live",completeness:"unknown",status:"not_imported",syncStatus:"on_demand",archiveSyncStatus:"not_configured",
+    sources:[{mode:"archive",label:"Archiv Vistos ve Smart",available:false,count:0,countVerified:true},
+      {mode:"live",label:sourceLabel,available:true,count:null,countVerified:false}],
+  }));
+  for(const item of entities) {
+    assert.equal(vistosEntityConnected(item),true);
+    assert.equal(vistosEntityDefaultMode(item),"live");
+  }
+  const html=renderVistosDashboard({entities});
+  assert.match(html,/Připojené oblasti<\/span><strong>2<\/strong>/);
+  assert.match(html,/2 z 2 datových oblastí má připojený zdroj/);
+  assert.match(html,/Vozový park · živě/);
+  assert.match(html,/Zákaznický adresář · živě/);
+  assert.match(html,/Aktualizace zdroje/);
+  assert.match(html,/Při otevření seznamu/);
+  assert.equal((html.match(/<strong>Živý zdroj<\/strong>/g)||[]).length,2);
+  assert.equal(html.includes("vsm-bar-track"),false,"Unknown live counts must not render zero-length numeric bars");
+  assert.equal(html.includes("Dosud nenačteno"),false);
+});
+
+test("existing source precedence is explicit and overlapping source counts are never summed", () => {
+  const item={entity:"InvoiceIssued",label:"Vydané faktury",storedCount:101,existingCount:202,connected:true,defaultMode:"existing",
+    completeness:"partial",status:"ready",syncStatus:"managed_by_module",archiveSyncStatus:"enabled",sources:[
+      {mode:"archive",label:"Archiv Vistos ve Smart",available:true,count:101,countVerified:true},
+      {mode:"existing",label:"Evidence faktur ve Smart",available:true,count:202,countVerified:true,
+        scopeDescription:"Syntetická částečná evidence; rozsah celého Vistosu není potvrzen.",
+        completeness:"partial",healthStatus:"partial",stale:true},
+      {mode:"live",label:"Živý zdroj",available:false,count:null,countVerified:false},
+    ]};
+  assert.equal(vistosEntityDefaultMode(item),"existing");
+  assert.equal(vistosEntityDefaultMode({...item,defaultMode:"live"}),"existing","An unavailable preferred source is not selected");
+  const html=renderVistosDashboard({entities:[item]});
+  assert.match(html,/Evidence faktur ve Smart/);
+  assert.match(html,/<strong>202<\/strong>/);
+  assert.match(html,/<dt>Archiv Vistos<\/dt><dd>101<\/dd>/);
+  assert.equal(html.includes("303"),false);
+  assert.equal(html.includes("Součet ověřených uložených počtů"),false);
+  assert.match(html,/Počty různých zdrojů se nesčítají/);
+  assert.match(html,/Syntetická částečná evidence/);
+  assert.match(html,/Ve stávajícím modulu/);
+  assert.match(html,/Údaje mohou být starší/);
+  assert.match(html,/vsm-source-status.*Částečná data/);
+});
+
+test("source counts require their own verification and no-mode availability supports cached catalogs", () => {
+  const oldLive={entity:"Contact",source:"live",storedCount:0,liveReadAvailable:true,readAvailable:true,status:"not_imported"};
+  assert.equal(vistosEntityDefaultMode(oldLive),"live");
+  assert.equal(vistosEntityConnected(oldLive),true);
+  const sources=vistosEntitySources({sources:[{mode:"existing",available:true,count:"42",countVerified:true},
+    {mode:"live",available:true,count:42,countVerified:false}]});
+  assert.equal(sources[0].count,null);
+  assert.equal(sources[0].countVerified,false);
+  assert.equal(sources[1].countVerified,false);
+  const empty={connected:true,defaultMode:"existing",sources:[{mode:"existing",available:true,count:0,countVerified:true}]};
+  assert.equal(vistosEntityDefaultMode(empty),"existing","A verified empty source is still connected");
+  assert.equal(vistosEntityConnected(empty),true);
 });
 
 test("the exact app patch mounts Vistos with its permission gate and keeps the customer directory", () => {

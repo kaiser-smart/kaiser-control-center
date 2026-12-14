@@ -31,13 +31,30 @@ const server=createServer(async(request,response)=>{
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const origin=`http://127.0.0.1:${server.address().port}`;
 const definitions=[['Company','Firmy'],['DirectoryBranch','Provozovny'],['Contact','Kontakty'],['Contract','Smlouvy'],['ContractRow','Položky smluv'],['ServiceList','Zakázky'],['ServiceListItem','Položky zakázek'],['InvoiceIssued','Vydané faktury'],['Payment','Úhrady'],['Vehicle','Vozidla'],['AnalysesIvo','Rozbory'],['DirectoryWithBranch','Společný adresář']];
-function entities(storedCount=6){return definitions.map(([entity,label],index)=>({entity,label,storedCount:index===0?storedCount:entity==='ServiceList'?2:null,sourceCount:entity==='ServiceList'?99:null,sourceCountVerified:false,source:index===0||entity==='ServiceList'?'archive':'live',completeness:index===0?'sample':'unknown',lastSyncAt:index===0?'2026-01-02T03:04:05Z':null,status:entity==='Payment'?'blocked':index===0||entity==='ServiceList'?'partial':'not_imported',readAvailable:!['Payment','ServiceList'].includes(entity),liveReadAvailable:!['Payment','ServiceList'].includes(entity),storageAvailable:true,importStatus:index===0?'partial':'not_imported',syncStatus:entity==='ServiceList'?'blocked':index===0?'enabled':'not_configured',error:entity==='Payment'?{code:'synthetic_unavailable',message:'Syntetický zdroj úhrad není dostupný'}:null}));}
+function entities(storedCount=60,{invoiceExisting=true,directoryAvailable=true}={}){
+  return definitions.map(([entity,label])=>{
+    const archived=entity==='Company'?storedCount:entity==='ServiceList'?2:entity==='InvoiceIssued'?3:0;
+    const live=['Company','Contact','Vehicle'].includes(entity)||entity==='DirectoryWithBranch'&&directoryAvailable;
+    const existing=entity==='InvoiceIssued'?invoiceExisting:['Contract','ContractRow'].includes(entity);
+    const existingCount=existing?(entity==='InvoiceIssued'?7:entity==='Contract'?5:9):null;
+    const liveLabel=entity==='Vehicle'?'Vozový park · živě':['Contact','DirectoryWithBranch'].includes(entity)?'Zákaznický adresář · živě':'Živý zdroj Vistosu';
+    const defaultMode=existing?'existing':['Contact','Vehicle','DirectoryWithBranch'].includes(entity)&&live?'live':archived?'archive':live?'live':null;
+    const sources=[
+      {mode:'archive',label:'Archiv Vistos ve Smart',available:archived>0,count:archived,countVerified:true,countObservedAt:'2026-01-02T03:04:05Z',provider:'vistos',nativeModule:null,sourceEntity:entity,scopeDescription:'Syntetický částečný archiv.',completeness:'partial',syncStatus:entity==='ServiceList'?'blocked':archived?'enabled':'not_configured'},
+      {mode:'live',label:liveLabel,available:live,count:null,countVerified:false,countObservedAt:null,provider:'vistos',nativeModule:entity==='Vehicle'?'fleet':'vistos',sourceEntity:entity,scopeDescription:'Živý syntetický zdroj; počet se ověří po otevření.',syncStatus:'on_demand'},
+      {mode:'existing',label:entity==='InvoiceIssued'?'Evidence faktur ve Smart':'Evidence smluv ve Smart',available:existing,count:existingCount,countVerified:existing,countObservedAt:existing?'2026-01-02T03:04:05Z':null,provider:'vistos',nativeModule:entity==='InvoiceIssued'?'receivables':'collection-routes',sourceEntity:entity,scopeDescription:entity==='InvoiceIssued'?'Průběžná publikace; část údajů může být starší.':'Pouze aktuální komunální část smluv.',completeness:'partial',healthStatus:'partial',stale:entity==='InvoiceIssued',syncStatus:'managed_by_module'},
+    ];
+    return {entity,label,storedCount:archived,existingCount,sourceCount:entity==='ServiceList'?99:null,sourceCountVerified:false,source:defaultMode||'none',defaultMode,connected:!!defaultMode,readAvailable:!!defaultMode,liveReadAvailable:live,existingReadAvailable:existing,storageAvailable:true,sources,completeness:archived?'partial':'unknown',lastSyncAt:archived?'2026-01-02T03:04:05Z':null,status:entity==='Payment'?'blocked':defaultMode?'ready':'not_imported',importStatus:archived?'partial':'not_imported',syncStatus:sources.find(source=>source.mode===defaultMode)?.syncStatus||'not_configured',archiveSyncStatus:sources[0].syncStatus,error:entity==='Payment'?{code:'synthetic_unavailable',message:'Syntetický zdroj úhrad není dostupný'}:null};
+  });
+}
 const columns=[{key:'Id',label:'ID',type:'number'},{key:'Name',label:'Název',type:'string'},{key:'Amount',label:'Částka',type:'decimal'},{key:'Active',label:'Aktivní',type:'boolean'},{key:'Modified',label:'Změněno',type:'datetime'},{key:'Empty',label:'Volitelné pole',type:'string'}];
-function pagePayload(url){
+function pagePayload(url,catalog){
   const entity=url.pathname.split('/').at(-1),page=Number(url.searchParams.get('page')),pageSize=Number(url.searchParams.get('pageSize'));
-  let all=Array.from({length:60},(_,index)=>({id:String(index+1),values:{Id:index+1,Name:entity==='Company'&&index===0?'Žďárská syntetická firma <img src=x onerror="alert(1)">':`${entity} syntetický záznam ${index+1}`,Amount:index===0?0:'123456789012345678.01',Active:false,Modified:'2026-01-02T03:04:05',Empty:null,Hidden:'HIDDEN_INTERNAL'}}));
+  const mode=url.searchParams.get('mode'),source=catalog.find(item=>item.entity===entity).sources.find(item=>item.mode===mode);
+  const total=source.countVerified?source.count:60;
+  let all=Array.from({length:total},(_,index)=>({id:String(index+1),values:{Id:index+1,Name:entity==='Company'&&index===0?'Žďárská syntetická firma <img src=x onerror="alert(1)">':`${entity} syntetický záznam ${index+1}`,Amount:entity==='InvoiceIssued'&&index===0?null:index===0?0:'123456789012345678.01',Active:false,Modified:'2026-01-02T03:04:05',Empty:null,Hidden:'HIDDEN_INTERNAL'},...(entity==='InvoiceIssued'&&index===0?{quality:{status:'review',amountsKnown:false,contradictory:true,flags:['synthetic_review']}}:{})}));
   if(url.searchParams.has('id'))all=all.filter(row=>row.id===url.searchParams.get('id'));
-  return {entity,status:all.length?'ready':'empty',readOnly:true,columns,rows:all.slice((page-1)*pageSize,page*pageSize),pagination:{page,pageSize,total:all.length,hasPrevious:page>1,hasNext:page*pageSize<all.length},source:{mode:url.searchParams.get('mode')||'archive',loadedAt:new Date().toISOString(),completeness:'partial',countVerified:true,orderVerified:true,filterVerified:true}};
+  return {entity,status:all.length?'ready':'empty',readOnly:true,columns,rows:all.slice((page-1)*pageSize,page*pageSize),pagination:{page,pageSize,total:all.length,hasPrevious:page>1,hasNext:page*pageSize<all.length},source:{...source,loadedAt:new Date().toISOString(),countVerified:true,orderVerified:true,filterVerified:true}};
 }
 let browser;
 const errors=[],checks=[];
@@ -47,7 +64,7 @@ try{
   for(const width of [320,375,768,1440]){
     const context=await browser.newContext({viewport:{width,height:950},serviceWorkers:'block'});
     await context.addInitScript(()=>{Storage.prototype.setItem=()=>{throw Error('Vistos must not persist source records in browser storage');};indexedDB.open=()=>{throw Error('Vistos must not open browser data stores');};});
-    let failDashboard=true,failEntity=null,slowEntity=null,releaseSlow=null,stored=6;
+    let failDashboard=true,failEntity=null,slowEntity=null,releaseSlow=null,stored=60,invoiceExisting=true,directoryAvailable=true;
     const calls=[],blocked=[];
     await context.route('**/*',async route=>{
       const request=route.request(),url=new URL(request.url());
@@ -55,14 +72,16 @@ try{
       if(!url.pathname.startsWith('/api/'))return route.continue();
       assert.equal(request.method(),'GET','Navigation and refresh may never perform mutations');
       calls.push(url.pathname+url.search);
-      if(url.pathname==='/api/vistos/entities')return route.fulfill({json:{entities:entities(stored),readOnly:true,loadedAt:new Date().toISOString()}});
-      if(url.pathname==='/api/vistos/dashboard')return route.fulfill(failDashboard?{status:503,json:{code:'synthetic_unavailable',error:'INTERNAL SECRET'}}:{json:{entities:entities(stored),readOnly:true,loadedAt:new Date().toISOString()}});
+      const catalog=entities(stored,{invoiceExisting,directoryAvailable});
+      if(url.pathname==='/api/vistos/entities')return route.fulfill({json:{entities:catalog,readOnly:true,loadedAt:new Date().toISOString()}});
+      if(url.pathname==='/api/vistos/dashboard')return route.fulfill(failDashboard?{status:503,json:{code:'synthetic_unavailable',error:'INTERNAL SECRET'}}:{json:{entities:catalog,readOnly:true,loadedAt:new Date().toISOString()}});
       assert.ok(url.pathname.startsWith('/api/vistos/entities/'));
-      const body=pagePayload(url),failure=failEntity;
+      const body=pagePayload(url,catalog),failure=failEntity;
       if(url.pathname.endsWith('/'+slowEntity)){slowEntity=null;await new Promise(resolve=>{releaseSlow=resolve;});}
       try{return await route.fulfill(failure?{status:failure,json:{code:'synthetic_unavailable',error:'INTERNAL SECRET'}}:{json:body});}catch(error){if(!request.failure())throw error;}
     });
     const page=await context.newPage();page.setDefaultTimeout(10000);page.on('pageerror',error=>errors.push(error.message));
+    await page.clock.install();
     await page.goto(origin+'/vistos');
     await page.getByRole('alert').waitFor();
     assert.equal(await page.locator('.vsm-kpis').count(),0,'Failed dashboard must not invent zero metrics');
@@ -71,15 +90,61 @@ try{
     await page.getByRole('button',{name:'Zkusit znovu',exact:true}).click();
     await page.locator('.vsm-kpis').waitFor();
     assert.equal(await page.locator('.vsm-entity-card').count(),12);
-    assert.ok((await page.locator('.vsm-kpis article').nth(1).textContent()).includes('8'));
-    assert.ok((await page.locator('.vsm-kpis article').nth(1).textContent()).includes('Počet ověřen u 2 z 12'));
+    assert.equal(await page.locator('.vsm-kpis article').nth(1).locator('strong').textContent(),'8');
+    assert.ok((await page.locator('.vsm-kpis article').nth(1).textContent()).includes('Připojené oblasti'));
+    assert.equal(await page.locator('.vsm-kpis article').nth(2).locator('strong').textContent(),'3');
     assert.equal(await page.locator('.vsm-kpis article').nth(3).locator('strong').textContent(),'2');
-    assert.equal((await page.locator('.vsm-bars').textContent()).includes('Neověřeno'),true);
+    for(const entity of ['Contact','Vehicle']){
+      const card=page.locator(`.vsm-entity-card[data-entity="${entity}"]`),bar=page.locator(`.vsm-bar-row[href$="entity=${entity}"]`);
+      assert.equal(await card.locator('[data-state=connected]').textContent(),'Připojeno');
+      assert.equal(await bar.locator('strong').textContent(),'Živý zdroj');
+      assert.equal(await bar.locator('.vsm-bar-track').count(),0,'An unknown live count must not draw a zero bar');
+      assert.equal((await card.textContent()).includes('Dosud nenačteno'),false);
+    }
+    assert.equal(calls.some(url=>url.startsWith('/api/vistos/entities/')),false,'The dashboard must not fetch every entity');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     await page.screenshot({path:path.join(output,`vistos-dashboard-${width}.png`)});
-    stored=9;
+    const beforeTick=calls.length,tick=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/vistos/dashboard');
+    await page.clock.fastForward(60001);await tick;
+    await page.waitForFunction(()=>document.querySelector('[data-vsm-refresh]')?.disabled===false);
+    assert.deepEqual(calls.slice(beforeTick),['/api/vistos/dashboard'],'Minute refresh must use metadata only');
+    stored=63;
     await page.getByRole('button',{name:'Obnovit přehled',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('.vsm-kpis article:nth-child(2) strong')?.textContent==='11');
+    await page.waitForFunction(()=>document.querySelector('.vsm-bar-row[href$="entity=Company"] strong')?.textContent==='63');
+    assert.equal(await page.locator('.vsm-kpis article').nth(1).locator('strong').textContent(),'8','Refreshing counts cannot change source coverage');
+    await page.evaluate(()=>window.fixtureGo('/vistos?entity=Vehicle'));
+    await page.locator('.vsm-table').waitFor();
+    assert.equal(await page.locator('[data-vsm-mode]').inputValue(),'live','A connected fleet source must open despite an empty archive');
+    assert.equal(new URL(calls.at(-1),origin).searchParams.get('mode'),'live');
+    assert.ok((await page.locator('.vsm-source-grid').textContent()).includes('Vozový park · živě'));
+    await page.evaluate(()=>window.fixtureGo('/vistos?entity=InvoiceIssued'));
+    await page.locator('.vsm-table').waitFor();
+    assert.equal(await page.locator('[data-vsm-mode]').inputValue(),'existing','Existing finance evidence takes the server-declared precedence');
+    assert.equal(new URL(calls.at(-1),origin).searchParams.get('mode'),'existing');
+    assert.equal(await page.locator('.vsm-record').count(),7);
+    assert.equal(await page.locator('.vsm-row-quality').textContent(),'Částky vyžadují kontrolu');
+    assert.ok((await page.locator('.vsm-section-head').textContent()).includes('Údaje mohou být starší'));
+    assert.equal(await page.locator('.vsm-record').first().locator('td[data-label="Částka"]').textContent(),'Nevyplněno','Unknown amounts must not be presented as zero');
+    assert.equal((await page.locator('.vsm-table').textContent()).includes('synthetic_review'),false,'Internal quality flags are not row data');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await page.screenshot({path:path.join(output,`vistos-existing-${width}.png`)});
+    invoiceExisting=false;failEntity=503;
+    await page.getByRole('button',{name:'Obnovit přehled',exact:true}).click();
+    await page.getByRole('alert').waitFor();
+    assert.equal(await page.locator('[data-vsm-mode]').inputValue(),'archive');
+    assert.equal(await page.locator('.vsm-table').count(),0,'A changed default source must clear retained rows before a failing read');
+    invoiceExisting=true;failEntity=null;
+    await page.evaluate(()=>window.fixtureGo('/vistos?entity=DirectoryBranch'));
+    await page.getByRole('heading',{name:'Čtení zatím není dostupné'}).waitFor();
+    await page.getByRole('link',{name:'Otevřít společný adresář firem a poboček',exact:true}).click();
+    await page.locator('.vsm-table').waitFor();
+    assert.ok((await page.locator('.vsm-section-head h2').textContent()).includes('Společný adresář'));
+    assert.equal(new URL(calls.at(-1),origin).pathname,'/api/vistos/entities/DirectoryWithBranch');
+    directoryAvailable=false;
+    await page.evaluate(()=>window.fixtureGo('/vistos?entity=DirectoryBranch'));
+    await page.getByRole('heading',{name:'Čtení zatím není dostupné'}).waitFor();
+    assert.equal(await page.getByRole('link',{name:'Otevřít společný adresář firem a poboček',exact:true}).count(),0,'An unavailable shared directory must not be advertised');
+    directoryAvailable=true;
     await page.evaluate(()=>window.fixtureGo('/vistos?entity=ServiceList'));
     await page.locator('.vsm-table').waitFor();
     assert.equal(await page.locator('[data-vsm-mode]').inputValue(),'archive');
@@ -158,7 +223,7 @@ try{
     assert.equal(await page.locator('.vsm-table').count(),0);
     assert.equal(calls.length,beforeDeny,'A denied user must never request entity data');
     assert.deepEqual(blocked,[]);
-    checks.push({width,dynamicDashboard:true,unknownCounts:true,escaping:true,exactId:true,pageFilterOnly:true,serverPaging:true,sourceMode:true,staleError:true,authorizationClearsRows:true,lateResponsesIgnored:true,noStorage:true,noMutations:true});
+    checks.push({width,dynamicDashboard:true,metadataOnlyPolling:true,nativeSourcesWithoutArchive:true,existingSourcePrecedence:true,qualityBadges:true,sourceChangeClearsRows:true,sharedDirectoryLink:true,unknownCounts:true,escaping:true,exactId:true,pageFilterOnly:true,serverPaging:true,sourceMode:true,staleError:true,authorizationClearsRows:true,lateResponsesIgnored:true,noStorage:true,noMutations:true});
     await context.close();
   }
   assert.deepEqual(errors,[]);

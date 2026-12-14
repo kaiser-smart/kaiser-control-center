@@ -35,7 +35,12 @@ async function sourceFixture(options, run) {
     assert.ok(payload.Length <= VISTOS_MODULE_LIMITS.pageSize);
     assert.ok(payload.Columns.every(column => column.ColumnName !== 'Password'));
     let rows = [...(options.rows || sourceRows)], total = rows.length;
-    if (payload.Filter && !options.ignoreFilter) rows = options.emptyFilter ? [] : rows.filter(row => Number(row.Id) === payload.Filter.Id);
+    if (payload.Filter && !options.ignoreFilter) rows = options.emptyFilter ? [] : rows.filter(row => Object.entries(payload.Filter).every(([field, value]) => {
+      if (field === 'Id') return Number(row.Id) === value;
+      if (options.ignorePolicy) return true;
+      const sourceId = row[field + '_RecordId'] ?? row[field]?.Id ?? row[field];
+      return Array.isArray(value) && value.some(id => Number(sourceId) === id);
+    }));
     rows.sort((a, b) => Number(a.Id) - Number(b.Id));
     if (payload.SortOrder[0].Direction === 'desc' && !options.ignoreSort) rows.reverse();
     const filtered = rows.length, offset = options.ignoreOffset ? 0 : payload.Start;
@@ -263,5 +268,103 @@ test('dashboard aggregates use the covering scope index without opening raw payl
     assert.match(stream.sql, /mode IN/);
     const streamPlan = f.sqlite.prepare('EXPLAIN QUERY PLAN ' + stream.sql).all(...stream.values);
     assert.ok(streamPlan.some(row => /SEARCH.*INDEX/.test(row.detail)), JSON.stringify(streamPlan));
+  } finally { f.close(); }
+});
+
+const vehicleFields = ['Id', 'Name', 'RegistrationPlate', 'VIN', 'Stavvozidla_FK'];
+const vehicleRows = [1, 2, 3, 4].map(Id => ({ Id, Name: 'Synthetic vehicle ' + Id, RegistrationPlate: 'TEST-' + Id,
+  VIN: 'SYNTHETICVIN' + String(Id).padStart(6, '0'), Stavvozidla_FK: Id === 2 ? 'Inactive' : 'Active',
+  Stavvozidla_FK_RecordId: Id === 2 ? 99999 : 16541, Stavvozidla_FK_Caption: Id === 2 ? 'Inactive' : 'Active' }));
+function readVehicle(search = '') {
+  const { definition, query } = liveQuery(search, fullRights, 'Vehicle');
+  return readVistosModuleLive(sourceEnv, definition, query);
+}
+
+test('existing fleet source reads one bounded active Vehicle page, verifies real FK identity and masks VIN', async () => {
+  await sourceFixture({ fields: vehicleFields, rows: vehicleRows }, async calls => {
+    const result = await readVehicle('pageSize=2');
+    assert.deepEqual(result.rows.map(row => row.id), ['1', '3']);
+    assert.equal(result.pagination.total, 3); assert.equal(result.source.sourceCount, 3);
+    assert.equal(result.rows[0].values.RegistrationPlate, 'TEST-1');
+    assert.equal(result.rows[0].values.Stavvozidla_FK.id, '16541');
+    assert.equal(result.rows[0].values.VIN, '…000001');
+    assert.match(result.columns.find(column => column.key === 'VIN').label, /posledních 6/);
+    assert.ok(!JSON.stringify(result).includes('SYNTHETICVIN'));
+    assert.ok(calls.length <= VISTOS_MODULE_LIMITS.maxLogicalCalls);
+    const pages = calls.filter(call => call.method === 'GetPageParam');
+    assert.ok(pages.every(call => call.payload.Columns.some(column => column.ColumnName === 'Stavvozidla_FK')));
+    assert.ok(pages.some(call => call.payload.Filter.Stavvozidla_FK[0] === 0));
+    assert.ok(pages.every(call => ['Vehicle'].includes(call.payload.EntityName)), 'No T-Cars fallback is mixed in');
+  });
+});
+
+test('exact source ID never bypasses fleet active policy and preserves a verified empty selection', async () => {
+  for (const id of ['2', '999']) await sourceFixture({ fields: vehicleFields, rows: vehicleRows }, async calls => {
+    const result = await readVehicle('id=' + id);
+    assert.equal(result.status, 'empty'); assert.equal(result.pagination.total, 0);
+    assert.equal(result.source.sourceCount, null, 'Filtered zero is not the global active fleet count');
+    assert.equal(result.source.sourceCountVerified, false);
+    assert.ok(calls.length <= VISTOS_MODULE_LIMITS.maxLogicalCalls);
+    assert.ok(calls.filter(call => call.method === 'GetPageParam').every(call => Array.isArray(call.payload.Filter.Stavvozidla_FK)));
+  });
+});
+
+test('fleet live reader rejects ignored active filters, missing policy schema and numeric captions mistaken for FK IDs', async () => {
+  for (const options of [
+    { ignorePolicy: true },
+    { rows: vehicleRows.filter(row => row.Id !== 2), ignorePolicy: true },
+    { fields: vehicleFields.filter(field => field !== 'Stavvozidla_FK') },
+    { mutate(result) { for (const row of result.data) { delete row.Stavvozidla_FK_RecordId; row.Stavvozidla_FK = '16541'; } } }
+  ]) await sourceFixture({ fields: vehicleFields, rows: vehicleRows, ...options }, async () => {
+    await assert.rejects(readVehicle('pageSize=2'), error => ['vistos_module_filter_unverified', 'vistos_module_schema_unverified'].includes(error.code));
+  });
+});
+
+test('native directory and fleet are connected without a duplicate archive and are the useful automatic source', async () => {
+  const f = fixture();
+  try {
+    f.add(30, 'Vehicle'); f.add(31, 'DirectoryWithBranch');
+    const overview = await readVistosModuleOverview({}, f.scope);
+    for (const entity of ['Vehicle', 'Contact', 'DirectoryWithBranch']) {
+      const item = overview.entities.find(item => item.entity === entity);
+      assert.equal(item.connected, true); assert.equal(item.defaultMode, 'live');
+      assert.equal(item.syncStatus, 'on_demand'); assert.equal(item.sources.find(source => source.mode === 'live').count, null);
+    }
+    for (const entity of ['Company', 'DirectoryBranch']) {
+      const item = overview.entities.find(item => item.entity === entity);
+      assert.equal(item.connected, false); assert.equal(item.defaultMode, null);
+    }
+    assert.equal(overview.entities.find(item => item.entity === 'Vehicle').storedCount, 1);
+    assert.equal(overview.entities.find(item => item.entity === 'Vehicle').archiveSyncStatus, 'not_configured');
+    assert.equal(overview.totals.connectedEntities, overview.entities.filter(item => item.connected).length);
+    await sourceFixture({ fields: vehicleFields, rows: vehicleRows }, async () => {
+      const result = await readVistosModuleEntity(sourceEnv, f.scope, 'Vehicle', new URLSearchParams('pageSize=2'));
+      assert.equal(result.source.mode, 'live'); assert.equal(result.source.nativeModule, 'fleet');
+      assert.equal(result.source.storedCount, 1); assert.equal(result.pagination.total, 3);
+    });
+  } finally { f.close(); }
+});
+
+test('fleet view is required before archive reads and archived VIN remains masked', async () => {
+  const f = fixture();
+  try {
+    f.add(30, 'Vehicle');
+    // Historical disclosure metadata remains authoritative, even after a new UI
+    // field candidate is added. A deliberately classified fixture checks masking.
+    f.sqlite.prepare('UPDATE vistos_source_records SET fields_json=? WHERE entity=?').run(JSON.stringify({
+      VIN: { value: 'SYNTHETICVIN000030', disclosure: 'operational', availability: 'known' },
+      RegistrationPlate: { value: 'TEST-30', disclosure: 'operational', availability: 'known' }
+    }), 'Vehicle');
+    const scope = { ...f.scope, user: { id: 'synthetic-no-fleet', role: 'readonly', active: true,
+      permissions: [{ moduleId: 'vistos', action: 'view', allowed: true }, { moduleId: 'fleet', action: 'view', allowed: false }] } };
+    for (const mode of ['auto','archive','live']) {
+      f.queries.length = 0;
+      await assert.rejects(readVistosModuleEntity(sourceEnv, scope, 'Vehicle', new URLSearchParams('mode=' + mode)), error => error.status === 403);
+      assert.equal(f.queries.length, 0);
+    }
+    assert.equal(vistosModuleLiveAllowed({ ...f.scope, companies: ['2'] }, vistosModuleDefinition('Vehicle'), f.contract), false);
+    const result = await readVistosModuleEntity({}, f.scope, 'Vehicle', new URLSearchParams('mode=archive'));
+    assert.equal(result.rows[0].values.VIN, '…000030'); assert.equal(result.rows[0].values.RegistrationPlate, 'TEST-30');
+    assert.ok(!JSON.stringify(result).includes('SYNTHETICVIN'));
   } finally { f.close(); }
 });
