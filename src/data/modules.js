@@ -1,5 +1,5 @@
 import { ModuleIcon } from "../components/icons/SmartIcon.js";
-import { CUSTOMER_DIRECTORY_ROUTE, CUSTOMER_DASHBOARD_ROUTE } from "./customerDirectoryRoutes.js";
+import { VISTOS_MODULE_ROUTE, VISTOS_DASHBOARD_ROUTE } from "./vistosModuleRoutes.js";
 
 export const modules = [
   { id: "ccs-fuel", title: "Tankování CCS", description: "Nákupy CCS, přiřazení a stav synchronizace.", route: "/tankovani-ccs", icon: () => ModuleIcon("fleet"), status: "Zdroj nepřipojen", ctaLabel: "Otevřít tankování", active: true, disabled: false, order: 2.4 },
@@ -120,13 +120,13 @@ export const modules = [
   },
   {
     id: "vistos",
-    title: "Zákazníci",
-    description: "Seznam firem a kontaktů z Vistosu.",
-    route: CUSTOMER_DIRECTORY_ROUTE,
-    dashboardRoute: CUSTOMER_DASHBOARD_ROUTE,
+    title: "Vistos",
+    description: "Data z Vistosu, přehled všech oblastí a stav aktualizace.",
+    route: VISTOS_MODULE_ROUTE,
+    dashboardRoute: VISTOS_DASHBOARD_ROUTE,
     icon: () => ModuleIcon("vistos"),
     status: "Read-only pilot",
-    ctaLabel: "Zobrazit zákazníky",
+    ctaLabel: "Otevřít Vistos",
     active: true,
     disabled: false,
     order: 8

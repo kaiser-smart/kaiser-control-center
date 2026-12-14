@@ -25,7 +25,7 @@ const extraPages = [
   ["receivables-import", "Import faktur", "/pohledavky/import", "receivables", "manage"],
   ["feedback", "Připomínky a chyby", "/pripominky", "feedback", "view", "nahlásit problém podpora"]
 ].map(([id, title, route, moduleId, action = "view", keywords = ""]) => ({ id, title, route, moduleId, action, keywords, kind: "Stránka" }));
-const aliases = { fleet: "auto auta vozový park SPZ registrační značka", "vehicle-tracking": "GPS mapa sledování", vistos: "kontakty kontakt zákazníci zákazník firma firmy Vistos", absence: "dovolená nemoc lékař OČR volno", receivables: "pohledávky faktura platby", "service-maintenance": "opravy údržba", costs: "PHM tankování ekonomika", "collection-routes": "svoz stanoviště nádoby" };
+const aliases = { fleet: "auto auta vozový park SPZ registrační značka", "vehicle-tracking": "GPS mapa sledování", vistos: "kontakty kontakt zákazníci zákazník firma firmy Vistos entity import API aktualizace", absence: "dovolená nemoc lékař OČR volno", receivables: "pohledávky faktura platby", "service-maintenance": "opravy údržba", costs: "PHM tankování ekonomika", "collection-routes": "svoz stanoviště nádoby" };
 export function searchNavigation(user, query) {
   const catalog = modules.filter(item => item.active !== false && !item.disabled).flatMap(item => [
     { ...item, moduleId: item.id, kind: "Modul", keywords: aliases[item.id] || "" },

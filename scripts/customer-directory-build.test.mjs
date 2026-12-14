@@ -7,8 +7,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
 const manifest = JSON.parse(await readFile(path.join(dist, "route-manifest.json"), "utf8"));
 const routes = new Map(manifest.routes.map((entry) => [entry.path, entry]));
-const customerPaths = ["/zakaznici", "/zakaznici/firmy", "/zakaznici/kontakty", "/zakaznici/dashboard"];
-const legacyPairs = [["/vistos", "/zakaznici"], ["/vistos/dashboard", "/zakaznici/dashboard"]];
+const customerPaths = ["/zakaznici", "/zakaznici/firmy", "/zakaznici/kontakty", "/vistos", "/vistos/dashboard"];
+const legacyPairs = [["/zakaznici/dashboard", "/vistos/dashboard"]];
 
 for (const route of customerPaths) assert.equal(routes.get(route)?.moduleKey, "vistos", route);
 for (const [legacy] of legacyPairs) {
@@ -30,6 +30,7 @@ for (const route of [...customerPaths, ...legacyPairs.map(([legacy]) => legacy),
   const html = await readFile(path.join(dist, route.slice(1), "index.html"), "utf8");
   assert.match(html, /src="src\/app\.js\?v=[^"]+"/, route);
   assert.match(html, /href="src\/customer-directory\.css\?v=[^"]+"/, route);
+  assert.match(html, /href="src\/vistos-module\.css\?v=[^"]+"/, route);
   assert.match(html, /rel="manifest"/, route);
 }
 await readFile(path.join(dist, "src/customer-directory.css"), "utf8");

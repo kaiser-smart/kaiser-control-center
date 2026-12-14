@@ -1,0 +1,65 @@
+name: Vistos module and import preview
+
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/vistos-*.js'
+      - 'functions/api/vistos/**'
+      - 'src/components/VistosModule.js'
+      - 'src/data/vistosModuleRoutes.js'
+      - 'src/vistos-module.css'
+      - 'src/data/modules.js'
+      - 'src/data/customerDirectoryRoutes.js'
+      - 'src/mobileWorkspace.js'
+      - 'index.html'
+      - 'scripts/vistos-module-*.mjs'
+      - 'scripts/vistos-import-preview.test.mjs'
+      - 'scripts/vistos-export-preflight.test.mjs'
+      - 'scripts/build.mjs'
+      - 'scripts/receivables-ui-source.mjs'
+      - 'patches/receivables-current-finance.patch'
+      - 'scripts/generate-smart-connector-catalog.mjs'
+      - 'functions/_lib/smart-connector-catalog.generated.js'
+      - '.github/workflows/vistos-module-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vistos-module-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Source identity, import safety, scopes and live-read contracts
+        run: npm run test:vistos-module
+      - name: Catalog, syntax and integrated application build
+        run: |
+          node scripts/generate-smart-connector-catalog.mjs --check
+          npm run lint
+          npm run build
+          node scripts/customer-directory-build.test.mjs
+          node scripts/customer-directory-routes.test.mjs
+          node --test scripts/receivables-ui-source.test.mjs scripts/receivables-finance-ui.test.mjs
+      - name: Isolated browser runtime
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          npx playwright install --with-deps chromium --only-shell
+      - name: Synthetic mobile and desktop dashboard interactions
+        env:
+          VISTOS_MODULE_TEST_OUTPUT: ${{ runner.temp }}/vistos-module-ui-proof
+        run: node scripts/vistos-module-browser.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vistos-module-ui-proof
+          path: ${{ runner.temp }}/vistos-module-ui-proof
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,13 +1,16 @@
 diff --git a/src/app.js b/src/app.js
-index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eaedec43748 100644
+index dd9d17be5d1bada8a2fee17116c153acfc6166f2..ae8e0e28586c11949de172af43a4e0254715dd3e 100644
 --- a/src/app.js
 +++ b/src/app.js
-@@ -6,0 +7,2 @@ import { isMobileViewport } from "./mobileViewport.js";
+@@ -6,0 +7,4 @@ import { vistosWorkspaceSection, mountVistosWorkspace } from "./components/Visto
 +import { customerDirectorySection, mountCustomerDirectory, customerDirectoryReadStatus } from "./components/CustomerDirectory.js";
++import { vistosModuleSection, mountVistosModule } from "./components/VistosModule.js";
++import { VISTOS_MODULE_ROUTES } from "./data/vistosModuleRoutes.js";
 +import { CUSTOMER_DIRECTORY_ROUTE, CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE, CUSTOMER_DIRECTORY_LEGACY_ROUTES, getCustomerDirectoryLegacyUrl } from "./data/customerDirectoryRoutes.js";
-@@ -358,0 +361,11 @@ const feedbackMenuItem = {
+@@ -358,0 +363,12 @@ const dashboardRoutes = new Map(moduleDashboards.map((moduleItem) => [moduleItem
 +const customerDirectoryModule = orderedModules.find((moduleItem) => moduleItem.id === "vistos");
 +const customerDirectoryPageRoutes = new Set([CUSTOMER_DIRECTORY_ROUTE, CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE]);
++const vistosModulePageRoutes = new Set(VISTOS_MODULE_ROUTES);
 +if (customerDirectoryModule) {
 +  for (const route of customerDirectoryPageRoutes) primaryRoutes.set(route, customerDirectoryModule);
 +}
@@ -17,13 +20,10 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +  if (primaryRoutes.has(canonical)) primaryRoutes.set(legacy, primaryRoutes.get(canonical));
 +  if (dashboardRoutes.has(canonical)) dashboardRoutes.set(legacy, dashboardRoutes.get(canonical));
 +}
-@@ -2752,1 +2765,1 @@ const UI_SYSTEM_PILOT_NAV_LABELS = {
+@@ -2752 +2768 @@ const UI_SYSTEM_PILOT_NAV_LABELS = {
 -  vistos: "Zákazníci / Vistos",
-+  vistos: "Zákazníci",
-@@ -38622,10 +38635,29 @@ function scrollToVehicleTrackingSettingsHash() {
-   });
- }
- 
++  vistos: "Vistos",
+@@ -38625,4 +38641,23 @@ function scrollToVehicleTrackingSettingsHash() {
 -function formatReceivableMoney(value, currency = "Kč") {
 -  const number = Number(value);
 -  const safe = Number.isFinite(number) ? number : 0;
@@ -51,13 +51,7 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +  return Number.isNaN(date.getTime()) ? "dosud nezjištěno" : new Intl.DateTimeFormat("cs-CZ", {
 +    dateStyle: "short", timeStyle: "short", timeZone: "Europe/Prague"
 +  }).format(date);
- }
- 
- function receivablesStatusTone(status) {
-@@ -38671,9 +38703,10 @@ function receivablesSafeIsirUrl(value) {
- function receivablesDisplayedRatingMetrics(rating = {}, pack = {}) {
-   const finalRating = rating.ratingMode === "FINAL_RATING";
-   return {
+@@ -38674,3 +38709,4 @@ function receivablesDisplayedRatingMetrics(rating = {}, pack = {}) {
 -    openAmount: finalRating ? rating.openAmountTotal : pack.totalOpenAmount,
 -    overdueAmount: finalRating ? rating.currentOverdueBalance : pack.totalOverdueAmount,
 -    maxDaysOverdue: finalRating ? rating.currentMaxDaysOverdue : pack.maxDaysOverdue,
@@ -65,15 +59,9 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +    overdueAmount: pack.totalOverdueAmount,
 +    maxDaysOverdue: pack.maxDaysOverdue,
 +    financialTotals: pack.financialTotals,
-     weightedAvgDelay: finalRating ? rating.weightedAvgDelay : null,
-     p90Delay: finalRating ? rating.p90Delay : null
-   };
-@@ -38711,19 +38744,18 @@ function receivablesRatingPenalties(rating = {}) {
- 
- function receivablesDashboardKpis() {
-   const kpis = receivablesState.dashboard?.kpis || {};
+@@ -38713,0 +38750 @@ function receivablesDashboardKpis() {
 +  const totals = receivablesState.dashboard?.financialTotals;
-   const cards = [
+@@ -38715,6 +38752,6 @@ function receivablesDashboardKpis() {
 -    ["Celkem po splatnosti", formatReceivableMoney(kpis.totalOverdue)],
 -    ["1-15 dní", formatReceivableMoney(kpis.overdue1To15)],
 -    ["16-30 dní", formatReceivableMoney(kpis.overdue16To30)],
@@ -86,26 +74,19 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +    ["31-45 dní", formatReceivableCurrencyTotals(totals, "overdue31To45")],
 +    ["46-60 dní", formatReceivableCurrencyTotals(totals, "overdue46To60")],
 +    ["Po 60 dnech", formatReceivableCurrencyTotals(totals, "overdueOver60")],
-     ["Přislíbené úhrady", kpis.promisedPayments || 0],
-     ["Dnes ke kontrole", kpis.todayReview || 0],
+@@ -38722,0 +38760 @@ function receivablesDashboardKpis() {
 +    ["Faktury k ověření", totals?.reviewInvoiceCount ?? "Neověřeno"],
-     ["Insolvenční nálezy", kpis.insolvencyFindings || 0],
+@@ -38724,3 +38761,0 @@ function receivablesDashboardKpis() {
 -    ["Predikce 7 dní", formatReceivableMoney(kpis.predicted7d)],
 -    ["Predikce 14 dní", formatReceivableMoney(kpis.predicted14d)],
 -    ["Predikce 30 dní", formatReceivableMoney(kpis.predicted30d)],
-     ["Automatický režim", kpis.automaticCustomers || 0],
-     ["Stop režim", kpis.stoppedCustomers || 0]
-   ];
-@@ -38742,29 +38774,30 @@ function receivablesDashboardKpis() {
- 
- function receivablesSourceStatus() {
-   const sourceStatus = receivablesState.dashboard?.sourceStatus || {};
+@@ -38744,0 +38780,5 @@ function receivablesSourceStatus() {
 +  const publication = receivablesState.dashboard?.ledgerPublication;
 +  const status = !publication ? "Stav nezjištěn" : publication.publishing ? "Promítají se nové údaje"
 +    : publication.stale ? "Čeká na promítnutí nových údajů"
 +    : publication.status === "published_with_review" ? "Aktualizováno, část faktur vyžaduje kontrolu"
 +    : publication.status === "published" ? "Aktualizováno" : "Čeká na ověření";
-   const items = [
+@@ -38746,2 +38786,5 @@ function receivablesSourceStatus() {
 -    ["Vistos InvoiceIssued / Company", sourceStatus.vistos || "čeká na ověření"],
 -    ["KB platby", sourceStatus.bank || "PDF preview"],
 +    ["Načteno z Vistosu do", receivablesSyncTime(publication?.sourceSyncedThrough)],
@@ -113,12 +94,10 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +    ["Stav přehledu", status],
 +    ["Faktury k ověření", publication?.reviewCount ?? "Neověřeno"],
 +    ["KB platby", sourceStatus.bank || "čeká na ověření"],
-     ["Insolvenční kontrola", sourceStatus.insolvency || "nenastaveno"],
+@@ -38749 +38792 @@ function receivablesSourceStatus() {
 -    ["Outbound kanály", sourceStatus.outbound || "vypnuto"]
 +    ["Odesílání zpráv", sourceStatus.outbound === "disabled" ? "vypnuto" : sourceStatus.outbound || "vypnuto"]
-   ];
-   return `
-     <section class="receivables-panel" aria-labelledby="receivables-source-title">
+@@ -38753,15 +38796,8 @@ function receivablesSourceStatus() {
 -      <div class="receivables-panel__head">
 -        <div>
 -          <p class="module-feedback__eyebrow">Datové zdroje</p>
@@ -142,130 +121,61 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +      <div class="receivables-source-grid">${items.map(([label, value]) => `
 +        <article><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></article>
 +      `).join("")}</div>
-     </section>
-   `;
- }
-@@ -38885,7 +38918,7 @@ function receivablesCustomersTable() {
-     return `<p class="receivables-empty">Načítám pohledávky...</p>`;
-   }
-   if (!customers.length) {
+@@ -38888 +38924 @@ function receivablesCustomersTable() {
 -    return `<p class="receivables-empty">Zatím nejsou v ostrém ledgeru žádní zákazníci s otevřeným balíčkem. Aktuální fáze ukazuje read-only Vistos preview a případné staging importy mimo ostrý ledger.</p>`;
 +    return `<p class="receivables-empty">Zatím nejsou dostupní zákazníci. Stav načítání z Vistosu najdete v části Stav napojení.</p>`;
-   }
- 
-   return `
-@@ -38921,8 +38954,8 @@ function receivablesCustomersTable() {
-                 <td data-label="Rating">${receivablesRatingPill(rating.rating || "-")}</td>
-                 <td data-label="Skóre">${escapeHtml(rating.paymentMoralityScore ?? "-")}</td>
-                 <td data-label="Confidence">${receivablesPill(rating.confidence || "NONE", rating.confidence === "HIGH" ? "ready" : "warning")}</td>
+@@ -38924,2 +38960,2 @@ function receivablesCustomersTable() {
 -                <td data-label="Otevřeno celkem">${escapeHtml(formatReceivableMoney(displayed.openAmount))}</td>
 -                <td data-label="Po splatnosti">${escapeHtml(formatReceivableMoney(displayed.overdueAmount))}</td>
 +                <td data-label="Otevřeno celkem">${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOpen"))}</td>
 +                <td data-label="Po splatnosti">${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOverdue"))}</td>
-                 <td data-label="Max dnů">${escapeHtml(displayed.maxDaysOverdue ?? 0)}</td>
-                 <td data-label="Průměrné zpoždění">${escapeHtml(receivablesRatingMetric(displayed.weightedAvgDelay, " d"))}</td>
-                 <td data-label="P90">${escapeHtml(receivablesRatingMetric(displayed.p90Delay, " d"))}</td>
-@@ -39160,9 +39193,9 @@ function receivablesInvoiceSnapshotRowsTable() {
-                 <td data-label="CustomerBranch_FK">${escapeHtml(invoice.customerBranchFk || invoice.customerBranchId || "-")}</td>
-                 <td data-label="Vystavení">${escapeHtml(invoice.issueDate || "-")}</td>
-                 <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
+@@ -39163,3 +39199,3 @@ function receivablesInvoiceSnapshotRowsTable() {
 -                <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount))}</td>
 -                <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount))}</td>
 -                <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.remainingAmount ?? invoice.openAmount))}</td>
 +                <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount, invoice.currency))}</td>
 +                <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount, invoice.currency))}</td>
 +                <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.remainingAmount ?? invoice.openAmount, invoice.currency))}</td>
-                 <td data-label="Stav">${escapeHtml(invoice.paymentStatus || invoice.status || "-")}</td>
-                 <td data-label="Kontrola">${row.issueCode ? receivablesPill(row.issueCode, "warning") : receivablesPill("ready", "ready")}</td>
-               </tr>
-@@ -39260,10 +39293,10 @@ function receivablesIncrementalDiffClassification(value) {
-   return receivablesPill(labels[value] || value || "-", tones[value] || "warning");
- }
- 
+@@ -39263 +39299 @@ function receivablesIncrementalDiffClassification(value) {
 -function receivablesIncrementalDiffChangeText(change = {}) {
 +function receivablesIncrementalDiffChangeText(change = {}, currency = "UNKNOWN", previousCurrency = "UNKNOWN") {
-   const moneyKeys = new Set(["totalAmount", "paidAmount", "openAmount"]);
+@@ -39265,2 +39301,2 @@ function receivablesIncrementalDiffChangeText(change = {}) {
 -  const before = moneyKeys.has(change.key) ? formatReceivableMoney(change.before) : (change.before || "-");
 -  const after = moneyKeys.has(change.key) ? formatReceivableMoney(change.after) : (change.after || "-");
 +  const before = moneyKeys.has(change.key) ? formatReceivableMoney(change.before, previousCurrency) : (change.before || "-");
 +  const after = moneyKeys.has(change.key) ? formatReceivableMoney(change.after, currency) : (change.after || "-");
-   return `${change.label || change.key}: ${before} → ${after}`;
- }
- 
-@@ -39304,7 +39337,7 @@ function receivablesIncrementalLedgerDiffPanel() {
-         <thead><tr><th>Faktura</th><th>Zákazník</th><th>Výsledek</th><th>Změny proti ledgeru</th><th>Úhrada</th><th>Otevřeno</th><th>Rating</th><th>Data quality</th></tr></thead>
-         <tbody>
-           ${rows.map((row) => {
+@@ -39307 +39343 @@ function receivablesIncrementalLedgerDiffPanel() {
 -            const changes = (row.changes || []).map(receivablesIncrementalDiffChangeText);
 +            const changes = (row.changes || []).map((change) => receivablesIncrementalDiffChangeText(change, row.currency, row.previousCurrency));
-             const reasons = row.conflictReasons || [];
-             const quality = row.dataQualityFlags || [];
-             return `<tr>
-@@ -39312,8 +39345,8 @@ function receivablesIncrementalLedgerDiffPanel() {
-               <td data-label="Zákazník">${escapeHtml(row.customerName || row.customerId || "-")}</td>
-               <td data-label="Výsledek">${receivablesIncrementalDiffClassification(row.classification)}</td>
-               <td data-label="Změny proti ledgeru">${escapeHtml(changes.join(" · ") || reasons.join(", ") || "žádné")}</td>
+@@ -39315,2 +39351,2 @@ function receivablesIncrementalLedgerDiffPanel() {
 -              <td data-label="Úhrada">${escapeHtml(formatReceivableMoney(row.paidAmount))}<br><span>${escapeHtml(row.status || "-")}</span></td>
 -              <td data-label="Otevřeno">${escapeHtml(formatReceivableMoney(row.openAmount))}</td>
 +              <td data-label="Úhrada">${escapeHtml(formatReceivableMoney(row.paidAmount, row.currency))}<br><span>${escapeHtml(row.status || "-")}</span></td>
 +              <td data-label="Otevřeno">${escapeHtml(formatReceivableMoney(row.openAmount, row.currency))}</td>
-               <td data-label="Rating">${row.ratingImpact?.relevant ? receivablesPill("ovlivní preview", "warning") : receivablesPill("bez dopadu", "ready")}</td>
-               <td data-label="Data quality">${quality.length ? escapeHtml(quality.join(", ")) : receivablesPill("čisté", "ready")}</td>
-             </tr>`;
-@@ -39778,7 +39811,7 @@ function receivablesLedgerMappingSummary(mapping) {
-     ["Zákazník obohacen", customerSummary.enriched || 0],
-     ["Chybí metadata", customerSummary.missingMetadata || 0],
-     ["Konflikt", customerSummary.metadataConflict || 0],
+@@ -39781 +39817 @@ function receivablesLedgerMappingSummary(mapping) {
 -    ["Otevřeno celkem", formatReceivableMoney(summary.totalOpenAmount)]
 +    ["Otevřeno celkem", formatReceivableCurrencyTotals(summary, "openAmount")]
-   ];
- 
-   return `
-@@ -40081,7 +40114,7 @@ function receivablesLedgerMappingTable(mapping) {
-               </td>
-               <td data-label="Klíč">${escapeHtml(candidate.customerKeyType || "-")}: ${escapeHtml(candidate.customerKeyValue || "-")}</td>
-               <td data-label="Faktur">${escapeHtml(candidate.invoiceCount || 0)}</td>
+@@ -40084 +40120 @@ function receivablesLedgerMappingTable(mapping) {
 -              <td data-label="Otevřeno">${escapeHtml(formatReceivableMoney(candidate.openAmount))}</td>
 +              <td data-label="Otevřeno">${escapeHtml(formatReceivableCurrencyTotals(candidate, "openAmount"))}</td>
-               <td data-label="Po splatnosti">${escapeHtml(candidate.overdueInvoiceCount || 0)}</td>
-               <td data-label="Max dnů">${escapeHtml(candidate.maxDaysOverdue || 0)}</td>
-               <td data-label="Nejstarší splatnost">${escapeHtml(candidate.oldestDueDate || "-")}</td>
-@@ -40309,8 +40342,8 @@ function receivablesVistosInvoicesTable(preview) {
-               <td data-label="Zákazník">${escapeHtml(invoice.customerName || invoice.customerId || "-")}</td>
-               <td data-label="Vystavení">${escapeHtml(invoice.issueDate || "-")}</td>
-               <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
+@@ -40312,2 +40348,2 @@ function receivablesVistosInvoicesTable(preview) {
 -              <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount))}</td>
 -              <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount))}</td>
 +              <td data-label="Částka">${escapeHtml(formatReceivableMoney(invoice.totalAmount, invoice.currency))}</td>
 +              <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount, invoice.currency))}</td>
-               <td data-label="Stav">${escapeHtml(invoice.status || "-")}</td>
-             </tr>
-           `).join("")}
-@@ -40463,8 +40496,8 @@ function receivablesCustomerDetailSection() {
-         <article><span>Režim</span><strong>${escapeHtml(rating.ratingMode || "PRE_RATING")}</strong></article>
-         <article><span>Efektivní stav</span><strong>${escapeHtml(rating.automationStatus || "DRY_RUN_ONLY")}</strong></article>
-         <article><span>Doporučený stav</span><strong>${escapeHtml(rating.recommendedAutomationStatus || "DRY_RUN_ONLY")}</strong></article>
+@@ -40466,2 +40502,2 @@ function receivablesCustomerDetailSection() {
 -        <article><span>Otevřeno</span><strong>${escapeHtml(formatReceivableMoney(displayed.openAmount))}</strong></article>
 -        <article><span>Po splatnosti</span><strong>${escapeHtml(formatReceivableMoney(displayed.overdueAmount))}</strong></article>
 +        <article><span>Otevřeno</span><strong>${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOpen"))}</strong></article>
 +        <article><span>Po splatnosti</span><strong>${escapeHtml(formatReceivableCurrencyTotals(displayed.financialTotals, "totalOverdue"))}</strong></article>
-         <article><span>Max dnů po splatnosti</span><strong>${escapeHtml(displayed.maxDaysOverdue ?? 0)}</strong></article>
-         <article><span>Platnost dat</span><strong>${escapeHtml(rating.periodTo || "-")}</strong></article>
-       </div>
-@@ -40576,9 +40609,9 @@ function receivablesCustomerDetailSection() {
-                     <td data-label="Faktura">${escapeHtml(invoice.invoiceNumber)}${hasPermission(currentUser(),"jobs","view_finance")&&invoice.vistoInvoiceId?`<br><a href="/pohledavky/uhrady?view=invoices&amp;invoice=${encodeURIComponent(invoice.vistoInvoiceId)}" data-link>Účetní stav dle Vistosu</a>`:""}</td>
-                     <td data-label="VS">${escapeHtml(invoice.variableSymbol || "-")}</td>
-                     <td data-label="Splatnost">${escapeHtml(invoice.dueDate || "-")}</td>
+@@ -40579,3 +40615,3 @@ function receivablesCustomerDetailSection() {
 -                    <td data-label="Celkem">${escapeHtml(formatReceivableMoney(invoice.totalAmount))}</td>
 -                    <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount))}</td>
 -                    <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount))}</td>
 +                    <td data-label="Celkem">${escapeHtml(formatReceivableMoney(invoice.totalAmount, invoice.currency))}</td>
 +                    <td data-label="Uhrazeno">${escapeHtml(formatReceivableMoney(invoice.paidAmount, invoice.currency))}</td>
 +                    <td data-label="Zbývá">${escapeHtml(formatReceivableMoney(invoice.openAmount, invoice.currency))}</td>
-                     <td data-label="Stav">${receivablesPill(invoice.status, receivablesStatusTone(invoice.status))}</td>
-                   </tr>
-                 `).join("") || `<tr><td colspan="7">Zatím nejsou uložené žádné faktury.</td></tr>`}
-@@ -41980,0 +42014,58 @@ async function runVistosAuditV4() {
+@@ -41980,0 +42017,58 @@ async function runVistosAuditV4() {
 +function customerDirectorySettingsSection(moduleItem, user) {
 +  const state = customerDirectoryReadStatus(user);
 +  const loaded = state.status === "ready";
@@ -324,16 +234,16 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +  </main>`;
 +}
 +
-@@ -42055,3 +42145,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
+@@ -42055,3 +42148,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
 -  const vistosAuditLink = !isDashboard && moduleItem.id === "vistos"
 -    ? `<button class="secondary-link" type="button" data-vistos-audit-v4 ${vistosAuditV4State.running ? "disabled" : ""}>${vistosAuditV4State.running ? "Probíhá DATA_ONLY audit…" : "Přepočítat DATA_ONLY z uloženého snapshotu"}</button>`
 -    : "";
-@@ -42088,1 +42175,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
+@@ -42088 +42178,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
 -            ${vistosAuditLink}
-@@ -42097,2 +42183,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
+@@ -42097,2 +42186,0 @@ function modulePage(moduleItem, user, isDashboard = false) {
 -      ${!isDashboard && moduleItem.id === "vistos" ? vistosLeadHubStatusPanel() : ""}
 -      ${!isDashboard && moduleItem.id === "vistos" ? vistosAuditV4Panel() : ""}
-@@ -55241,0 +55327,7 @@ function prepareSarlotaDeepLinkPanel() {
+@@ -55241,0 +55330,7 @@ function renderAuthenticatedApp(user) {
 +  const legacyCustomerUrl = getCustomerDirectoryLegacyUrl(window.location, basePath);
 +  if (legacyCustomerUrl) {
 +    window.history.replaceState(window.history.state, "", legacyCustomerUrl);
@@ -341,7 +251,19 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +    renderAuthenticatedApp(user);
 +    return;
 +  }
-@@ -55256,0 +55349,15 @@ function renderAuthenticatedApp(user) {
+@@ -55256,0 +55352,27 @@ function renderAuthenticatedApp(user) {
++  if (vistosModulePageRoutes.has(path)) {
++    if (!canViewModule(user, "vistos")) {
++      app.innerHTML = forbiddenPage(user);
++      document.title = `Bez oprávnění | ${APP_NAME}`;
++      return;
++    }
++    app.innerHTML = `<main class="app-shell module-page module-theme-scope vistos-module-page" ${moduleThemeStyleAttribute()}>
++      ${userBar(user)}<nav class="topbar" aria-label="Navigace"><a class="back-button" href="${routeHref("/")}" data-link>Zpět na moduly</a></nav>
++      ${vistosModuleSection()}</main>`;
++    document.title = `Vistos | ${APP_NAME}`;
++    return;
++  }
 +  if (customerDirectoryPageRoutes.has(path)) {
 +    if (!customerDirectoryModule || !canViewModule(user, "vistos")) {
 +      app.innerHTML = forbiddenPage(user);
@@ -357,19 +279,20 @@ index dd9d17be5d1bada8a2fee17116c153acfc6166f2..f6b2e3eb0053fd12c2cfc14e21ee9eae
 +    document.title = `${titles[view]} | ${APP_NAME}`;
 +    return;
 +  }
-@@ -55478,3 +55584,0 @@ function renderAuthenticatedApp(user) {
+@@ -55478,3 +55599,0 @@ function renderAuthenticatedApp(user) {
 -    if (moduleItem.id === "vistos") {
 -      ensureVistosLeadHubStatus();
 -    }
-@@ -55627,0 +55732,1 @@ function renderApp() {
+@@ -55627,0 +55747 @@ function uiSystemV2ActiveModuleId(path) {
 +  if (normalizedPath === "/vistos/propojeni") return "vistos";
-@@ -55811,0 +55917,1 @@ function currentAbsenceRequestDirtyTarget() {
+@@ -55811,0 +55932 @@ function render() {
 +  const customerDiagnostics = new Map([...app.querySelectorAll("[data-customer-diagnostic]")].map((node) => [node.dataset.customerDiagnostic, node.open]));
-@@ -55833,0 +55940,1 @@ function render() {
+@@ -55833,0 +55955 @@ function render() {
 +    for (const node of app.querySelectorAll("[data-customer-diagnostic]")) node.open = customerDiagnostics.get(node.dataset.customerDiagnostic) === true;
-@@ -55841,0 +55949,1 @@ function render() {
+@@ -55841,0 +55964,2 @@ function render() {
 +    mountCustomerDirectory(app, { apiJson, user: currentUser(), href: routeHref, navigate: (url) => guardedAccessAction(() => navigateToUrl(url)) });
-@@ -59577,0 +59686,5 @@ document.addEventListener("input", (event) => {
++    mountVistosModule(app, { apiJson, user: currentUser(), href: routeHref, navigate: (url) => guardedAccessAction(() => navigateToUrl(url)) });
+@@ -59577,0 +59702,5 @@ document.addEventListener("change", async (event) => {
 +  const customerDirectoryNav = event.target.closest("[data-customer-directory-nav]");
 +  if (customerDirectoryNav) {
 +    guardedAccessAction(() => navigateToUrl(customerDirectoryNav.value));

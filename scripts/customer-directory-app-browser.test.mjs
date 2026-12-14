@@ -24,6 +24,21 @@ const source = { provider: "vistos", entity: "DirectoryWithBranch", mode: "live"
 const apiCalls = [], mutations = [], serverErrors = [], scriptErrors = [], missingAssets = [], blockedOrigins = new Set(), results = [];
 const temp = await mkdtemp(path.join(tmpdir(), "customer-app-smoke-"));
 let server, browser, origin;
+const moduleEntities = [
+  {entity:"Company",label:"Firmy",storedCount:16,sourceCount:null,source:"archive",completeness:"sample",lastSyncAt:"2026-01-02T03:04:05Z",status:"partial",readAvailable:true,liveReadAvailable:true,storageAvailable:true,syncStatus:"enabled"},
+  {entity:"Contact",label:"Kontakty",storedCount:0,sourceCount:null,source:"live",completeness:"unknown",lastSyncAt:null,status:"not_imported",readAvailable:true,liveReadAvailable:true,storageAvailable:false,syncStatus:"not_configured"},
+  {entity:"ServiceList",label:"Zakázkové listy",storedCount:4,sourceCount:8,sourceCountVerified:false,source:"archive",completeness:"partial",lastSyncAt:"2026-01-02T03:04:05Z",status:"partial",readAvailable:true,liveReadAvailable:false,storageAvailable:true,syncStatus:"blocked"}
+];
+
+function vistosModulePayload(url) {
+  if (["/api/vistos/entities","/api/vistos/dashboard"].includes(url.pathname)) return {entities:moduleEntities,readOnly:true,loadedAt:new Date().toISOString()};
+  const entity=url.pathname.split("/").at(-1), page=Number(url.searchParams.get("page")||1), pageSize=Number(url.searchParams.get("pageSize")||25);
+  const total=entity==="ServiceList"?4:16;
+  const records=Array.from({length:total},(_,index)=>({id:String(index+1),values:{Id:String(index+1),Name:`Syntetický záznam ${index+1}`,Amount:"0.00"}}));
+  const rows=records.slice((page-1)*pageSize,page*pageSize);
+  return {entity,status:"ready",readOnly:true,columns:[{key:"Id",label:"ID",type:"id"},{key:"Name",label:"Název",type:"text"},{key:"Amount",label:"Částka",type:"decimal"}],rows,
+    pagination:{page,pageSize,total,hasNext:page*pageSize<total,hasPrevious:page>1},source:{provider:"vistos",mode:"archive",loadedAt:new Date().toISOString(),countVerified:true,orderVerified:true,filterVerified:true}};
+}
 
 function directoryPayload(url) {
   const contacts = url.pathname.endsWith("/contacts");
@@ -110,6 +125,9 @@ try {
         else if (["/api/customers/companies", "/api/customers/contacts"].includes(url.pathname)) {
           const access = await requireUserPermission(env, apiRequest, "vistos", "view");
           result = access.response || json(directoryPayload(url));
+        } else if (url.pathname.startsWith("/api/vistos/")) {
+          const access = await requireUserPermission(env,apiRequest,"vistos","view");
+          result = access.response || json(vistosModulePayload(url));
         } else if (url.pathname.includes("/vistos/")) result = json({ error: "Unexpected integration read in customer smoke" }, 500);
         else result = json({ settings: {}, items: [], messages: [], users: [], show: false, apiStatus: "ready" });
         response.writeHead(result.status, Object.fromEntries(result.headers));
@@ -159,13 +177,37 @@ try {
     assert.equal(await page.locator(".customer-directory-table.mobile-records").count(), 0);
     await layout(page, width);
     const previousUrl = page.url();
-    await page.goto(origin + "/vistos?page=2&pageSize=8#customer-smoke-anchor");
+    await page.goto(origin + "/zakaznici?page=2&pageSize=8#customer-smoke-anchor");
     await page.waitForURL(origin + "/zakaznici?page=2&pageSize=8#customer-smoke-anchor");
     await page.locator(".customer-directory-table").waitFor();
     assert.equal(await page.locator(".customer-directory-record").count(), 8);
     assert.ok(apiCalls.some((call) => call.path === "/api/customers/companies" && new URLSearchParams(call.search).get("page") === "2"));
     await page.goBack(); await page.waitForURL(previousUrl); await page.locator(".customer-directory-table").waitFor();
-    results.push({ width, canonicalRoutes: true, realCss: true, legacyQueryAndHash: true, replacementHistory: true, settingsWithoutSourceReads: true, cachedReturnKeepsOwnMobileUi: true, companyMetrics });
+    results.push({ width, canonicalRoutes: true, realCss: true, retainedCustomerQueryAndHash: true, settingsWithoutSourceReads: true, cachedReturnKeepsOwnMobileUi: true, companyMetrics });
+    const beforeDashboard=apiCalls.length;
+    await page.goto(origin+"/vistos/dashboard");
+    await page.locator(".vsm-kpis").waitFor();
+    assert.ok((await page.title()).startsWith("Vistos"));
+    assert.equal(await page.locator(".vsm-entity-card").count(),3);
+    assert.equal(apiCalls.slice(beforeDashboard).filter(call=>call.path==="/api/vistos/entities").length,0,"Dashboard must make only one aggregate request");
+    assert.equal(apiCalls.slice(beforeDashboard).filter(call=>call.path==="/api/vistos/dashboard").length,1);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Full app dashboard must fit mobile and desktop");
+    await page.screenshot({path:path.join(output,`app-vistos-dashboard-${width}.png`)});
+    if(width<=720)await page.locator("[data-vsm-nav]").selectOption("/vistos?entity=ServiceList");
+    else await page.locator('.vsm-tabs a[href="/vistos?entity=ServiceList"]').click();
+    await page.locator(".vsm-table").waitFor();
+    assert.equal(await page.locator(".vsm-record").count(),4);
+    assert.equal(await page.locator(".vsm-table.mobile-records").count(),0,"Vistos owns mobile records without a second UI layer");
+    assert.equal(await page.locator('[data-vsm-mode] option[value="live"]').isDisabled(),true);
+    assert.equal(await page.locator('[data-vsm-mode] option[value="live"]').evaluate(option=>option.disabled),true);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await page.screenshot({path:path.join(output,`app-vistos-entity-${width}.png`)});
+    const beforeAlias=page.url();
+    await page.goto(origin+"/zakaznici/dashboard?keep=1#overview");
+    await page.waitForURL(origin+"/vistos/dashboard?keep=1#overview");
+    await page.locator(".vsm-kpis").waitFor();
+    await page.goBack();await page.waitForURL(beforeAlias);await page.locator(".vsm-table").waitFor();
+    results.push({width,vistosDashboard:true,singleAggregateRead:true,vistosEntity:true,storedDataWhenLiveBlocked:true,customerDashboardAlias:true});
     await context.close();
 
     const deniedContext = await contextFor(width, deniedUser), deniedPage = await deniedContext.newPage(); collectErrors(deniedPage);
@@ -176,6 +218,10 @@ try {
     assert.equal(await deniedPage.locator("[data-customer-directory]").count(), 0);
     await deniedPage.waitForLoadState("networkidle");
     assert.equal(apiCalls.slice(beforeDenied).filter((call) => call.path.startsWith("/api/customers/")).length, 0, "Forbidden user must not request directory data");
+    await deniedPage.goto(origin+"/vistos");
+    await deniedPage.waitForFunction(()=>document.title.startsWith("Bez oprávnění"));
+    assert.equal(await deniedPage.locator("[data-vistos-module]").count(),0);
+    assert.equal(apiCalls.slice(beforeDenied).filter(call=>call.path.startsWith("/api/vistos/")).length,0,"Forbidden user must not request Vistos entity or aggregate data");
     results.push({ width, deniedCurrentUser: true, noForbiddenDirectoryRead: true });
     await deniedContext.close();
   }

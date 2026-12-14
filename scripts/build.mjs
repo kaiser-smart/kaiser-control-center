@@ -5,7 +5,7 @@ import { buildMetaModuleSource, resolveBuildMeta } from "./build-meta.mjs";
 import { versionModuleImports } from "./version-module-imports.mjs";
 import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
 import { modules } from "../src/data/modules.js";
-import { CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE, CUSTOMER_DIRECTORY_LEGACY_ROUTES } from "../src/data/customerDirectoryRoutes.js";
+import { CUSTOMER_DIRECTORY_ROUTE, CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE, CUSTOMER_DIRECTORY_LEGACY_ROUTES } from "../src/data/customerDirectoryRoutes.js";
 import { selfRepairMonitorRouteCapacity, selfRepairMonitorBatch } from "../functions/_lib/self-repair-monitor-config.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -28,6 +28,7 @@ function versionedTemplate() {
     .replace('href="src/styles.css"', `href="src/styles.css?v=${assetVersion}"`)
     .replace('href="src/vistos-workspace.css"', `href="src/vistos-workspace.css?v=${assetVersion}"`)
     .replace('href="src/customer-directory.css"', `href="src/customer-directory.css?v=${assetVersion}"`)
+    .replace('href="src/vistos-module.css"', `href="src/vistos-module.css?v=${assetVersion}"`)
     .replace('href="src/ui-system-pilot.css"', `href="src/ui-system-pilot.css?v=${assetVersion}"`)
     .replace('href="src/icon-system.css"', `href="src/icon-system.css?v=${assetVersion}"`)
     .replace('href="src/mobile-workspace.css"', `href="src/mobile-workspace.css?v=${assetVersion}"`)
@@ -87,6 +88,7 @@ async function versionCopiedModuleImports(directory) {
 }
 
 const fixedRouteEntries = [
+  { path: CUSTOMER_DIRECTORY_ROUTE, moduleKey: "vistos", label: "Zákazníci – adresář" },
   { path: CUSTOMER_COMPANIES_ROUTE, moduleKey: "vistos", label: "Zákazníci – seznam firem" },
   { path: CUSTOMER_CONTACTS_ROUTE, moduleKey: "vistos", label: "Zákazníci – seznam kontaktů" },
   { path: "/opravit", moduleKey: "feedback", label: "Opravit" },

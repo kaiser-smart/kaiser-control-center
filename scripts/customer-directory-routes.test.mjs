@@ -7,20 +7,21 @@ import {
   getCustomerDirectoryLegacyUrl,
   resolveCustomerDirectoryPath
 } from "../src/data/customerDirectoryRoutes.js";
+import { VISTOS_MODULE_ROUTE, VISTOS_DASHBOARD_ROUTE } from "../src/data/vistosModuleRoutes.js";
 import { modules } from "../src/data/modules.js";
 
 const customerModule = modules.find((item) => item.id === "vistos");
-assert.equal(customerModule.title, "Zákazníci");
-assert.equal(customerModule.route, CUSTOMER_DIRECTORY_ROUTE);
-assert.equal(customerModule.dashboardRoute, CUSTOMER_DASHBOARD_ROUTE);
+assert.equal(customerModule.title, "Vistos");
+assert.equal(customerModule.route, VISTOS_MODULE_ROUTE);
+assert.equal(customerModule.dashboardRoute, VISTOS_DASHBOARD_ROUTE);
+assert.equal(CUSTOMER_DIRECTORY_ROUTE, "/zakaznici");
+assert.equal(CUSTOMER_DASHBOARD_ROUTE, "/zakaznici/dashboard");
 assert.equal(CUSTOMER_COMPANIES_ROUTE, "/zakaznici/firmy");
 assert.equal(CUSTOMER_CONTACTS_ROUTE, "/zakaznici/kontakty");
 
 for (const [legacy, canonical] of [
-  ["/vistos", "/zakaznici"],
-  ["/vistos/", "/zakaznici"],
-  ["/vistos/dashboard", "/zakaznici/dashboard"],
-  ["/vistos/dashboard/", "/zakaznici/dashboard"]
+  ["/zakaznici/dashboard", "/vistos/dashboard"],
+  ["/zakaznici/dashboard/", "/vistos/dashboard"]
 ]) {
   assert.equal(resolveCustomerDirectoryPath(legacy), canonical);
   for (const basePath of ["", "/", "/kaiser-control-center", "/kaiser-control-center/"]) {
@@ -42,6 +43,8 @@ for (const path of [
   "/zakaznici",
   "/zakaznici/firmy",
   "/zakaznici/kontakty",
+  "/vistos",
+  "/vistos/dashboard",
   "/vistos/propojeni",
   "/vistos/propojeni/",
   "/vistos/dashboard/detail",
@@ -54,7 +57,7 @@ for (const path of [
   assert.equal(getCustomerDirectoryLegacyUrl({ pathname: path, search: "?keep=1", hash: "#keep" }), null);
 }
 
-assert.equal(getCustomerDirectoryLegacyUrl({ pathname: "/vistos" }), "/zakaznici");
+assert.equal(getCustomerDirectoryLegacyUrl({ pathname: "/vistos" }), null);
 assert.equal(getCustomerDirectoryLegacyUrl({ pathname: "/another/vistos" }, "/kaiser-control-center"), null);
 assert.equal(getCustomerDirectoryLegacyUrl({ pathname: "/kaiser-control-center-extra/vistos" }, "/kaiser-control-center"), null);
 assert.equal(getCustomerDirectoryLegacyUrl({ pathname: "/kaiser-control-center" }, "/kaiser-control-center"), null);
