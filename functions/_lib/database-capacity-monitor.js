@@ -179,12 +179,12 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
     }
     try {
       const db = definition.get(env);
-      const [pages, history, tables, indexes] = await Promise.all([
-        pageStats(db),
-        priorSamples(auditDb, definition.domain, recordedAt, definition.domain === "collection-archive" ? definition.id : null),
-        objectStats(db, definition.domain),
-        indexInventory(db)
-      ]);
+      // Scheduled monitoring must not scan growing payload tables. Keep size
+      // telemetry at its existing cadence; inventory schema once per UTC day.
+      const pages = await pageStats(db);
+      const history = await priorSamples(auditDb, definition.domain, recordedAt, definition.domain === "collection-archive" ? definition.id : null);
+      const tables = [];
+      const indexes = legacyProbeDue ? await indexInventory(db) : [];
       const samples = [...history, { recordedAt, sizeBytes: pages.sizeBytes }];
       const dedicatedArchive = definition.domain === "collection-archive";
       const ceiling = dedicatedArchive ? COLLECTION_ARCHIVE_REFRESH_CEILING : undefined;
@@ -209,7 +209,7 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
         estimatedDaysToFull
       };
       await persistSnapshot(auditDb, snapshot, [...tables, ...indexes]);
-      results.push({ ok: true, ...snapshot, objectCount: tables.length + indexes.length });
+      results.push({ ok: true, ...snapshot, objectCount: tables.length + indexes.length, payloadProbeDeferred: true, indexInventoryDeferred: !legacyProbeDue });
     } catch (error) {
       results.push({
         ok: false,
