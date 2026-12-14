@@ -18614,6 +18614,9 @@ body:has(.ai-assistant-promo-modal) {
   #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.users-contact, .manager-cell, .users-actions) {
     min-width: 0;
   }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .manager-cell {
+    grid-template-columns: minmax(0, 1fr);
+  }
   #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.manager-select, .users-actions > button, .access-status) {
     min-width: 0;
     max-width: 100%;
