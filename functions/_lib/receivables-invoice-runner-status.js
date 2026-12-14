@@ -97,11 +97,12 @@ export async function getReceivablesInvoiceRunnerStatus(env, options = {}) {
   ]);
   // Keep the last work attempt/success intact. Fresh idle ticks prove liveness,
   // not a new successful import, and cannot hide a recorded work error.
+  const workFailed = work.lastStatus === "error" || work.lastErrorCode !== null;
   if (heartbeat.lastTickAt || (heartbeat.state === "unknown" && heartbeat.reason !== "runner_tick_not_observed" && work.enabled === true)) {
     return { ...work, heartbeat, workState: work.state, evidence: "scheduled_tick_history",
       enabled: heartbeat.enabled,
-      state: heartbeat.state === "stale" ? "stale" : work.state === "error" ? "error" : heartbeat.state,
-      reason: heartbeat.reason };
+      state: heartbeat.state === "stale" ? "stale" : workFailed ? "error" : heartbeat.state,
+      reason: heartbeat.state !== "stale" && workFailed ? "runner_last_work_failed" : heartbeat.reason };
   }
   // During rollout, retain positive legacy work evidence; missing/invalid tick
   // evidence stays explicitly unknown in heartbeat instead of inventing a tick.

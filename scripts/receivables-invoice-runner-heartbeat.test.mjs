@@ -143,6 +143,15 @@ test("a fresh heartbeat cannot hide a recorded work error", async () => {
   assert.equal(r.lastErrorCode,"receivables_ledger_sync_failed"); assert.equal(r.lastSuccessfulAttemptAt,null); f.close();
 });
 
+test("an older work failure remains an error even when its attempt has aged past the liveness threshold", async () => {
+  const f=fixture(), old=new Date(Date.now()-2*3600000).toISOString();
+  f.add({runner_name:"receivables-vistos-invoice-sync",status:"error",error_code:"receivables_ledger_sync_failed",
+    started_at:old,scheduled_at:old,finished_at:old}); f.add({});
+  const r=await status(f.env); assert.equal(r.workState,"stale"); assert.equal(r.state,"error");
+  assert.equal(r.enabled,true); assert.equal(r.reason,"runner_last_work_failed");
+  assert.equal(r.lastErrorCode,"receivables_ledger_sync_failed"); assert.equal(r.lastSuccessfulAttemptAt,null); f.close();
+});
+
 test("stale or malformed heartbeat evidence never becomes healthy", async () => {
   const now=new Date(), old=new Date(now.getTime()-30*60000).toISOString();
   const f=fixture(); f.add({started_at:old,scheduled_at:old,finished_at:old});
