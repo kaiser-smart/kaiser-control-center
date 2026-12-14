@@ -45,7 +45,8 @@ function safeError(error) {
 
 // Every statement starts with SELECT. The existing archive accessor treats other
 // prefixes as writes and must never enter its cutover write barrier here.
-const boundedRows = `SELECT row_number,source_entity,source_id,summary_json FROM collection_import_rows
+const boundedRows = `SELECT row_number,source_entity,source_id,summary_json
+  FROM collection_import_rows INDEXED BY idx_collection_import_rows_batch
   WHERE batch_id=? ORDER BY row_number LIMIT ?`;
 const projectedIdentity = `SELECT row_number,source_entity,source_id,
   CAST(json_extract(summary_json,'$.contractId') AS TEXT) AS contract_id,
@@ -152,14 +153,28 @@ function validateQuery(definition, query) {
   }
 }
 
-function identitySelection(entity) {
+const PAGE_FIELDS = 'row_number,source_entity,composite_id,parent_id,child_id,declared_id,contract_number,valid_from,valid_to,customer_id,product_id,row_name';
+
+function projectedSourceSelection(entity) {
   // Parent metadata originates in buildVistosKommunalPreview's Contract loop;
-  // children repeat it. A stable representative prevents duplicate parents.
+  // children repeat it. Select its representative from one bounded batch input.
+  // A grouped identity self-join can make D1 restart the aggregation for every
+  // outer row. Carry only the permitted scalars through the window instead.
+  const projection = `SELECT row_number,source_entity,source_id AS composite_id,
+    CAST(json_extract(summary_json,'$.contractId') AS TEXT) AS parent_id,
+    CAST(json_extract(summary_json,'$.contractRowId') AS TEXT) AS child_id,
+    json_extract(summary_json,'$.sourceId') AS declared_id,
+    json_extract(summary_json,'$.contractNumber') AS contract_number,
+    json_extract(summary_json,'$.validFrom') AS valid_from,json_extract(summary_json,'$.validTo') AS valid_to,
+    CAST(json_extract(summary_json,'$.sourceCustomerId') AS TEXT) AS customer_id,
+    CAST(json_extract(summary_json,'$.productId') AS TEXT) AS product_id,
+    json_extract(summary_json,'$.rowName') AS row_name FROM (${boundedRows})`;
   return entity === 'Contract'
-    ? `SELECT CAST(json_extract(summary_json,'$.contractId') AS TEXT) AS source_id,MIN(row_number) AS row_number
-       FROM collection_import_rows WHERE batch_id=? GROUP BY CAST(json_extract(summary_json,'$.contractId') AS TEXT)`
-    : `SELECT CAST(json_extract(summary_json,'$.contractRowId') AS TEXT) AS source_id,row_number
-       FROM collection_import_rows WHERE batch_id=? AND source_entity='ContractRow'`;
+    ? `SELECT parent_id AS source_id,${PAGE_FIELDS} FROM (
+        SELECT ${PAGE_FIELDS},ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY row_number) AS representative
+        FROM (${projection})
+      ) WHERE representative=1`
+    : `SELECT child_id AS source_id,${PAGE_FIELDS} FROM (${projection}) WHERE source_entity='ContractRow'`;
 }
 
 export async function readVistosExistingContractPage(env, scope, contract, definition, query, state) {
@@ -174,22 +189,14 @@ export async function readVistosExistingContractPage(env, scope, contract, defin
   const columns = query.columns.filter(column => sourceColumns[definition.entity].has(column.key));
   const filter = query.id ? ' WHERE p.source_id=?' : '';
   const ids = query.id ? [query.id] : [];
-  const selected = identitySelection(definition.entity);
+  const selected = projectedSourceSelection(definition.entity);
+  const bounds = [batch.id, VISTOS_EXISTING_CONTRACT_LIMITS.rows + 1];
   try {
     const result = await db.batch([
-      db.prepare(`SELECT COUNT(*) AS count FROM (${selected}) p${filter}`).bind(batch.id, ...ids),
-      db.prepare(`SELECT p.source_id,r.row_number,r.source_entity,r.source_id AS composite_id,
-        CAST(json_extract(r.summary_json,'$.contractId') AS TEXT) AS parent_id,
-        CAST(json_extract(r.summary_json,'$.contractRowId') AS TEXT) AS child_id,
-        json_extract(r.summary_json,'$.sourceId') AS declared_id,
-        json_extract(r.summary_json,'$.contractNumber') AS contract_number,
-        json_extract(r.summary_json,'$.validFrom') AS valid_from,json_extract(r.summary_json,'$.validTo') AS valid_to,
-        CAST(json_extract(r.summary_json,'$.sourceCustomerId') AS TEXT) AS customer_id,
-        CAST(json_extract(r.summary_json,'$.productId') AS TEXT) AS product_id,
-        json_extract(r.summary_json,'$.rowName') AS row_name
-        FROM (${selected}) p JOIN collection_import_rows r ON r.batch_id=? AND r.row_number=p.row_number${filter}
+      db.prepare(`SELECT COUNT(*) AS count FROM (${selected}) p${filter}`).bind(...bounds, ...ids),
+      db.prepare(`SELECT p.source_id,${PAGE_FIELDS} FROM (${selected}) p${filter}
         ORDER BY LENGTH(p.source_id),p.source_id LIMIT ? OFFSET ?`)
-        .bind(batch.id, batch.id, ...ids, query.pageSize, query.offset)
+        .bind(...bounds, ...ids, query.pageSize, query.offset)
     ]);
     const total = result[0]?.results?.[0]?.count, records = result[1]?.results;
     if (!Number.isSafeInteger(total) || total < 0 || !Array.isArray(records)
