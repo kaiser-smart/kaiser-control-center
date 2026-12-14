@@ -15,7 +15,7 @@ function fixture() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`CREATE TABLE module_automation_runner_runs (
     id INTEGER PRIMARY KEY, module_key TEXT, runner_name TEXT, triggered_by TEXT,
-    started_at TEXT, scheduled_at TEXT, finished_at TEXT, status TEXT, error_code TEXT);
+    started_at TEXT, scheduled_at TEXT, finished_at TEXT, status TEXT, error_code TEXT, message TEXT);
     CREATE INDEX idx_module_automation_runner_runs_module ON module_automation_runner_runs(module_key,started_at);`);
   const queries = [], plans = [];
   const audit = { prepare(sql) {
@@ -47,7 +47,7 @@ test("an observed scheduled attempt is independent of the Pages flag", async () 
     assert.equal(r.lastSuccessfulAttemptAt, attempt.finished_at);
     assert.equal(f.sqlite.prepare("SELECT total_changes() n").get().n, before);
   }
-  assert.equal(f.queries.length, 3); f.close();
+  assert.equal(f.queries.length, 6); f.close();
 });
 
 test("a Pages flag alone cannot assert a cloud scheduler", async () => {
@@ -135,9 +135,11 @@ test("the actual SQL uses the existing index and bounds history at scale", async
     SELECT 'other','other','manual','2026-12-14T11:00:00.000Z','2026-12-14T11:00:00.000Z','dry_run' FROM n;`);
   for (let i=0;i<40;i++) f.add();
   const r = await status(f.env, { now });
-  assert.equal(r.state, "observed"); assert.equal(f.queries.length, 1);
-  assert.match(f.plans[0], /SEARCH .* USING INDEX idx_module_automation_runner_runs_module/);
-  assert.doesNotMatch(f.plans[0], /SCAN module_automation_runner_runs|TEMP B-TREE/);
+  assert.equal(r.state, "observed"); assert.equal(f.queries.length, 2);
+  for (const plan of f.plans) {
+    assert.match(plan, /SEARCH .* USING INDEX idx_module_automation_runner_runs_module/);
+    assert.doesNotMatch(plan, /SCAN module_automation_runner_runs|TEMP B-TREE/);
+  }
   assert.match(f.queries[0].sql, /LIMIT 16/);
   assert.equal(f.queries[0].values[2], "2026-12-12T11:10:00.000Z"); f.close();
 });
@@ -167,7 +169,8 @@ test("the real API handler preserves auth before reads and keeps publication err
     assert.equal(response.status,code);
   }
   assert.equal(queries,0);
-  const f=fixture(); f.add();
+  const f=fixture(), at=new Date(Date.now()-1000).toISOString();
+  f.add({started_at:at,scheduled_at:at,finished_at:at});
   const publication={status:"error",stale:true,processedRows:10,totalRows:20};
   const result=await (await route(null,{...f.env,RECEIVABLES_INVOICE_SYNC_ENABLED:"false"},publication)).json();
   assert.equal(result.cloudRunnerEnabled,true); assert.equal(result.cloudRunner.state,"observed");

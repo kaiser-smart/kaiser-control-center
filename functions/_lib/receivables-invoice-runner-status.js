@@ -1,4 +1,5 @@
 import { getAuditDatabase } from "./databases.js";
+import { getReceivablesInvoiceHeartbeatStatus } from "./receivables-invoice-runner-heartbeat.js";
 
 const INTERVAL_SECONDS = 15 * 60;
 const STALE_AFTER_SECONDS = 2 * INTERVAL_SECONDS;
@@ -20,7 +21,7 @@ function safeCode(value) {
 // Persisted scheduled attempts are evidence of execution, not configuration
 // authority or proof of source completeness. Inactive/missing evidence is unknown,
 // never a claim that the separate Worker is disabled by a Pages environment flag.
-export async function getReceivablesInvoiceRunnerStatus(env, { now = new Date() } = {}) {
+async function getWorkStatus(env, { now = new Date() } = {}) {
   const nowMs = new Date(now).getTime();
   const flag = String(env?.RECEIVABLES_INVOICE_SYNC_ENABLED ?? "").toLowerCase();
   const result = {
@@ -87,4 +88,22 @@ export async function getReceivablesInvoiceRunnerStatus(env, { now = new Date() 
     : last.status === "running" ? "running" : last.status === "blocked" ? "blocked"
       : last.status === "skipped" ? "waiting" : "observed";
   return result;
+}
+
+export async function getReceivablesInvoiceRunnerStatus(env, options = {}) {
+  const now = options.now ?? new Date();
+  const [work, heartbeat] = await Promise.all([
+    getWorkStatus(env, { now }), getReceivablesInvoiceHeartbeatStatus(env, { now })
+  ]);
+  // Keep the last work attempt/success intact. Fresh idle ticks prove liveness,
+  // not a new successful import, and cannot hide a recorded work error.
+  if (heartbeat.lastTickAt || (heartbeat.state === "unknown" && heartbeat.reason !== "runner_tick_not_observed" && work.enabled === true)) {
+    return { ...work, heartbeat, workState: work.state, evidence: "scheduled_tick_history",
+      enabled: heartbeat.enabled,
+      state: heartbeat.state === "stale" ? "stale" : work.state === "error" ? "error" : heartbeat.state,
+      reason: heartbeat.reason };
+  }
+  // During rollout, retain positive legacy work evidence; missing/invalid tick
+  // evidence stays explicitly unknown in heartbeat instead of inventing a tick.
+  return { ...work, heartbeat, workState: work.state };
 }

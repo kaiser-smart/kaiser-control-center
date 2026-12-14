@@ -4,10 +4,15 @@ on:
   pull_request:
     paths:
       - 'functions/_lib/receivables-invoice-runner-status.js'
+      - 'functions/_lib/receivables-invoice-runner-heartbeat.js'
+      - 'functions/_lib/receivables-invoice-sync-runner.js'
       - 'functions/_lib/databases.js'
       - 'functions/_lib/database-table-domains.js'
       - 'functions/api/receivables/status.js'
       - 'scripts/receivables-invoice-runner-status.test.mjs'
+      - 'scripts/receivables-invoice-runner-heartbeat.test.mjs'
+      - 'workers/receivables-invoice-sync-runner.js'
+      - 'wrangler.receivables-invoice-sync-runner.toml'
       - '.github/workflows/receivables-runner-status-tests.yml'
 
 permissions:
@@ -22,5 +27,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --experimental-vm-modules --test scripts/receivables-invoice-runner-status.test.mjs
+      - run: node --experimental-vm-modules --test scripts/receivables-invoice-runner-status.test.mjs scripts/receivables-invoice-runner-heartbeat.test.mjs
+      - run: node scripts/receivables-invoice-sync-runner.test.mjs
       - run: node scripts/generate-smart-connector-catalog.mjs --check
