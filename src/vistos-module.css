@@ -177,6 +177,9 @@
   .vsm-header .vsm-timestamp { font-size:11px; }
   .vistos-module[data-view=entity] .vsm-header-copy>p:not(.vsm-eyebrow) { display:none; }
   .vsm-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .vsm-tabs a { gap:6px; padding:8px; font-size:13px; }
+  .vsm-tabs a>span { overflow-wrap:normal; word-break:normal; hyphens:none; }
+  #app .vistos-module .vsm-tabs svg.smart-icon { width:20px; height:20px; }
   .vistos-module .vsm-panel { padding:16px; border-radius:18px; }
   .vistos-module h2 { font-size:20px; }
   .vsm-panel-heading { gap:8px; align-items:start; }

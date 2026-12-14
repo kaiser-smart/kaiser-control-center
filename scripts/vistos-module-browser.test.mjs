@@ -69,13 +69,18 @@ async function verifyNavigation(page,entity=''){
     const box=element.getBoundingClientRect();
     return {overflow:element.scrollWidth>element.clientWidth+1,links:[...element.querySelectorAll('a')].map(link=>{
       const rect=link.getBoundingClientRect(),label=link.querySelector('span');
+      const words=[...label.textContent.matchAll(/\S+/gu)].map(match=>{
+        const range=document.createRange();range.setStart(label.firstChild,match.index);range.setEnd(label.firstChild,match.index+match[0].length);
+        const boxes=[...range.getClientRects()].filter(box=>box.width>0&&box.height>0);
+        return {word:match[0],singleLine:boxes.length>0&&boxes.every(box=>Math.abs(box.top-boxes[0].top)<1)};
+      });
       return {text:label.textContent,inside:rect.left>=box.left-1&&rect.right<=box.right+1&&rect.top>=box.top-1&&rect.bottom<=box.bottom+1,
-        touch:rect.width>=44&&rect.height>=44,unclipped:label.scrollWidth<=label.clientWidth+1&&label.scrollHeight<=label.clientHeight+1};
+        touch:rect.width>=44&&rect.height>=44,unclipped:label.scrollWidth<=label.clientWidth+1&&label.scrollHeight<=label.clientHeight+1,words};
     })};
   });
   assert.equal(layout.overflow,false,'The area navigation must never hide links in horizontal overflow');
   assert.equal(layout.links.length,13);
-  for(const link of layout.links){assert.ok(link.inside,`Navigation clips ${link.text}`);assert.ok(link.touch,`Small target: ${link.text}`);assert.ok(link.unclipped,`Truncated label: ${link.text}`);}
+  for(const link of layout.links){assert.ok(link.inside,`Navigation clips ${link.text}`);assert.ok(link.touch,`Small target: ${link.text}`);assert.ok(link.unclipped,`Truncated label: ${link.text}`);assert.deepEqual(link.words.filter(word=>!word.singleLine),[],`Navigation splits words in ${link.text}`);}
   const current=nav.locator('[aria-current="page"]');
   assert.equal(await current.count(),1);
   assert.equal(new URL(await current.getAttribute('href'),'http://fixture').searchParams.get('entity')||'',entity);
@@ -279,7 +284,7 @@ try{
     assert.equal(calls.length,beforeDeny,'A denied user must never request entity data');
     assert.deepEqual(blocked,[]);
     assert.deepEqual(resourceErrors,[],'Every requested stylesheet, script and approved icon must exist');
-    checks.push({width,allTabsVisible:true,fullTabLabels:true,lastTabReachable:true,sharedStyleCascade:true,decorativeIcons:true,waitingVsBlocked:true,keyboardFocusPreserved:true,keyboardDetails:true,mobileTableHeaders:true,dynamicDashboard:true,metadataOnlyPolling:true,nativeSourcesWithoutArchive:true,existingSourcePrecedence:true,qualityBadges:true,sourceChangeClearsRows:true,sharedDirectoryLink:true,unknownCounts:true,escaping:true,exactId:true,pageFilterOnly:true,serverPaging:true,sourceMode:true,staleError:true,authorizationClearsRows:true,lateResponsesIgnored:true,noStorage:true,noMutations:true});
+    checks.push({width,allTabsVisible:true,fullTabLabels:true,wholeTabWords:true,lastTabReachable:true,sharedStyleCascade:true,decorativeIcons:true,waitingVsBlocked:true,keyboardFocusPreserved:true,keyboardDetails:true,mobileTableHeaders:true,dynamicDashboard:true,metadataOnlyPolling:true,nativeSourcesWithoutArchive:true,existingSourcePrecedence:true,qualityBadges:true,sourceChangeClearsRows:true,sharedDirectoryLink:true,unknownCounts:true,escaping:true,exactId:true,pageFilterOnly:true,serverPaging:true,sourceMode:true,staleError:true,authorizationClearsRows:true,lateResponsesIgnored:true,noStorage:true,noMutations:true});
     await context.close();
   }
   assert.deepEqual(errors,[]);
