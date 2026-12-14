@@ -1,0 +1,21 @@
+name: Database architecture safety
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/database-*.js'
+      - 'scripts/database-*.test.mjs'
+      - '.github/workflows/database-architecture-safety.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run test:database-architecture
+      - run: npm run lint
