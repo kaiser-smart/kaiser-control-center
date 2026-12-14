@@ -204,11 +204,17 @@ try {
           const payload = request.postDataJSON();
           if (payload.managerId) assert.ok(directory.some(item => item.id === payload.managerId), "employee manager mutation must refer to a login identity");
           const existing = card(id);
-          if (role !== "admin" && ["role", "managerId", "managerName"].some(key => String(payload[key] || "") !== String(existing[key] || ""))) {
+          const accessChanged = ["role", "managerId", "managerName"].some(key => Object.hasOwn(payload, key)
+            && String(payload[key] || "") !== String(existing[key] || ""));
+          if (role !== "admin" && accessChanged) {
             status = 403; body = { error: "Přístupy a nadřízené spravuje pouze Admin." };
           } else {
+            const next = { ...existing, ...payload };
+            const manager = directory.find(item => item.id === next.managerId);
+            const normalized = { ...next, managerName: manager?.name || "" };
+            const saved = accessChanged ? validateUserManager(normalized, directory, id, actor()) : normalized;
             employeeWrites.push({ id, payload });
-            extraCards.set(id, { ...extraCards.get(id), ...payload });
+            extraCards.set(id, { ...extraCards.get(id), ...payload, managerId: saved.managerId, managerName: saved.managerName });
             body = { employee: card(id), apiStatus: "ready" };
           }
         } else if (!section) body = { employee: card(id), apiStatus: "ready" };
@@ -553,7 +559,8 @@ try {
         assert.equal(employeeWrites.length, before + 1);
         assert.equal(employeeWrites.at(-1).id, "test-hr-only");
         assert.equal(employeeWrites.at(-1).payload.managerId, "test-manager");
-        assert.equal(employeeWrites.at(-1).payload.managerName, "Testovací vedoucí");
+        assert.equal(Object.hasOwn(employeeWrites.at(-1).payload, "managerName"), false, "the form sends the supervisor identity; the API resolves the canonical name");
+        assert.equal(extraCards.get("test-hr-only").managerName, "Testovací vedoucí", "the saved name comes from the login directory, not the differently named HR card");
         assert.equal(employeeWrites.at(-1).payload.department, department);
         assert.equal(employeeWrites.at(-1).payload.position, position);
         await page.reload();
@@ -565,6 +572,9 @@ try {
         assert.equal(await form.locator('[name="position"]').inputValue(), position);
         assert.equal(await form.locator('[name="managerId"]').inputValue(), "test-manager");
         await page.locator(".employee-editor__header [data-employee-edit-close]").click();
+        await selectEmployeeTab(page, "work");
+        assert.equal(await page.locator(".employee-detail-readonly-grid > div")
+          .filter({ has: page.getByText("Nadřízený", { exact: true }) }).locator("dd").innerText(), "Testovací vedoucí", "the canonical supervisor name survives API readback and is shown after reload");
         uiChecks.push({ role, width, scenario: "HR-only department and position save/readback; supervisor selection uses linked login ID and excludes HR-only cards", status: "passed" });
       }
       extraCards.clear();
