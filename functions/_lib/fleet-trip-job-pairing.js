@@ -11,6 +11,8 @@ const PAIRING_PERIOD_DAYS = 7;
 const DASHBOARD_QUALITY_GATE_PERCENT = 90;
 const JOB_PAIR_QUALITY_GATE_PERCENT = 95;
 const MAX_PREVIEW_ROWS = 500;
+const READ_PAGE_SIZE = 200;
+const WRITE_BATCH_SIZE = 20;
 
 export const FLEET_TRIP_JOB_PAIRING_PHASE = "read-only-pilot";
 
@@ -116,12 +118,115 @@ function aliasId(system, externalKey) {
 }
 
 async function loadActiveAliases(db) {
-  const result = await db.prepare(`SELECT id, vehicle_id, external_system, external_key,
-    normalized_license_plate, route_vehicle_code, status, match_method, confidence,
-    valid_from, valid_to, metadata_json, created_at, updated_at
-    FROM fleet_vehicle_external_aliases
-    WHERE status = 'active' AND (valid_to IS NULL OR valid_to = '')`).all();
-  return result.results || [];
+  const rows = [];
+  let cursor = null;
+  for (;;) {
+    const result = await db.prepare(`SELECT id, vehicle_id, external_system, external_key
+      FROM fleet_vehicle_external_aliases
+      WHERE status = 'active' AND (valid_to IS NULL OR valid_to = '')
+        ${cursor === null ? "" : "AND id > ?"}
+      ORDER BY id ASC LIMIT ?`)
+      .bind(...(cursor === null ? [] : [cursor]), READ_PAGE_SIZE).all();
+    const page = result.results || [];
+    rows.push(...page);
+    if (page.length < READ_PAGE_SIZE) return rows;
+    cursor = page.at(-1).id;
+  }
+}
+
+// Read the small identity projection first. Daily metrics cannot replace it:
+// a vehicle can have more than one historical plate within the same day.
+async function loadTripIdentities(db, periodFrom, periodTo) {
+  const rows = [];
+  let cursor = null;
+  for (;;) {
+    const result = await db.prepare(`SELECT DISTINCT vehicle_key,
+      COALESCE(license_plate, '') AS license_plate
+      FROM vehicle_tracking_trip_summaries
+      WHERE local_date >= ? AND local_date <= ?
+        ${cursor === null ? "" : "AND (vehicle_key, COALESCE(license_plate, '')) > (?, ?)"}
+      ORDER BY vehicle_key ASC, COALESCE(license_plate, '') ASC LIMIT ?`)
+      .bind(periodFrom, periodTo, ...(cursor === null ? [] : cursor), READ_PAGE_SIZE).all();
+    const page = result.results || [];
+    rows.push(...page);
+    if (page.length < READ_PAGE_SIZE) return rows;
+    const last = page.at(-1);
+    cursor = [last.vehicle_key, last.license_plate];
+  }
+}
+
+async function loadPilotTrips(db, identities, aliasesByTcars, pilotsByPlate, periodFrom, periodTo) {
+  const vehicleKeys = [...new Set(identities.filter((identity) =>
+    aliasesByTcars.has(cleanString(identity.vehicle_key).toLowerCase())
+    || pilotsByPlate.has(normalizedPlate(identity.license_plate))
+  ).map((identity) => identity.vehicle_key))];
+  const trips = [];
+  for (const vehicleKey of vehicleKeys) {
+    let cursor = null;
+    for (;;) {
+      const result = await db.prepare(`SELECT id, vehicle_key, license_plate, local_date,
+        started_at, finished_at, distance_km, quality_status, calculated_at
+        FROM vehicle_tracking_trip_summaries
+        WHERE vehicle_key = ? AND local_date >= ? AND local_date <= ?
+          ${cursor === null ? "" : "AND (started_at, id) > (?, ?)"}
+        ORDER BY started_at ASC, id ASC LIMIT ?`)
+        .bind(vehicleKey, periodFrom, periodTo, ...(cursor === null ? [] : cursor), READ_PAGE_SIZE).all();
+      const page = result.results || [];
+      trips.push(...page);
+      if (page.length < READ_PAGE_SIZE) break;
+      const last = page.at(-1);
+      cursor = [last.started_at, last.id];
+    }
+  }
+  return trips.sort((left, right) =>
+    left.local_date.localeCompare(right.local_date)
+    || left.started_at.localeCompare(right.started_at)
+    || left.id.localeCompare(right.id)
+  );
+}
+
+async function loadRouteRuns(db, periodFrom, periodTo) {
+  const codes = COLLECTION_DAILY_ROUTE_VEHICLES.map((pilot) => pilot.code);
+  const rows = [];
+  let cursor = null;
+  for (;;) {
+    const result = await db.prepare(`SELECT id, route_date, vehicle_code, status, started_at, completed_at
+      FROM collection_daily_route_runs
+      WHERE route_date >= ? AND route_date <= ? AND vehicle_code IN (${codes.map(() => "?").join(", ")})
+        ${cursor === null ? "" : "AND id > ?"}
+      ORDER BY id ASC LIMIT ?`)
+      .bind(periodFrom, periodTo, ...codes, ...(cursor === null ? [] : [cursor]), READ_PAGE_SIZE).all();
+    const page = result.results || [];
+    rows.push(...page);
+    if (page.length < READ_PAGE_SIZE) return rows;
+    cursor = page.at(-1).id;
+  }
+}
+
+async function loadCompletedStops(db, periodFrom, periodTo) {
+  const rows = [];
+  let cursor = null;
+  for (;;) {
+    // Keep completed stops from all runs for the existing actualStops metric,
+    // including still-active runs; classification uses only its selected run.
+    const result = await db.prepare(`SELECT id, run_id, route_date, route_order, status, completed_at
+      FROM collection_daily_route_stops
+      WHERE route_date >= ? AND route_date <= ? AND LOWER(TRIM(status)) = 'done'
+        ${cursor === null ? "" : "AND id > ?"}
+      ORDER BY id ASC LIMIT ?`)
+      .bind(periodFrom, periodTo, ...(cursor === null ? [] : [cursor]), READ_PAGE_SIZE).all();
+    const page = result.results || [];
+    rows.push(...page);
+    if (page.length < READ_PAGE_SIZE) {
+      // Classification sorts by completion time. Preserve route order for
+      // equal timestamps, as the previous SQL ORDER BY did.
+      return rows.sort((left, right) =>
+        cleanString(left.run_id).localeCompare(cleanString(right.run_id))
+        || finiteNumber(left.route_order) - finiteNumber(right.route_order)
+      );
+    }
+    cursor = page.at(-1).id;
+  }
 }
 
 async function upsertAlias(db, input, nowIso) {
@@ -178,9 +283,10 @@ function gpsKeyMatches(trips, registration) {
   return Array.from(keys.values());
 }
 
-async function synchronizePilotAliases(db, fleetVehicles, trips, nowIso) {
+async function synchronizePilotAliases(db, loadFleet, trips, nowIso) {
   let storedAliases = await loadActiveAliases(db);
   const results = [];
+  let fleetVehicles;
 
   for (const pilot of COLLECTION_DAILY_ROUTE_VEHICLES) {
     const code = cleanString(pilot.code).toUpperCase();
@@ -201,6 +307,10 @@ async function synchronizePilotAliases(db, fleetVehicles, trips, nowIso) {
       continue;
     }
 
+    if (fleetVehicles === undefined) {
+      const fleet = await loadFleet();
+      fleetVehicles = fleet.vehicles || [];
+    }
     const masters = fleetMasterMatches(fleetVehicles, pilot.registration);
     const gpsKeys = gpsKeyMatches(trips, pilot.registration);
     if (masters.length !== 1 || gpsKeys.length !== 1) {
@@ -345,7 +455,7 @@ export function classifyFleetTripJobCandidate(trip = {}, routeRuns = [], routeSt
   return unclassified("trip_crosses_productive_boundary", { routeRunId: cleanString(run.id) });
 }
 
-async function batchRun(db, statements, chunkSize = 80) {
+async function batchRun(db, statements, chunkSize = WRITE_BATCH_SIZE) {
   for (let index = 0; index < statements.length; index += chunkSize) {
     await db.batch(statements.slice(index, index + chunkSize));
   }
@@ -439,16 +549,6 @@ function gateReasons(summary) {
 
 export async function runFleetTripJobPairing(env, options = {}) {
   const db = database(env);
-  const rule = await db.prepare("SELECT status FROM module_rules WHERE id = ? LIMIT 1")
-    .bind(PAIRING_RULE_ID).first();
-  if (cleanString(rule?.status).toLowerCase() !== "active") {
-    return {
-      status: "skipped",
-      reason: "automation_inactive",
-      phase: FLEET_TRIP_JOB_PAIRING_PHASE,
-      dashboardActivationAllowed: false
-    };
-  }
   const scheduledDate = dateValue(options.scheduledAt || Date.now()) || new Date();
   const startedAt = new Date().toISOString();
   const scheduledAt = scheduledDate.toISOString();
@@ -458,23 +558,46 @@ export async function runFleetTripJobPairing(env, options = {}) {
   const dedupeKey = cleanString(options.dedupeKey) || fleetTripJobPairingDedupeKey(scheduledDate);
   const triggeredBy = cleanString(options.triggeredBy || "cloudflare-cron");
   const runId = randomId("fleet-trip-job-pairing");
-  const lock = await beginRun(db, { runId, dedupeKey, startedAt, scheduledAt, triggeredBy, periodFrom, periodTo });
-  if (!lock.acquired) {
-    return { status: "skipped", reason: "duplicate_schedule_bucket", run: lock.run };
-  }
+  let stage = "read_rule";
+  let runAcquired = false;
+  const timingsMs = {};
+  const measured = async (name, action) => {
+    stage = name;
+    const start = Date.now();
+    try {
+      return await action();
+    } finally {
+      timingsMs[name] = Date.now() - start;
+    }
+  };
 
   try {
-    const tripResult = await db.prepare(`SELECT id, vehicle_key, license_plate, local_date, started_at,
-      finished_at, distance_km, quality_status, calculated_at
-      FROM vehicle_tracking_trip_summaries
-      WHERE local_date >= ? AND local_date <= ?
-      ORDER BY local_date ASC, started_at ASC`).bind(periodFrom, periodTo).all();
-    const allTrips = tripResult.results || [];
-    const fleet = await fleetPayload(env, options);
-    const aliases = await synchronizePilotAliases(db, fleet.vehicles || [], allTrips, startedAt);
+    const rule = await measured("read_rule", () => db.prepare("SELECT status FROM module_rules WHERE id = ? LIMIT 1")
+      .bind(PAIRING_RULE_ID).first());
+    if (cleanString(rule?.status).toLowerCase() !== "active") {
+      return {
+        status: "skipped",
+        reason: "automation_inactive",
+        phase: FLEET_TRIP_JOB_PAIRING_PHASE,
+        dashboardActivationAllowed: false
+      };
+    }
+    const lock = await measured("begin_run", () => beginRun(db, {
+      runId, dedupeKey, startedAt, scheduledAt, triggeredBy, periodFrom, periodTo
+    }));
+    if (!lock.acquired) {
+      return { status: "skipped", reason: "duplicate_schedule_bucket", run: lock.run };
+    }
+    runAcquired = true;
+
+    const identities = await measured("read_trip_identities", () => loadTripIdentities(db, periodFrom, periodTo));
+    const aliases = await measured("resolve_aliases", () =>
+      synchronizePilotAliases(db, () => fleetPayload(env, options), identities, startedAt));
     const readyAliases = aliases.filter((alias) => alias.status === "ready");
     const aliasesByTcars = new Map(readyAliases.map((alias) => [alias.tcarsVehicleKey, alias]));
     const pilotsByPlate = new Map(COLLECTION_DAILY_ROUTE_VEHICLES.map((pilot) => [normalizedPlate(pilot.registration), pilot]));
+    const allTrips = await measured("read_pilot_trips", () =>
+      loadPilotTrips(db, identities, aliasesByTcars, pilotsByPlate, periodFrom, periodTo));
 
     const pilotTrips = [];
     const seenTripIds = new Set();
@@ -489,26 +612,28 @@ export async function runFleetTripJobPairing(env, options = {}) {
       pilotTrips.push({ trip, pilot, alias });
     });
 
-    const routeRunResult = await db.prepare(`SELECT id, route_date, vehicle_code, status, started_at, completed_at
-      FROM collection_daily_route_runs
-      WHERE route_date >= ? AND route_date <= ? AND vehicle_code IN ('A', 'B', 'C')
-      ORDER BY route_date ASC, vehicle_code ASC, started_at ASC`).bind(periodFrom, periodTo).all();
-    const routeStopResult = await db.prepare(`SELECT id, run_id, route_date, source_row_id, status,
-      completed_at, contract_number, source_contract_id
-      FROM collection_daily_route_stops
-      WHERE route_date >= ? AND route_date <= ?
-      ORDER BY run_id ASC, route_order ASC`).bind(periodFrom, periodTo).all();
-    const routeRuns = routeRunResult.results || [];
-    const routeStops = routeStopResult.results || [];
+    const routeRuns = await measured("read_route_runs", () => loadRouteRuns(db, periodFrom, periodTo));
+    const routeStops = await measured("read_completed_stops", () => loadCompletedStops(db, periodFrom, periodTo));
+    const runsByVehicleDate = new Map();
+    for (const run of routeRuns) {
+      const key = `${cleanString(run.vehicle_code).toUpperCase()}:${cleanString(run.route_date)}`;
+      if (!runsByVehicleDate.has(key)) runsByVehicleDate.set(key, []);
+      runsByVehicleDate.get(key).push(run);
+    }
+    const stopsByRun = new Map();
+    for (const stop of routeStops) {
+      const key = cleanString(stop.run_id);
+      if (!stopsByRun.has(key)) stopsByRun.set(key, []);
+      stopsByRun.get(key).push(stop);
+    }
     const nowIso = new Date().toISOString();
 
+    stage = "classify_trips";
     const allocations = pilotTrips.map(({ trip, pilot, alias }) => {
-      const matchingRuns = routeRuns.filter((run) =>
-        cleanString(run.vehicle_code).toUpperCase() === cleanString(pilot.code).toUpperCase()
-        && cleanString(run.route_date) === cleanString(trip.local_date)
-      );
+      const matchingRuns = runsByVehicleDate.get(`${cleanString(pilot.code).toUpperCase()}:${cleanString(trip.local_date)}`) || [];
+      const matchingStops = matchingRuns.flatMap((run) => stopsByRun.get(cleanString(run.id)) || []);
       const pairing = alias
-        ? classifyFleetTripJobCandidate(trip, matchingRuns, routeStops)
+        ? classifyFleetTripJobCandidate(trip, matchingRuns, matchingStops)
         : unclassified("stable_vehicle_alias_missing");
       return {
         tripId: cleanString(trip.id),
@@ -582,7 +707,9 @@ export async function runFleetTripJobPairing(env, options = {}) {
         nowIso,
         nowIso
       ));
-    await batchRun(db, statements);
+    // pairing_run_id is the published-preview membership. Keep refreshing it
+    // for unchanged trips too; skipping those writes would silently hide them.
+    await measured("write_allocations", () => batchRun(db, statements));
 
     const candidate = allocations.filter((item) => item.allocationStatus === "candidate");
     const jobCandidates = candidate.filter((item) => item.jobStopId);
@@ -610,6 +737,7 @@ export async function runFleetTripJobPairing(env, options = {}) {
       ? `Read-only pilot vyhodnotil ${summary.tripsSeen} GPS jízd; ${summary.candidateTrips} je pouze kandidátně spárovaných a ${summary.unclassifiedTrips} zůstává nezařazených. Dashboard zůstává vypnutý.`
       : "Read-only pilot zatím nemá GPS jízdy pro bezpečně mapovaná pilotní vozidla. Dashboard zůstává vypnutý.";
 
+    stage = "finish_run";
     await db.prepare(`UPDATE fleet_trip_job_pairing_runs SET
       finished_at = ?, status = 'ok', aliases_ready = ?, trips_seen = ?, candidate_trips = ?,
       unclassified_trips = ?, actual_route_runs = ?, actual_stops = ?,
@@ -638,6 +766,15 @@ export async function runFleetTripJobPairing(env, options = {}) {
       last_run_message = ?, updated_by_user_id = 'cloudflare-cron', updated_at = ? WHERE id = ?`)
       .bind(nowIso, nextRunAt(scheduledDate), message, nowIso, PAIRING_RULE_ID).run();
 
+    console.info("fleet_trip_job_pairing.completed", {
+      runId, periodFrom, periodTo, timingsMs,
+      tripIdentitiesSeen: identities.length,
+      tripsLoaded: allTrips.length,
+      allocationsWritten: allocations.length,
+      readPageSize: READ_PAGE_SIZE,
+      writeBatchSize: WRITE_BATCH_SIZE
+    });
+
     return {
       status: "ok",
       phase: FLEET_TRIP_JOB_PAIRING_PHASE,
@@ -658,6 +795,12 @@ export async function runFleetTripJobPairing(env, options = {}) {
   } catch (error) {
     const finishedAt = new Date().toISOString();
     const errorCode = cleanString(error?.code || error?.message || "fleet_trip_job_pairing_failed").slice(0, 180);
+    const failureType = /D1 DB is overloaded|D1_ERROR:.*overloaded/i.test(String(error?.message || ""))
+      ? "d1_overloaded" : "pairing_stage_failed";
+    console.error("fleet_trip_job_pairing.failed", { runId, stage, timingsMs, errorCode: failureType });
+    // A failed rule read must not create a new audit write storm. An acquired
+    // run still records its failure best-effort; no immediate retry is made.
+    if (!runAcquired) throw error;
     await db.prepare(`UPDATE fleet_trip_job_pairing_runs SET finished_at = ?, status = 'error',
       gate_status = 'blocked', dashboard_activation_allowed = 0, message = ?, error_code = ? WHERE id = ?`)
       .bind(finishedAt, "Párovací read-only pilot selhal. Dashboard zůstává vypnutý.", errorCode, runId).run().catch(() => {});

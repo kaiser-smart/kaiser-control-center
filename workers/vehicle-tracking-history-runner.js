@@ -10,6 +10,8 @@ function isTripJobPairingDue(scheduledTime) {
   return new Date(scheduledTime).getUTCMinutes() % 15 === 0;
 }
 
+const TRIP_JOB_PAIRING_COOLDOWN_MS = 12_000;
+
 async function postInternal(env, path, body) {
   const token = String(env.VEHICLE_TRACKING_HISTORY_SYNC_TOKEN || "").trim();
   const response = await fetch(`${appBaseUrl(env)}${path}`, {
@@ -53,6 +55,9 @@ async function syncAnalytics(env, scheduledAt) {
 }
 
 async function syncTripJobPairing(env, scheduledAt) {
+  // Analytics can consume D1's short resource window. Preserve the existing
+  // 15-minute schedule, but let that window cool down before starting pairing.
+  await new Promise((resolve) => setTimeout(resolve, TRIP_JOB_PAIRING_COOLDOWN_MS));
   const summary = await postInternal(env, "/api/vehicle-tracking/internal-trip-job-pairing-sync", {
     scheduledAt,
     days: 7,
@@ -94,6 +99,7 @@ export default {
       historyIntervalMinutes: 1,
       analyticsIntervalMinutes: 5,
       tripJobPairingIntervalMinutes: 15,
+      tripJobPairingCooldownSeconds: TRIP_JOB_PAIRING_COOLDOWN_MS / 1000,
       tripJobPairingPhase: "read-only-pilot",
       fleetMasterAliasSync: "tcars-readonly-d1",
       dashboardActivationAllowed: false,

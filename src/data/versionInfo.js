@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Párování jízd: menší dávky a přesnější diagnostika", text: "Kontrola jízd zpracovává celé sedmidenní období po menších dávkách. Neúspěšný přepočet má dohledatelný důvod; kandidátní výsledky zůstávají v kontrolním režimu." },
   { title: "Trasy svozu: samostatný archiv a obnova denních návrhů", text: "Svozové podklady mají vlastní kapacitní dohled. Při výpadku během vytváření denních návrhů se celý zápis bezpečně vrátí zpět a plánovač jej může zopakovat." },
   { title: "CCS: příprava měsíčního načítání", text: "Import předchozího měsíce ověřuje počet transakcí i celkovou částku a brání opakovanému načtení dokončeného období. Přehled rozlišuje konfiguraci, skutečné připojení a chybu vyžadující zásah správce. Automatický provoz vyžaduje samostatnou aktivaci a úspěšný cloudový běh." },
   { title: "Zákazníci: seznam firem a kontaktů", text: "Zákaznický adresář má samostatné seznamy firem a kontaktů pod srozumitelnou adresou /zakaznici. Čtení z Vistosu ověřuje stránkování a přesné filtry; chybějící údaje a neověřené vazby jsou označené. Původní zákaznické odkazy zůstávají použitelné." },
