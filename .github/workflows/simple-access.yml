@@ -80,7 +80,24 @@ jobs:
           PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/employees-chromium
         run: node scripts/employees-module-browser.test.mjs
       - name: Real session handlers, offline lock and revoked access in WebKit
+        if: github.event_name != 'pull_request'
         env:
+          PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/session-webkit
+        run: node scripts/pwa-browser.test.mjs
+      - name: Build pull request base for the actual application update
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          mkdir -p "$RUNNER_TEMP/nan-22-baseline"
+          git archive "$BASE_SHA" | tar -x -C "$RUNNER_TEMP/nan-22-baseline"
+          cd "$RUNNER_TEMP/nan-22-baseline"
+          VITE_APP_COMMIT="$BASE_SHA" npm run build
+      - name: Real sessions and application update from the pull request base in WebKit
+        if: github.event_name == 'pull_request'
+        env:
+          PWA_PREVIOUS_DIST: ${{ runner.temp }}/nan-22-baseline/dist
           PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/session-webkit
         run: node scripts/pwa-browser.test.mjs
       - uses: actions/upload-artifact@v4

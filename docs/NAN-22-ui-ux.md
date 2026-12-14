@@ -2,7 +2,7 @@
 
 Stav k 14. 12. 2026: grafické a funkční úpravy jsou připravené ve větvi `codex/nan-22-simple-access`, kandidátní verze `0.1.944`. Tento dokument doplňuje [pravidla jednoduchých přístupů](NAN-22-simple-access.md) a [zadání NAN-22](https://linear.app/nanolab/issue/NAN-22/smart-odpady-overit-hp-opravneni-a-zobrazeni-podle-roli). Rozlišuje implementaci, již provedené kontroly a zbývající ověření.
 
-Poslední nezávislá čtecí kontrola produkce v 11:06 Praha potvrdila verzi `0.1.941`, commit `889a322bb82294b8e6c29ee3250ffe741b743068` a úspěšné [nasazení Cloudflare Pages](https://5e2c6932.kaiser-control-center.pages.dev). Tato verze obsahuje opravu Vistosu z main; není nasazením NAN-22. Do základu větve byla následně zahrnuta také úprava Vistos UI z main `4e6ecc20fe219f78072c285c72a0c460d38aa4e7` (#363, `0.1.942`). Zahrnuty jsou rovněž navazující změny main `6580040` (#364 a #365). Toto pokračování nemění produkční účty ani data.
+Aktuálně ověřená produkční metadata potvrzují verzi `0.1.943`, commit `856ea3c0132c5bc67ef3932902d56b0154abf2e3` a úspěšné [nasazení Cloudflare Pages](https://94bfd0ff.kaiser-control-center.pages.dev), dokončené 14. 12. 2026 ve 12:57 Praha. Jde o opravu publikace faktur #366, nikoli nasazení NAN-22. Kandidát zachovává tento základ i předchozí změny Vistosu #361, #362, #363, #365 a plánovače faktur #364. Toto pokračování nemění produkční účty ani data.
 
 ## Referenční vzhled a rozsah
 
@@ -21,6 +21,12 @@ Poslední nezávislá čtecí kontrola produkce v 11:06 Praha potvrdila verzi `0
 | Formulář přístupu míchal kontakty, pracovní zařazení a vysvětlení práv. | Oddělené skupiny „Kontaktní údaje“ a „Pracovní zařazení a přístup“. Jedna role, jeden nadřízený a živý souhrn „Uvidí / Může / Schvaluje“. Přehled všech osmi rolí je rozbalovací. | Admin vidí důsledek volby přímo u polí; dlouhý katalog nepřekrývá hlavní práci. |
 | Překreslení při chybě nebo změně role mohlo zahodit rozepsané hodnoty. | Zachování kontaktů, role, nadřízeného, oddělení a stavu přihlášení; validace přesune fokus na relevantní pole. Chyba uložení ponechá návrh pro opakování. | Oprava formuláře nevyžaduje opakované zadávání. Změna role ve formuláři sama nepředstírá uložení. |
 | Nedostupná část termínů mohla vypadat jako úplný přehled s nulou. | Rozlišení načítání, nedostupných dokumentů, částečně nedostupných termínů a skutečně prázdných dat. `aria-busy`, textové vysvětlení a zpráva o chybě. | Výpadek zdroje není zaměněn za potvrzení, že uživatele nic nečeká. |
+| Personální karta bez přihlášení měla neprázdné `userId`, a formulář blokoval její běžné údaje. | Stav přihlášení určuje `hasLogin`; propojený účet zůstává chráněný. | Kancelář a Vedení mohou upravit Oddělení a Pracovní pozici karty bez účtu. |
+| Nadřízený se nabízel podle stabilního ID karty místo odlišného ID účtu. | Nabídka používá `userId` aktivního účtu; vlastní účet a karty bez přihlášení se vyřadí. | Admin ukládá skutečnou vazbu na přihlašovací účet nadřízeného. |
+| Rozdílné jméno stejného nadřízeného v kartě a účtu mohlo blokovat běžné uložení. | Při nezměněném `managerId` se zachová původní `managerName`. | Běžná úprava personálních údajů nemění přístupové údaje. |
+| Vlastní karta s odlišným ID účtu se mohla jevit jako cizí. | Vlastnictví se vyhodnocuje přes ověřené propojení karty na účet; stejné pravidlo používá backend i osobní odkazy. | Vlastní personální část funguje i pro starší stabilní ID karty. |
+| Starší neplatná hierarchie mohla blokovat i prostou opravu kontaktních údajů účtu. | Čistě kontaktní PATCH proti uloženému původnímu stavu obsahuje jen jméno, e-mail a telefon. Změny přístupových polí ponechávají úplnou validaci. | Admin může opravit kontakt bez přepisu nadřízeného; skutečná změna neplatné vazby zůstává odmítnutá. |
+| Přepínač přihlášení znovu odesílal nadřízeného a mohl zablokovat vypnutí účtu. | Samostatný PATCH obsahuje pouze stav a příznak aktivního účtu. | Admin může vypnout přístup i při historické vadě hierarchie; ostatní údaje zůstanou zachované a relace se obnoví. |
 
 Důležité stavy vysvětluje text; barva ani ikona nejsou jejich jediným nositelem. Formulář používá popisky, vysvětlení kontaktního požadavku, typ `tel`, automatické doplnění a živě oznamovaný souhrn role. Záložky mají minimální výšku 44 px, rozbalení katalogu 48 px a kontaktní odkazy na mobilu 44 px; telefon a e-mail jsou přímé odkazy.
 
@@ -45,7 +51,7 @@ Výsledky jsou v uživatelem zvoleném projektu **SMART ODPADY | Vistos** (`OmWG
 
 [Opakovatelný import](../scripts/import-nan22-openart-icons.mjs) nejprve ověřuje zdrojové hashe, odstraní původní pozadí a dlaždici u klíče, zprůhlední bílé otvory a sjednotí barvy s grafitovou a zelenou paletou aplikace. Zachovává geometrii použitých cest; jednotným měřítkem a posunem je vystředí do prostoru 20 × 20 na plátně 24 × 24. Nevznikla ručně kreslená náhrada. Výsledek prošel vizuální kontrolou při 24 a 200 px a kontraktem ikon.
 
-## Průběžně ověřené výsledky
+## Historie ověřených výsledků
 
 Níže jsou výsledky již provedených kontrol v izolovaném cloudovém pracovním prostředí před uzavřením finálního UI/ikonového commitu. Testy používají syntetické identity a data. Nejde o nové výsledky GitHub CI ani o ověření produkčních zaměstnaneckých účtů.
 
@@ -61,11 +67,19 @@ Níže jsou výsledky již provedených kontrol v izolovaném cloudovém pracovn
 | WebKit PWA | Profily iPhone, simulovaný standalone a desktop prošly |
 | Relace a offline regrese | 11 scénářů prošlo |
 
-Otisky zdroje pohledávek ve verzi v6 nadále nezávisle připínají celý vstupní i cílový soubor; sladění UI neoslabilo kontrolu výsledku aplikovaného patche.
+Tehdejší otisky zdroje pohledávek ve verzi v6 nezávisle připínaly celý vstupní i cílový soubor; sladění UI neoslabilo kontrolu výsledku aplikovaného patche. Navazující sada používá v8 se stejnou kontrolou obou celých souborů.
 
-Browser sada byla doplněna o zachování rozepsaného formuláře po validaci a HTTP 503, opakované uložení, živou změnu role a fokusu, rozbalení katalogu a klávesnicovou navigaci záložek. Aktuální WebKit matice prošla 24/24. Navazující cílené ověření formuláře a délky stránky prošlo u Admina, Vedení a Kanceláře. Oprava prázdných řádků desktopové mřížky odstranila 1 692 px prázdného prostoru pod obsahem; ostatní moduly neovlivňuje.
+Browser sada byla doplněna o zachování rozepsaného formuláře po validaci a HTTP 503, opakované uložení, živou změnu role a fokusu, rozbalení katalogu a klávesnicovou navigaci záložek. Tehdejší WebKit matice prošla 24/24. Navazující cílené ověření formuláře a délky stránky prošlo u Admina, Vedení a Kanceláře. Oprava prázdných řádků desktopové mřížky odstranila 1 692 px prázdného prostoru pod obsahem; ostatní moduly neovlivňuje.
 
-Publikovaný commit `9fe1ef2b8a37217ddf1cb930f6e8f193e57b108d` následně úspěšně prošel celým [GitHub CI NAN-22](https://github.com/kaiser-smart/kaiser-control-center/actions/runs/49278751347), včetně matice 24 kombinací v Chromium i 24 ve WebKit a skutečných handlerů relace. Běh přikládá artefakt `nan-22-access-proof`. Navazující opravy regresních podkladů a vlastního hlášení problémů procházejí novým CI na aktuálním commitu [PR #367](https://github.com/kaiser-smart/kaiser-control-center/pull/367); stav původního běhu není vydáván za výsledek pozdějšího commitu.
+Publikovaný commit `9fe1ef2b8a37217ddf1cb930f6e8f193e57b108d` následně úspěšně prošel [GitHub CI NAN-22](https://github.com/kaiser-smart/kaiser-control-center/actions/runs/49278751347), včetně matice 24 kombinací v Chromium i 24 ve WebKit a skutečných handlerů relace. Novější head `7537825720272062406ebf736849378c5582aedb` potom prošel všemi 11 workflow; [jeho NAN-22 běh](https://github.com/kaiser-smart/kaiser-control-center/actions/runs/49302676572) doložil 61 testů přístupů, stejné dvě matice a PWA. Oba běhy přikládají `nan-22-access-proof`. Jde o důkazy uvedených commitů, nikoli o automatické potvrzení pozdějších změn.
+
+### Sloučení chybějící práce
+
+Čtecí porovnání vzdálené větve s předchozími pracovními kopiemi odhalilo dosud nepublikované opravy personálního formuláře a stabilních ID karet. Pokračování je spojuje se zachováním již zelených scénářů vlastních hlášení a Vistosu. Browser sada kontroluje osm rolí při šesti šířkách (320/375/430/768/1024/1440 px), rozdílné ID karty a účtu, odeslaný PATCH i opětovné načtení personálního formuláře Admina, Vedení a Kanceláře. Nové scénáře ověřují také kontaktní editaci při starém cyklu či nevedoucím nadřízeném a opakovaný odmítnutý návrh proti skutečně uloženému stavu.
+
+PWA kontrola nyní používá dva skutečné buildy a ověřuje využití HTTP cache před aktualizací i načtení nového hlavního skriptu, vnořených importů a build metadat po aktualizaci. Finální výsledky konkrétního commitu jsou vedené v [PR #367](https://github.com/kaiser-smart/kaiser-control-center/pull/367). Přístup k živému Pages náhledu vyžaduje Cloudflare Access; jeho přihlášené rozhraní tímto nebylo ověřeno.
+
+Stabilní navazující sada před publikací prošla **80/80 testů přístupů**, **9/9 testů zdroje/UI pohledávek v8**, syntaxí a kontrolou změn. Testy skutečného handleru pokrývají také samostatné vypnutí a zapnutí staršího účtu bez zásahu do hierarchie či grantů; vydaná relace při vypnutí přístup ztratí. Výsledky rozšířené matice 48 kombinací na prohlížeč a dvou skutečných PWA buildů musí potvrdit CI pro přesný publikovaný commit.
 
 ## Kontroly před sloučením a nasazením
 
@@ -73,7 +87,7 @@ Publikovaný commit `9fe1ef2b8a37217ddf1cb930f6e8f193e57b108d` následně úspě
 2. Ověřit přesný finální commit PR a úspěšné GitHub Actions; aktuální odkazy na běhy a artefakt `nan-22-access-proof` jsou uvedené v PR.
 3. Po konkrétním schválení sloučení/nasazení ověřit produkční commit, skutečné vazby nadřízených a povolené i zakázané scénáře oprávněných testovacích účtů. Bez produkčního ověření neuzavírat funkční nasazení NAN-22.
 
-Fyzický iPhone, skutečně instalovaná PWA a aktualizace mezi dvěma skutečnými buildy nejsou simulací doložené. Návrat k předchozímu kódu by vrátil také širší původní pravidla přístupu; postup a rizika jsou popsány v implementačním dokumentu.
+Fyzický iPhone a skutečná instalace PWA na plochu nejsou emulovaným WebKit testem doložené. Přechod mezi buildy má vlastní oddělené ověření; nelze jej odvozovat ze staršího testu jediného buildu. Návrat k předchozímu kódu by vrátil také širší původní pravidla přístupu; postup a rizika jsou popsány v implementačním dokumentu.
 
 ## Podklady v repozitáři
 

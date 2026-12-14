@@ -452,8 +452,19 @@ test("voice availability applies supplied user scope before its 300-row limit", 
   assert.deepEqual(own.map(item => item.employeeId), ["fx-driver"]);
   assert.equal(own[0].availability, "vacation");
   assert.deepEqual(await listEmployeeAvailabilityForSarlota(f.env, { date: "2027-01-04", userIds: ["not-present"] }), []);
-  // Empty and omitted scopes retain the existing authorized-global semantics.
+  // Reaching the safety limit cannot prove that omitted contacts are available.
   for (const options of [{ date: "2027-01-04" }, { date: "2027-01-04", userIds: [] }]) {
-    assert.equal((await listEmployeeAvailabilityForSarlota(f.env, options)).length, 300);
+    await assert.rejects(listEmployeeAvailabilityForSarlota(f.env, options), {
+      status: 503, code: "absence_availability_unavailable"
+    });
+  }
+});
+
+test("voice availability distinguishes a failed query from an empty verified result", async () => {
+  for (const result of [{ success: false, results: [] }, { success: true }, null]) {
+    const env = { DB_CORE: { prepare() { return { bind() { return this; }, async all() { return result; } }; } } };
+    await assert.rejects(listEmployeeAvailabilityForSarlota(env, { userIds: ["fx-driver"] }), {
+      status: 503, code: "absence_availability_unavailable"
+    });
   }
 });

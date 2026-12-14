@@ -763,7 +763,11 @@ export async function listEmployeeAvailabilityForSarlota(env, options = {}) {
     LIMIT 300
   `).bind(date, date, ...(userIds.size ? [JSON.stringify([...userIds])] : [])).all();
 
-  return (result.results || [])
+  if (result?.success === false || !Array.isArray(result?.results) || result.results.length >= 300) {
+    throw new AbsenceRequestStoreError("Pracovní dostupnost se nepodařilo načíst.", 503, "absence_availability_unavailable");
+  }
+
+  return result.results
     .map((row) => ({
       employeeId: cleanString(row.employee_id),
       availability: cleanString(row.type) === "vacation" ? "vacation" : "unavailable",

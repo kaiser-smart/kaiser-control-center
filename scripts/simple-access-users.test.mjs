@@ -58,12 +58,16 @@ test("personal roles cannot use stored positive grants to enter company modules"
   assert.equal(hasPermission(activeUser("worker", "pracovnik"), "absence", "create"), true);
 });
 
-test("actual create/upsert, role change, permission and disable endpoints reject all non-admin roles without writes", async t => {
+test("actual contact, create/upsert, role change, permission and disable endpoints reject all non-admin roles without writes", async t => {
   const f = fixture(t);
   for (const role of Object.keys(ROLE_LABELS).filter(role => role !== "admin")) {
     f.sqlite.prepare("UPDATE users SET permissions_json = ? WHERE id = ?").run(JSON.stringify([{ moduleId: "users", action: "edit", allowed: true }]), `test-${role}`);
     const before = f.sqlite.prepare("SELECT * FROM users ORDER BY id").all();
-    for (const body of [{ role: "admin" }, { permissions: [{ moduleId: "*", action: "*", allowed: true }] }, { managerId: "" }]) assert.equal((await patchUser(await f.context(role, body))).status, 403, role);
+    for (const body of [
+      { name: "Unauthorized contact change", email: "unauthorized@example.invalid", phone: "+420000000000" },
+      { active: false, status: "disabled" }, { active: true, status: "active" },
+      { role: "admin" }, { permissions: [{ moduleId: "*", action: "*", allowed: true }] }, { managerId: "" }
+    ]) assert.equal((await patchUser(await f.context(role, body))).status, 403, role);
     assert.equal((await postUser(await f.context(role, { ...activeUser("test-ridic", "admin") }, "test-ridic", "POST"))).status, 403, role);
     assert.equal((await disableUser(await f.context(role))).status, 403, role);
     assert.deepEqual(f.sqlite.prepare("SELECT * FROM users ORDER BY id").all(), before);
@@ -79,12 +83,108 @@ test("Admin updates directory and supervisor safely; upsert cannot disable/demot
   assert.equal(f.sqlite.prepare("SELECT manager_id FROM users WHERE id='test-ridic'").get().manager_id, null);
   for (const managerId of ["missing", "test-pracovnik", "test-ridic"]) assert.equal((await patchUser(await f.context("admin", { managerId }))).status, 400, managerId);
   assert.equal((await patchUser(await f.context("admin", { role: "unknown-role" }))).status, 400);
-  for (const payload of [{ role: "management" }, { active: false }, { status: "disabled" }]) {
+  for (const payload of [{ role: "management" }, { active: false }, { status: "disabled" }, { active: false, status: "disabled" }]) {
     assert.equal((await patchUser(await f.context("admin", payload, "test-admin"))).status, 400);
     assert.equal((await postUser(await f.context("admin", { id: "test-admin", ...payload }, "test-admin", "POST"))).status, 400);
   }
   assert.equal((await patchUser(await f.context("admin", { managerId: "test-garazmistr" }, "test-dispecer"))).status, 200);
   assert.equal((await patchUser(await f.context("admin", { managerId: "test-dispecer" }, "test-garazmistr"))).status, 400);
+});
+
+test("Admin contact-only PATCH preserves legacy cycles, invalid supervisors and access; explicit bad hierarchy stays rejected", async t => {
+  const f = fixture(t);
+  // Seed pre-existing data directly: the current API must never create these links.
+  for (const [id, managerId] of [
+    ["test-dispecer", "test-garazmistr"], ["test-garazmistr", "test-dispecer"],
+    ["test-management", "test-kancelar"], ["test-kancelar", "test-management"],
+    ["test-ridic", "test-pracovnik"]
+  ]) f.sqlite.prepare("UPDATE users SET manager_id=?, manager_name=? WHERE id=?").run(managerId, `Legacy ${managerId}`, id);
+  const rows = () => f.sqlite.prepare("SELECT * FROM users ORDER BY id").all().map(row => ({ ...row }));
+  for (const [targetId, managerId, managerError] of [
+    ["test-dispecer", "test-garazmistr", "Vazba nadřízených nesmí tvořit kruh."],
+    ["test-ridic", "test-pracovnik", "Vyberte aktivního nadřízeného s vedoucí pracovní rolí."]
+  ]) {
+    f.sqlite.prepare(`UPDATE users SET department=?, position=?, permissions_json=?,
+      modules_json=?, allowed_modules_json=?, denied_modules_json=? WHERE id=?`).run(
+      "Legacy team", "Legacy job", JSON.stringify([{ moduleId: "absence", action: "edit", allowed: false }]),
+      JSON.stringify(["absence", "feedback"]), JSON.stringify(["absence"]), JSON.stringify(["feedback"]), targetId
+    );
+    const before = rows();
+    const scopeBefore = await accessScopeVersion(await getUsers(f.env));
+    const contact = { name: `Updated ${targetId}`, email: `updated-${targetId}@example.invalid`, phone: "+420000000000" };
+    const response = await patchUser(await f.context("admin", contact, targetId));
+    assert.equal(response.status, 200, targetId);
+    const saved = (await response.json()).user;
+    assert.deepEqual({ name: saved.name, email: saved.email, phone: saved.phone }, contact);
+    assert.equal(saved.managerId, managerId);
+    const after = rows();
+    assert.deepEqual(after, before.map(row => row.id === targetId
+      ? { ...row, ...contact, updated_at: after.find(item => item.id === targetId).updated_at }
+      : row));
+    assert.equal(await accessScopeVersion(await getUsers(f.env)), scopeBefore);
+    for (const [invalidManager, expectedError] of [
+      [managerId, managerError], ["test-management", "Vazba nadřízených nesmí tvořit kruh."]
+    ]) {
+      const rejected = await patchUser(await f.context("admin", { name: "Must not be stored", managerId: invalidManager }, targetId));
+      assert.equal(rejected.status, 400, `${targetId}/${invalidManager}`);
+      assert.equal((await rejected.json()).error, expectedError);
+      assert.deepEqual(rows(), after, "Rejected hierarchy must not change contacts or any other directory field");
+    }
+  }
+});
+
+test("Admin status-only PATCH toggles legacy-invalid accounts without rewriting hierarchy or grants; issued cookies follow current state", async t => {
+  const f = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 14, 12) });
+  for (const [id, managerId] of [
+    ["test-dispecer", "test-garazmistr"], ["test-garazmistr", "test-dispecer"],
+    ["test-ridic", "test-pracovnik"]
+  ]) f.sqlite.prepare("UPDATE users SET manager_id=?, manager_name=? WHERE id=?").run(managerId, `Legacy ${managerId}`, id);
+  const rows = () => f.sqlite.prepare("SELECT * FROM users ORDER BY id").all().map(row => ({ ...row }));
+  for (const targetId of ["test-dispecer", "test-ridic"]) {
+    f.sqlite.prepare(`UPDATE users SET phone=?, department=?, position=?, permissions_json=?,
+      modules_json=?, allowed_modules_json=?, denied_modules_json=? WHERE id=?`).run(
+      "+420000000000", "Legacy team", "Legacy job", JSON.stringify([{ moduleId: "absence", action: "edit", allowed: false }]),
+      JSON.stringify(["absence", "feedback"]), JSON.stringify(["absence"]), JSON.stringify(["feedback"]), targetId
+    );
+    const cookie = await createSessionCookie(f.env, f.users.find(user => user.id === targetId));
+    const session = { env: f.env, request: new Request("https://test.invalid/api/me", { headers: { Cookie: cookie.split(";")[0] } }) };
+    const initialResponse = await me(session);
+    assert.equal(initialResponse.status, 200);
+    const initial = await initialResponse.json();
+    for (const active of [false, true]) {
+      const before = rows();
+      const scopeBefore = await accessScopeVersion(await getUsers(f.env));
+      t.mock.timers.tick(1000);
+      const updatedAt = new Date().toISOString();
+      const status = active ? "active" : "disabled";
+      const response = await patchUser(await f.context("admin", { active, status }, targetId));
+      assert.equal(response.status, 200, `${targetId}/${status}`);
+      const saved = (await response.json()).user;
+      assert.equal(saved.active, active);
+      assert.equal(saved.status, status);
+      assert.deepEqual(rows(), before.map(row => row.id === targetId
+        ? { ...row, active: Number(active), status, updated_at: updatedAt }
+        : row));
+      const scopeAfter = await accessScopeVersion(await getUsers(f.env));
+      assert.notEqual(scopeAfter, scopeBefore, "Changing login status must invalidate the previous access scope");
+      const current = await currentUser(f.env, session.request);
+      const identityResponse = await me(session);
+      if (!active) {
+        assert.equal(current, null);
+        assert.equal(identityResponse.status, 401, "The previously issued cookie must not authorize a disabled account");
+        assert.deepEqual(await identityResponse.json(), { error: "Nepřihlášeno." });
+      } else {
+        assert.equal(identityResponse.status, 200);
+        const identity = await identityResponse.json();
+        assert.equal(current.id, targetId);
+        assert.equal(current.accessScopeVersion, scopeAfter);
+        assert.equal(identity.user.accessScopeVersion, scopeAfter);
+        assert.equal(scopeAfter, initial.user.accessScopeVersion);
+        assert.deepEqual(identity, { ...initial, user: { ...initial.user, updatedAt } });
+      }
+    }
+  }
 });
 
 test("browser cookies re-read role/disabled status; unavailable directory fails closed without issuing sessions", async t => {

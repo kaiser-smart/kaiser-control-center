@@ -261,36 +261,212 @@ test("module-wide rules and automation logs are unavailable to personal roles", 
   }
 });
 
-test("route voice context keeps own HR directory and only assigned crew names", async () => {
-  const actor = { ...driver, managerId: "supervisor-a" };
-  const crew = { ...worker, name: "Assigned Crew", email: "crew-private@example.test", phone: "CREW-PRIVATE-PHONE", managerId: "supervisor-a" };
-  const supervisor = { id: "supervisor-a", name: "Private Supervisor", role: "dispecer", active: true, email: "supervisor-private@example.test" };
-  const unrelated = { id: "unrelated-a", name: "Unrelated Dispatcher", role: "dispecer", active: true, email: "unrelated-private@example.test" };
-  const availability = [actor, crew, supervisor, unrelated].map((person, index) => ({
-    employeeId: person.id, availability: "vacation", label: "Dovolená",
-    dateFrom: `2026-01-0${index + 1}`, dateTo: `2026-01-1${index + 1}`
-  }));
-  const context = await buildCollectionRoutesSarlotaContext(fixture(actor), actor, {
+function routeVoiceOptions(actor, users, overrides = {}) {
+  return {
     detailOverride: {
-      run: { id: "own-route", driverUserId: actor.id, status: "confirmed", metadata: { crewUserIds: [actor.id, crew.id] } },
+      run: { id: "own-route", driverUserId: actor.id, status: "confirmed", metadata: {} },
       stops: []
     },
-    usersOverride: [actor, crew, supervisor, unrelated],
+    usersOverride: users,
     vehiclesOverride: {}, weatherOverride: {}, newsOverride: {},
-    availabilityOverride: availability, memoryOverride: { consent: false }, fuelOverride: {}
+    availabilityOverride: [], memoryOverride: { consent: false }, fuelOverride: {},
+    ...overrides
+  };
+}
+
+const dispatcher = (id, extra = {}) => ({
+  id, name: `Synthetic ${id}`, role: "dispecer", active: true, status: "active",
+  email: `${id}@example.invalid`, phone: `WORK-${id}`, ...extra
+});
+
+test("route voice context restores only own manager and authorized dispatch work contacts", async () => {
+  const actor = { ...driver, managerId: "supervisor-a" };
+  const crew = { ...worker, name: "Assigned Crew", email: "crew-private@example.test", phone: "CREW-PRIVATE-PHONE", managerId: "supervisor-a" };
+  const supervisor = dispatcher("supervisor-a", { role: "garazmistr", managerId: "private-upper-manager" });
+  const dispatch = dispatcher("dispatch-a", {
+    homePhone: "PRIVATE-HOME-PHONE", privateEmail: "PRIVATE-MAIL", address: "PRIVATE-ADDRESS",
+    contract: "PRIVATE-CONTRACT", medical: { diagnosis: "PRIVATE-DIAGNOSIS" }, managerId: "private-upper-manager"
   });
+  const unrelated = { ...worker, id: "unrelated-a", name: "Private Unrelated Person", email: "unrelated-private@example.test" };
+  const availability = [actor, crew, supervisor, dispatch, unrelated].map((person, index) => ({
+    employeeId: person.id, availability: index === 3 ? "unavailable" : "vacation",
+    label: `PRIVATE-REASON-${index}`, note: `PRIVATE-NOTE-${index}`,
+    dateFrom: `2099-01-0${index + 1}`, dateTo: `2099-01-1${index + 1}`
+  }));
+  const context = await buildCollectionRoutesSarlotaContext(fixture(actor), actor, routeVoiceOptions(actor,
+    [actor, crew, supervisor, dispatch, unrelated], {
+      detailOverride: {
+        run: { id: "own-route", driverUserId: actor.id, status: "confirmed", metadata: { crewUserIds: [actor.id, crew.id] } },
+        stops: []
+      },
+      availabilityOverride: availability
+    }));
   assert.equal(context.route.id, "own-route");
   assert.equal(context.route.driverVerified, true);
-  assert.deepEqual(context.directory.map(item => item.id), [actor.id]);
-  assert.equal(context.directory[0].manager, null);
-  assert.equal(context.directory[0].availability.dateFrom, availability[0].dateFrom);
+  assert.deepEqual(context.directory.map(item => item.id).sort(), [actor.id, supervisor.id, dispatch.id].sort());
+  const own = context.directory.find(item => item.id === actor.id);
+  assert.deepEqual(own.manager, { id: supervisor.id, name: supervisor.name });
+  assert.deepEqual(own.availability, { status: "vacation", label: "Dovolená" });
+  const contact = context.directory.find(item => item.id === dispatch.id);
+  assert.equal(contact.workEmail, dispatch.email);
+  assert.equal(contact.workPhone, dispatch.phone);
+  assert.equal(contact.manager, null);
+  assert.deepEqual(contact.availability, { status: "unavailable", label: "Mimo pracoviště" });
   assert.deepEqual(context.crew.members.map(item => item.id), [actor.id, crew.id]);
-  assert.deepEqual(context.absentDispatchers, []);
-  assert.equal(context.absentDispatchersVerified, false);
+  assert.deepEqual(context.absentDispatchers, [{ id: dispatch.id, name: dispatch.name, label: "Mimo pracoviště" }]);
+  assert.equal(context.absentDispatchersVerified, true);
   const serialized = JSON.stringify(context);
-  for (const secret of [crew.email, crew.phone, supervisor.name, supervisor.email, unrelated.name, unrelated.email,
-    availability[1].dateFrom, availability[2].dateFrom, availability[3].dateFrom]) {
+  for (const secret of [crew.email, crew.phone, unrelated.name, unrelated.email,
+    "PRIVATE-", "private-upper-manager", ...availability.flatMap(item => [item.dateFrom, item.dateTo])]) {
     assert.equal(serialized.includes(secret), false, secret);
   }
   assert.equal(serialized.includes(crew.name), true, "The assigned crew can still be named.");
+});
+
+test("dispatch contacts require current active dispatch role and effective view/manage grants", async () => {
+  const grant = action => ({ moduleId: "collection-routes", action, allowed: true });
+  const deny = action => ({ moduleId: "collection-routes", action, allowed: false });
+  const granted = dispatcher("explicit-dispatch", { role: "dispatcher", modules: ["fleet"], permissions: [grant("view"), grant("manage")] });
+  const excluded = [
+    dispatcher("deny-view", { permissions: [deny("view")] }),
+    dispatcher("deny-manage", { permissions: [deny("manage")] }),
+    dispatcher("deny-module", { permissions: [grant("view"), grant("manage")], deniedModules: ["collection-routes"] }),
+    dispatcher("limited-modules", { modules: ["fleet"] }),
+    dispatcher("view-only", { modules: ["fleet"], allowedModules: ["collection-routes"] }),
+    dispatcher("disabled-dispatch", { active: false }),
+    dispatcher("disabled-status", { status: "disabled" }),
+    dispatcher("other-role-grant", { role: "kancelar", permissions: [grant("view"), grant("manage")] }),
+    dispatcher("personal-role-grant", { role: "pracovnik", permissions: [grant("view"), grant("manage")] })
+  ];
+  const context = await buildCollectionRoutesSarlotaContext({}, driver, routeVoiceOptions(driver, [driver, granted, ...excluded], {
+    availabilityOverride: [granted, ...excluded].map(item => ({ employeeId: item.id, availability: "vacation" }))
+  }));
+  assert.deepEqual(context.directory.map(item => item.id).sort(), [driver.id, granted.id].sort());
+  assert.deepEqual(context.absentDispatchers, [{ id: granted.id, name: granted.name, label: "Dovolená" }]);
+  for (const item of excluded) assert.equal(JSON.stringify(context).includes(item.id), false, item.id);
+});
+
+test("manager contact follows the current directory ID and rejects invalid supervisors", async () => {
+  const manager = dispatcher("current-manager", { role: "garazmistr" });
+  const staleManager = dispatcher("stale-manager", { role: "garazmistr" });
+  const staleActor = { ...driver, managerId: staleManager.id, managerName: "PRIVATE-STALE-NAME" };
+  const liveActor = { ...driver, managerId: manager.id };
+  const current = await buildCollectionRoutesSarlotaContext({}, staleActor, routeVoiceOptions(staleActor, [liveActor, manager, staleManager]));
+  assert.deepEqual(current.directory.map(item => item.id).sort(), [driver.id, manager.id].sort());
+  assert.deepEqual(current.directory.find(item => item.id === driver.id).manager, { id: manager.id, name: manager.name });
+  assert.equal(JSON.stringify(current).includes(staleManager.id), false);
+  assert.equal(JSON.stringify(current).includes(staleActor.managerName), false);
+  for (const invalid of [
+    { ...manager, role: "pracovnik" },
+    { ...manager, active: false },
+    { ...manager, status: "disabled" },
+    { ...manager, companyId: "other-company" }
+  ]) {
+    const context = await buildCollectionRoutesSarlotaContext({}, liveActor, routeVoiceOptions(liveActor, [liveActor, invalid]));
+    assert.deepEqual(context.directory.map(item => item.id), [driver.id]);
+    assert.equal(context.directory[0].manager, null);
+    assert.equal(context.absentDispatchersVerified, false);
+  }
+});
+
+test("operational contacts preserve explicit company scope and do not infer missing membership", async () => {
+  const actor = { ...driver, companyId: "company-a", managerId: "foreign-manager" };
+  const matching = dispatcher("matching-dispatch", { companyIds: ["company-a", "company-b"] });
+  const foreign = dispatcher("foreign-dispatch", { companyId: "company-b" });
+  const unknown = dispatcher("unknown-company");
+  const foreignManager = dispatcher("foreign-manager", { companyId: "company-b", role: "management" });
+  const context = await buildCollectionRoutesSarlotaContext({}, actor, routeVoiceOptions(actor, [actor, matching, foreign, unknown, foreignManager]));
+  assert.deepEqual(context.directory.map(item => item.id).sort(), [actor.id, matching.id].sort());
+  assert.equal(context.directory.find(item => item.id === actor.id).manager, null);
+  assert.equal(context.absentDispatchersVerified, true);
+  assert.deepEqual(context.absentDispatchers, []);
+  for (const item of [foreign, unknown, foreignManager]) assert.equal(JSON.stringify(context).includes(item.id), false);
+  const legacy = await buildCollectionRoutesSarlotaContext({}, driver, routeVoiceOptions(driver, [driver, unknown, matching]));
+  assert.deepEqual(legacy.directory.map(item => item.id).sort(), [driver.id, unknown.id].sort());
+});
+
+test("availability failures keep contacts but never claim dispatch is at work", async () => {
+  const dispatch = dispatcher("known-dispatch");
+  for (const availabilityOverride of [null, {}, [{ employeeId: dispatch.id, availability: "PRIVATE-DIAGNOSIS", label: "PRIVATE-REASON" }]]) {
+    const context = await buildCollectionRoutesSarlotaContext({}, driver, routeVoiceOptions(driver, [driver, dispatch], { availabilityOverride }));
+    assert.equal(context.absentDispatchersVerified, false);
+    assert.deepEqual(context.absentDispatchers, []);
+    assert.deepEqual(context.directory.find(item => item.id === dispatch.id).availability, { status: "unknown", label: "Dostupnost neověřena" });
+    assert.equal(JSON.stringify(context).includes("PRIVATE-"), false);
+  }
+  const failedDb = { prepare() { throw new Error("Synthetic availability outage"); } };
+  const outage = await buildCollectionRoutesSarlotaContext({ DB_CORE: failedDb }, driver,
+    routeVoiceOptions(driver, [driver, dispatch], { availabilityOverride: undefined }));
+  assert.equal(outage.absentDispatchersVerified, false);
+  assert.ok(outage.directory.every(item => item.availability.status === "unknown"));
+  const malformedDb = { prepare() { return { bind() { return this; }, async all() { return { success: false }; } }; } };
+  const malformed = await buildCollectionRoutesSarlotaContext({ DB_CORE: malformedDb }, driver,
+    routeVoiceOptions(driver, [driver, dispatch], { availabilityOverride: undefined }));
+  assert.equal(malformed.absentDispatchersVerified, false);
+  assert.ok(malformed.directory.every(item => item.availability.status === "unknown"));
+});
+
+test("a missing canonical actor cannot trigger unscoped HR availability reads", async () => {
+  const forbiddenDb = { prepare() { assert.fail("Missing actor must not query availability without scoped IDs"); } };
+  const context = await buildCollectionRoutesSarlotaContext({ DB_CORE: forbiddenDb }, driver,
+    routeVoiceOptions(driver, [dispatcher("unrelated-dispatch")], { availabilityOverride: undefined }));
+  assert.deepEqual(context.directory, []);
+  assert.deepEqual(context.absentDispatchers, []);
+  assert.equal(context.absentDispatchersVerified, false);
+});
+
+test("availability SQL scopes actor manager and dispatch before its record limit", async () => {
+  const db = sqliteD1(`CREATE TABLE absence_requests (
+    employee_id TEXT, type TEXT, date_from TEXT, date_to TEXT, status TEXT, created_at TEXT
+  );`);
+  try {
+    const insert = db.sqlite.prepare("INSERT INTO absence_requests VALUES (?, ?, '2026-12-01', '2026-12-31', 'approved', ?)");
+    for (let index = 0; index < 305; index++) insert.run(`private-unrelated-${index}`, "sick", "2026-01-01");
+    const manager = dispatcher("sql-manager", { role: "garazmistr" });
+    const dispatch = dispatcher("sql-dispatch");
+    const actor = { ...driver, managerId: manager.id };
+    insert.run(dispatch.id, "sick", "2026-12-13");
+    const queries = [];
+    const binding = { prepare(sql) {
+      const statement = db.binding.prepare(sql);
+      return { bind(...values) { queries.push({ sql, values }); return statement.bind(...values); } };
+    } };
+    const context = await buildCollectionRoutesSarlotaContext({ DB_CORE: binding }, actor,
+      routeVoiceOptions(actor, [actor, manager, dispatch], { availabilityOverride: undefined, date: "2026-12-14" }));
+    assert.equal(queries.length, 1);
+    assert.match(queries[0].sql, /lower\(employee_id\) IN[\s\S]*LIMIT 300/);
+    assert.deepEqual(JSON.parse(queries[0].values[2]).sort(), [actor.id, manager.id, dispatch.id].sort());
+    assert.equal(context.absentDispatchersVerified, true);
+    assert.deepEqual(context.absentDispatchers, [{ id: dispatch.id, name: dispatch.name, label: "Mimo pracoviště" }]);
+    assert.equal(JSON.stringify(context).includes("private-unrelated"), false);
+    assert.equal(JSON.stringify(context).includes("2026-12-01"), false);
+    assert.equal(JSON.stringify(context).includes("2026-12-31"), false);
+  } finally { db.sqlite.close(); }
+});
+
+test("admin and management TEST simulations inherit only the driver's operational contacts", async () => {
+  const actor = { ...driver, companyId: "company-a" };
+  const dispatch = dispatcher("simulation-dispatch", { companyId: "company-a" });
+  const unrelated = dispatcher("foreign-admin-dispatch", { companyId: "company-b" });
+  for (const role of ["admin", "management"]) {
+    const tester = { id: `tester-${role}`, name: "Synthetic Tester", role, active: true, companyId: "company-b" };
+    const options = routeVoiceOptions(actor, [actor, dispatch, tester, unrelated], {
+      scope: "test", simulatedUser: actor,
+      availabilityOverride: [{ employeeId: dispatch.id, availability: "vacation" }]
+    });
+    const context = await buildCollectionRoutesSarlotaContext({}, tester, options);
+    assert.equal(context.simulation.active, true);
+    assert.deepEqual(context.directory.map(item => item.id).sort(), [actor.id, dispatch.id].sort());
+    assert.equal(context.absentDispatchersVerified, true);
+    assert.deepEqual(context.absentDispatchers.map(item => item.id), [dispatch.id]);
+    assert.equal(JSON.stringify(context).includes(unrelated.id), false);
+    await assert.rejects(() => buildCollectionRoutesSarlotaContext({}, tester, { ...options, scope: "production" }), error => error.status === 403);
+    await assert.rejects(() => buildCollectionRoutesSarlotaContext({}, tester, { ...options, simulatedUser: null }), error => error.status === 403);
+  }
+  const deniedDriver = { ...actor, permissions: [{ moduleId: "collection-routes", action: "view", allowed: false }] };
+  await assert.rejects(() => buildCollectionRoutesSarlotaContext({}, deniedDriver, routeVoiceOptions(deniedDriver, [deniedDriver, dispatch])), error => error.status === 403);
+  const deniedTester = { id: "denied-tester", name: "Denied Tester", role: "management", active: true, permissions: [{ moduleId: "collection-routes", action: "manage", allowed: false }] };
+  await assert.rejects(() => buildCollectionRoutesSarlotaContext({}, deniedTester, routeVoiceOptions(actor, [actor, dispatch], {
+    scope: "test", simulatedUser: actor
+  })), error => error.status === 403);
 });

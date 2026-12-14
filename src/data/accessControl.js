@@ -61,6 +61,21 @@ export function normalizeAccessUser(user) {
   };
 }
 
+export function accessUserPatchPayload(user, savedUser) {
+  if (!savedUser?.id) return user;
+  const accessFields = (value) => {
+    const {
+      name, email, phone, createdAt, updatedAt, lastLoginAt, accessScopeVersion,
+      ...fields
+    } = normalizeAccessUser(value);
+    return fields;
+  };
+  // Compare with the saved directory record, never the editable draft. A contact
+  // update must not resubmit or silently discard a changed access assignment.
+  if (JSON.stringify(accessFields(user)) !== JSON.stringify(accessFields(savedUser))) return user;
+  return { name: user.name, email: user.email, phone: user.phone };
+}
+
 export function defaultAccessState() {
   return {
     users: [],

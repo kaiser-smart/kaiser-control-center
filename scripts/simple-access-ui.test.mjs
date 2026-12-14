@@ -2,9 +2,49 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createEmployeeHomeSummary } from "../src/components/EmployeeHomeSummary.js";
 import { canApproveAbsence, canCancelAbsence, canSeeAllAbsences, canSubmitAbsenceForOthers, employeeIdForUser, visibleAbsenceRequests } from "../src/data/absence.js";
+import { accessUserPatchPayload } from "../src/data/accessControl.js";
 
 const user = (role, extra = {}) => ({ id: "User_CASE/42", role, status: "active", active: true, department: "Provoz", ...extra });
 const pending = (extra = {}) => ({ id: "request", employeeId: "employee-other", status: "pending_approval", createdAt: "2026-12-14T08:00:00Z", ...extra });
+
+test("contact edits send only contact values while preserving a saved legacy hierarchy and restrictions", () => {
+  const saved = user("management", {
+    name: "Synthetic manager", email: "manager@example.invalid", phone: "123456789",
+    managerId: "legacy-cycle-manager", managerName: "Legacy manager",
+    permissions: [{ moduleId: "absence", action: "export", allowed: false }],
+    modules: ["employees", "absence"], allowedModules: ["fleet"], deniedModules: ["vehicle-tracking"]
+  });
+  const contacts = { name: "Updated contact", email: "updated@example.invalid", phone: "987654321" };
+  const draft = { ...saved, ...contacts, updatedAt: "2026-12-14T10:00:00Z" };
+  assert.deepEqual(accessUserPatchPayload(draft, saved), contacts);
+  assert.equal(saved.managerId, "legacy-cycle-manager");
+  assert.deepEqual(saved.deniedModules, ["vehicle-tracking"]);
+});
+
+test("any changed assignment or access restriction keeps the full user payload for strict server validation", () => {
+  const saved = user("ridic", {
+    name: "Saved contact", email: "saved@example.invalid", managerId: "saved-manager", position: "Driver",
+    permissions: [{ moduleId: "absence", action: "export", allowed: false }],
+    modules: ["employees"], allowedModules: ["fleet"], deniedModules: ["vehicle-tracking"]
+  });
+  for (const change of [
+    { role: "dispecer" }, { managerId: "legacy-cycle-manager" }, { department: "New team" },
+    { position: "New job" }, { active: false, status: "disabled" },
+    { permissions: [] }, { modules: [] }, { allowedModules: [] }, { deniedModules: [] }
+  ]) {
+    const draft = { ...saved, name: "Edited contact", ...change };
+    assert.equal(accessUserPatchPayload(draft, saved), draft, JSON.stringify(change));
+  }
+  const restoredRoleDraft = { ...saved, name: "Edited contact", permissions: [], allowedModules: [] };
+  assert.equal(accessUserPatchPayload(restoredRoleDraft, saved), restoredRoleDraft,
+    "returning to the saved role must not conceal grants or restrictions changed in the draft");
+});
+
+test("a contact patch requires the matching saved user rather than a new or unrelated record", () => {
+  const draft = user("pracovnik", { name: "New contact", email: "new@example.invalid" });
+  assert.equal(accessUserPatchPayload(draft, null), draft);
+  assert.equal(accessUserPatchPayload(draft, { ...draft, id: "different-saved-user" }), draft);
+});
 
 test("employee identity preserves exact directory IDs", () => {
   assert.equal(employeeIdForUser(user("ridic")), "User_CASE/42");

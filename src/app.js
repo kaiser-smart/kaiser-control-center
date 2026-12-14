@@ -221,6 +221,7 @@ import {
   roleLabel
 } from "./permissions.js";
 import {
+  accessUserPatchPayload,
   loadAccessState,
   makePermissionsFromMatrix,
   mergeAccessUsers,
@@ -5632,17 +5633,17 @@ function absenceSelectableEmployees(user = currentUser()) {
 }
 
 function employeeManagerOptions(employee, selectedId) {
-  const targetId = String(employee?.id || "").trim().toLowerCase();
+  const targetId = String(employee?.userId || employee?.id || "").trim().toLowerCase();
   const options = employeeCardState.employees.filter((item) => (
-    String(item.id || "").trim().toLowerCase() !== targetId &&
-    item.userId && isSupervisorRole(item) && item.employmentStatus !== "inactive"
+    String(item.userId || "").trim().toLowerCase() !== targetId &&
+    item.hasLogin === true && item.userId && isSupervisorRole(item) && item.employmentStatus !== "inactive"
   ));
 
   return [
     `<option value="" ${!selectedId ? "selected" : ""}>Bez nadřízeného</option>`,
-    ...(selectedId && !options.some((item) => item.id === selectedId) ? [`<option value="${escapeHtml(selectedId)}" selected>${escapeHtml(employee?.managerName || "Aktuální nadřízený")}</option>`] : []),
+    ...(selectedId && !options.some((item) => item.userId === selectedId) ? [`<option value="${escapeHtml(selectedId)}" selected>${escapeHtml(employee?.managerName || "Aktuální nadřízený")}</option>`] : []),
     ...options.map((item) => `
-      <option value="${escapeHtml(item.id)}" ${item.id === selectedId ? "selected" : ""}>
+      <option value="${escapeHtml(item.userId)}" ${item.userId === selectedId ? "selected" : ""}>
         ${escapeHtml(employeeFullName(item))}
       </option>
     `)
@@ -5785,7 +5786,7 @@ function employeeCardFormData(form) {
   const used = Number(employeeCardFormValue(form, "vacationUsedDays") || 0);
   const pending = Number(employeeCardFormValue(form, "vacationPendingDays") || 0);
   const managerId = employeeCardFormValue(form, "managerId");
-  const manager = managerId ? employeeCardState.employees.find((item) => item.id === managerId) : null;
+  const manager = managerId ? employeeCardState.employees.find((item) => item.userId === managerId) : null;
   const hrProfile = form.querySelector("[data-employee-hr-profile-fields]")
     ? employeeHrProfileFormData(form)
     : null;
@@ -5802,7 +5803,9 @@ function employeeCardFormData(form) {
     address: employeeCardFormValue(form, "address").trim() || employeeResidenceAddress(source),
     workplace: employeeCardFormValue(form, "workplace").trim(),
     managerId,
-    managerName: managerId ? employeeFullName(manager) : "",
+    managerName: managerId === String(source.managerId || "")
+      ? String(source.managerName || "")
+      : managerId ? employeeFullName(manager) : "",
     employmentStatus: employeeCardFormValue(form, "employmentStatus") || "active",
     startDate: employeeCardFormValue(form, "startDate"),
     employmentType: employeeCardFormValue(form, "employmentType").trim(),
@@ -11502,7 +11505,7 @@ function employeeEditorDialog(employee, canEdit) {
   const formEmployee = employeeCardDraftFor(employee);
   const disabled = employeeCardState.saving;
   const accessDisabled = disabled || !canManageUserAccess(currentUser());
-  const directoryDisabled = disabled || (Boolean(employee.userId) && !canManageUserAccess(currentUser()));
+  const directoryDisabled = disabled || (employee.hasLogin !== false && !canManageUserAccess(currentUser()));
 
   return `
     <div class="employee-editor-backdrop" data-employee-editor-backdrop>
@@ -11571,17 +11574,23 @@ function employeeDetailTabs(canEdit, canViewMedicalExam, canViewPrivateDetails =
   ];
 }
 
+function employeeCardMatchesId(employee, employeeId) {
+  // Both identifiers come from the authorized API card; this only matches its route alias.
+  return Boolean(employee && employeeId && (employee.id === employeeId || employee.userId === employeeId));
+}
+
 function employeeCardContent(employeeId, user) {
   ensureEmployeeCardData(employeeId);
 
   const employee = employeeCardState.employee;
   const loading = employeeCardState.loadingId === employeeId || employeeCardState.employeesLoading;
+  const matchesEmployee = employeeCardMatchesId(employee, employeeId);
 
-  if (loading && (!employee || employee.id !== employeeId)) {
+  if (loading && !matchesEmployee) {
     return '<section class="absence-panel"><p class="absence-empty">Načítám kartu zaměstnance...</p></section>';
   }
 
-  if (!employee || employee.id !== employeeId) {
+  if (!matchesEmployee) {
     return `
       <section class="absence-panel">
         <p class="absence-empty">${employeeCardState.error || "Kartu zaměstnance se nepodařilo otevřít."}</p>
@@ -53400,7 +53409,7 @@ async function loadEmployeeCard(employeeId, options = {}) {
   employeeCardState.error = "";
   employeeCardState.message = "";
 
-  if (options.clearCurrent !== false && employeeCardState.employee?.id !== employeeId) {
+  if (options.clearCurrent !== false && !employeeCardMatchesId(employeeCardState.employee, employeeId)) {
     employeeCardState.employee = null;
     employeeCardState.absence = null;
     employeeCardState.vacationBalance = null;
@@ -53499,7 +53508,7 @@ function ensureEmployeeCardData(employeeId) {
 
   if (
     employeeId &&
-    employeeCardState.employee?.id !== employeeId &&
+    !employeeCardMatchesId(employeeCardState.employee, employeeId) &&
     employeeCardState.loadingId !== employeeId &&
     employeeCardState.failedId !== employeeId
   ) {
@@ -58141,9 +58150,10 @@ async function saveAccessUserForm(form) {
   try {
     const savedSourceUser = findSavedAccessUser(form.dataset.userId);
     const isNewUser = !savedSourceUser?.id || String(payload.id || "").startsWith("draft-user-");
+    const requestPayload = isNewUser ? payload : accessUserPatchPayload(payload, savedSourceUser);
     const result = await apiJson(isNewUser ? "/api/users" : `/api/users/${encodeURIComponent(payload.id)}`, {
       method: isNewUser ? "POST" : "PATCH",
-      body: JSON.stringify(payload)
+      body: JSON.stringify(requestPayload)
     });
     const savedUser = result.user || payload;
     adminUsersState.users = mergeAccessUsers(adminUsersState.users, [savedUser]);
@@ -58169,7 +58179,10 @@ async function saveAccessUserForm(form) {
     return true;
   } catch (error) {
     console.error("smart_odpady_user_save_failed", error);
-    setAccessError("Změny se teď nepodařilo uložit. Zkuste to prosím znovu za chvíli.", "user");
+    const validationMessage = error.status === 400 && typeof error.payload?.error === "string"
+      ? error.payload.error.trim()
+      : "";
+    setAccessError(validationMessage || "Změny se teď nepodařilo uložit. Zkuste to prosím znovu za chvíli.", "user");
     renderAccessUserDraft(payload);
     return false;
   }
@@ -58177,10 +58190,8 @@ async function saveAccessUserForm(form) {
 
 async function saveAccessUserStatus(user, active) {
   const payload = {
-    ...user,
     active,
-    status: active ? "active" : "disabled",
-    updatedAt: new Date().toISOString()
+    status: active ? "active" : "disabled"
   };
 
   setAccessState({
@@ -58197,7 +58208,7 @@ async function saveAccessUserStatus(user, active) {
       method: "PATCH",
       body: JSON.stringify(payload)
     });
-    const savedUser = result.user || payload;
+    const savedUser = result.user || { ...user, ...payload };
     adminUsersState.users = mergeAccessUsers(adminUsersState.users, [savedUser]);
     if (String(authState.user?.id || "") === String(savedUser.id || "")) {
       authState = {

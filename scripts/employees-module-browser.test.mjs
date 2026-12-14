@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { validateUserManager } from "../functions/_lib/user-access.js";
 
 const require = createRequire(import.meta.url);
 const { webkit, chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
@@ -26,8 +27,12 @@ const roles = ["admin", "management", "kancelar", "garazmistr", "dispecer", "rid
 const companyRoles = new Set(["admin", "management", "kancelar"]);
 const supervisorRoles = new Set(["garazmistr", "dispecer"]);
 const approvalRoles = new Set(["admin", "management", "kancelar", "garazmistr", "dispecer"]);
+const viewportWidths = [320, 375, 430, 768, 1024, 1440];
+const ownCardId = "stable-person-card";
+const foreignCardId = "stable-peer-card";
 const baseEmployee = {
-  id: "test-person", userId: "test-person", firstName: "Testovací", lastName: "Zaměstnanec", name: "Testovací Zaměstnanec", role: "ridic",
+  id: ownCardId, userId: "test-person", firstName: "Testovací", lastName: "Zaměstnanec", name: "Testovací Zaměstnanec", role: "ridic",
+  hasLogin: true, isHrOnly: false,
   email: "test@example.test", phone: "", employmentStatus: "active", position: "Řidič", department: "Provoz", managerId: "test-manager", managerName: "Testovací vedoucí",
   address: "SOUKROMÁ ADRESA", startDate: "2025-01-01", employmentType: "Hlavní pracovní poměr", workload: 1, weeklyHours: 40,
   vacationEntitlementDays: 20, vacationUsedDays: 5, vacationPendingDays: 1, vacationRemainingDays: 14,
@@ -46,6 +51,23 @@ async function selectEmployeeTab(page, tabId) {
     await page.locator('.employee-card .mobile-section-select select').selectOption({ label: label.trim() });
   }
   assert.equal(await page.locator('[data-employee-detail-active-tab]').getAttribute('data-employee-detail-active-tab'), tabId);
+}
+
+async function assertOwnCardLoadsOnce(page, apiRequests, requestStart, requestedId) {
+  await page.locator("#employee-card-title").waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.equal(new URL(page.url()).pathname, "/zamestnanci/" + requestedId);
+  assert.equal(await page.locator("#employee-card-title").innerText(), "Testovací Zaměstnanec");
+  const cardPath = "/api/employees/" + requestedId;
+  const cardRequests = apiRequests.slice(requestStart).filter(url => url.startsWith("/api/employees/"));
+  for (const section of ["", "/vacation-balance", "/absence", "/work-history", "/documents", "/medical-exam"]) {
+    assert.equal(cardRequests.filter(url => url === cardPath + section).length, 1, "linked own card loads each section once: " + cardPath + section);
+  }
+  assert.equal(cardRequests.length, 6, "opening an own card must not fetch another employee's card or retry a matching alias");
+  await selectEmployeeTab(page, "work");
+  await selectEmployeeTab(page, "overview");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(apiRequests.slice(requestStart).filter(url => url.startsWith("/api/employees/")), cardRequests, "rendering the linked card's tabs does not refetch the already authorized card");
 }
 
 async function openAccessUserEditor(page, userId) {
@@ -111,19 +133,27 @@ try {
     const apiRequests = [];
     const writes = [];
     const rejectedWrites = [];
+    const employeeWrites = [];
+    const extraCards = new Map();
     let rejectAccessWrites = false;
     page.on("pageerror", error => errors.push(error.message));
     let actorOverrides = {};
     const actor = () => ({ id: "test-person", name: "Testovací Zaměstnanec", email: "test@example.test", role, department: "Provoz", status: "active", active: true, accessScopeVersion: "scope-1", ...actorOverrides });
     let directory = [actor(), { id: "test-report", name: "Přímý podřízený", role: "ridic", email: "report@example.test", managerId: "test-person", active: true, status: "active", permissions: [{ moduleId: "absence", action: "export", allowed: false }, { moduleId: "fleet", action: "view", allowed: true }], allowedModules: ["vehicle-tracking"], deniedModules: ["fleet"] }, { id: "test-manager", name: "Testovací vedoucí", email: "manager@example.test", role: "management", active: true, status: "active" }];
-    const canSee = id => id === "test-person" || companyRoles.has(role) || (supervisorRoles.has(role) && id === "test-report");
-    const hasPrivate = id => id === "test-person" || companyRoles.has(role);
-    const card = id => ({
-      ...baseEmployee, id, userId: id, name: id === "test-person" ? "Testovací Zaměstnanec" : id === "test-report" ? "Přímý podřízený" : "Jiný zaměstnanec",
-      firstName: id === "test-person" ? "Testovací" : "Přímý", lastName: id === "test-person" ? "Zaměstnanec" : "podřízený", role: id === "test-person" ? role : "ridic",
-      managerId: id === "test-report" ? "test-person" : "test-manager",
-      access: { scope: hasPrivate(id) ? "private" : "team", canViewDocuments: hasPrivate(id), canViewPrivateDetails: hasPrivate(id), canEdit: companyRoles.has(role), canManageAccess: role === "admin", canViewMedicalExam: id === "test-person" || ["admin", "management"].includes(role), canEditMedicalExam: ["admin", "management"].includes(role) }
-    });
+    const employeeUserId = id => id === ownCardId ? "test-person" : id === foreignCardId ? "test-peer" : id;
+    const canSee = id => employeeUserId(id) === "test-person" || companyRoles.has(role) || (supervisorRoles.has(role) && employeeUserId(id) === "test-report");
+    const hasPrivate = id => employeeUserId(id) === "test-person" || companyRoles.has(role);
+    const card = requestedId => {
+      const userId = employeeUserId(requestedId);
+      return {
+        ...baseEmployee, id: userId === "test-person" ? ownCardId : userId === "test-peer" ? foreignCardId : userId, userId,
+        name: userId === "test-person" ? "Testovací Zaměstnanec" : userId === "test-report" ? "Přímý podřízený" : "Jiný zaměstnanec",
+        firstName: userId === "test-person" ? "Testovací" : "Přímý", lastName: userId === "test-person" ? "Zaměstnanec" : "podřízený", role: userId === "test-person" ? role : "ridic",
+        managerId: userId === "test-report" ? "test-person" : "test-manager",
+        access: { scope: hasPrivate(userId) ? "private" : "team", canViewDocuments: hasPrivate(userId), canViewPrivateDetails: hasPrivate(userId), canEdit: companyRoles.has(role), canManageAccess: role === "admin", canViewMedicalExam: userId === "test-person" || ["admin", "management"].includes(role), canEditMedicalExam: ["admin", "management"].includes(role) },
+        ...extraCards.get(requestedId)
+      };
+    };
     const ownRequest = { id: "own-request", employeeId: "test-person", employeeName: "Testovací Zaměstnanec", type: "vacation", status: "pending_approval", dateFrom: "2026-12-20", dateTo: "2026-12-20", daysCount: 1, createdAt: "2026-12-14T08:00:00Z", accessScope: "self", canApprove: false, canCancel: role !== "readonly" };
     const teamRequest = { ...ownRequest, id: "team-request", employeeId: "test-report", employeeName: "Přímý podřízený", managerId: "test-person", accessScope: companyRoles.has(role) ? "company" : "team", canApprove: approvalRoles.has(role), canCancel: false };
     await page.route("**/*", async route => {
@@ -135,12 +165,13 @@ try {
       let status = 200;
       let body = { apiStatus: "ready", settings: {}, items: [], requests: [], users: [], messages: [], show: false };
       if (url.pathname === "/api/me") body = { user: actor() };
-      else if (url.pathname === "/api/employees") body = { employees: ["test-person", "test-report", "test-peer"].filter(canSee).map(card), apiStatus: "ready" };
+      else if (url.pathname === "/api/employees") body = { employees: ["test-person", "test-report", "test-peer", ...extraCards.keys()].filter(canSee).map(card), apiStatus: "ready" };
       else if (url.pathname === "/api/absence-requests/pending") body = { requests: approvalRoles.has(role) ? [teamRequest] : [], apiStatus: "ready" };
       else if (url.pathname === "/api/absence-requests") body = { requests: url.searchParams.get("mine") === "1" || !approvalRoles.has(role) ? [ownRequest] : [ownRequest, teamRequest], apiStatus: "ready" };
       else if (url.pathname === "/api/users") body = { users: directory, apiStatus: "ready" };
       else if (url.pathname.startsWith("/api/users/") && request.method() === "PATCH") {
         assert.equal(role, "admin", "only administrator may send an access mutation");
+        const userId = decodeURIComponent(url.pathname.split("/").at(-1));
         const payload = request.postDataJSON();
         if (rejectAccessWrites) {
           rejectedWrites.push(payload);
@@ -150,9 +181,18 @@ try {
           // outside the existing 400 ms mobile guard against accidental repeat taps.
           await new Promise(resolve => setTimeout(resolve, 500));
         } else {
-          writes.push(payload);
-          directory = directory.map(item => item.id === payload.id ? { ...item, ...payload } : item);
-          body = { user: directory.find(item => item.id === payload.id), apiStatus: "ready" };
+          try {
+            const validated = validateUserManager(payload, directory, userId, actor());
+            writes.push(payload);
+            directory = directory.map(item => item.id === userId ? { ...item, ...validated } : item);
+            body = { user: directory.find(item => item.id === userId), apiStatus: "ready" };
+          } catch (error) {
+            assert.equal(error.status, 400);
+            rejectedWrites.push(payload);
+            status = error.status;
+            body = { error: error.message };
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
         }
       } else if (url.pathname.startsWith("/api/employees/")) {
         const [, , , id, section] = url.pathname.split("/");
@@ -160,17 +200,28 @@ try {
         else if (["documents", "work-history", "medical-exam"].includes(section) && !hasPrivate(id)) {
           forbiddenPrivateRequests.push(url.pathname);
           status = 403; body = { error: "Soukromá část není dostupná." };
+        } else if (!section && request.method() === "PATCH") {
+          const payload = request.postDataJSON();
+          if (payload.managerId) assert.ok(directory.some(item => item.id === payload.managerId), "employee manager mutation must refer to a login identity");
+          const existing = card(id);
+          if (role !== "admin" && ["role", "managerId", "managerName"].some(key => String(payload[key] || "") !== String(existing[key] || ""))) {
+            status = 403; body = { error: "Přístupy a nadřízené spravuje pouze Admin." };
+          } else {
+            employeeWrites.push({ id, payload });
+            extraCards.set(id, { ...extraCards.get(id), ...payload });
+            body = { employee: card(id), apiStatus: "ready" };
+          }
         } else if (!section) body = { employee: card(id), apiStatus: "ready" };
         else if (section === "documents") body = { documents: [{ id: "doc", name: "Moje školení", type: "Školení", expiresAt: "2026-12-20", fileUrl: `/api/employees/${id}/documents/doc` }], uploadStatus: "ready", apiStatus: "ready" };
         else if (section === "medical-exam") body = { medicalExam: { employeeId: id, category: "driver_ii", dateOfBirth: "1988-05-12", lastExamDate: "2025-05-12", nextExamDate: "2029-05-12", status: "ok", notificationEnabled: true }, apiStatus: "ready" };
         else if (section === "vacation-balance") body = { vacationRemainingDays: 14, vacationPendingDays: 1 };
-        else if (section === "absence") body = { items: id === "test-person" ? [ownRequest] : [teamRequest], history: [] };
+        else if (section === "absence") body = { items: employeeUserId(id) === "test-person" ? [ownRequest] : [teamRequest], history: [] };
         else if (section === "work-history") body = { items: [] };
       }
       return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     });
 
-    for (const width of [375, 768, 1440]) {
+    for (const width of viewportWidths) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(origin);
       await page.locator("[data-module-search]").waitFor();
@@ -193,6 +244,17 @@ try {
       await page.locator("[data-module-search]").fill("");
       assert.equal(await page.locator("[data-launcher-module]:visible").count(), ["admin", "management"].includes(role) ? 3 : 2);
       if (role === "admin" || role === "pracovnik") await page.screenshot({ path: path.join(output, `${role}-launcher-${width}.png`) });
+      if (width === 375) {
+        const requestStart = apiRequests.length;
+        const ownCardLink = page.locator("[data-employee-home-deadlines]");
+        assert.equal(await ownCardLink.getAttribute("href"), "/zamestnanci/test-person");
+        await ownCardLink.click();
+        await assertOwnCardLoadsOnce(page, apiRequests, requestStart, "test-person");
+        uiChecks.push({ role, width, scenario: "HP own-card click resolves a distinct stable employee ID through its verified user alias without repeated loads", status: "passed" });
+        await page.goto(origin);
+        await page.locator("[data-module-search]").waitFor();
+        await page.waitForLoadState("networkidle");
+      }
       await page.locator('[data-launcher-module][href="/zamestnanci"]').click();
       await page.locator(".absence-table--employees").waitFor();
       await page.waitForLoadState("networkidle");
@@ -202,10 +264,10 @@ try {
       assert.equal(await page.locator(".absence-table--employees tbody tr").count(), expectedPeople);
       assert.equal(await page.locator("[data-employee-add-open]").count(), companyRoles.has(role) ? 1 : 0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `List overflow ${role} ${width}`);
-      await page.locator('.absence-table--employees a[href="/zamestnanci/test-person"]').first().click();
+      await page.locator('.absence-table--employees a[href="/zamestnanci/' + ownCardId + '"]').first().click();
       await page.locator("#employee-card-title").waitFor();
       await page.waitForLoadState("networkidle");
-      assert.equal(new URL(page.url()).pathname, "/zamestnanci/test-person");
+      assert.equal(new URL(page.url()).pathname, "/zamestnanci/" + ownCardId);
       await selectEmployeeTab(page, "documents");
       assert.equal(await page.locator("[data-employee-detail-active-tab]").getAttribute("data-employee-detail-active-tab"), "documents");
       const documentDetail = page.locator('.employee-detail-tab-content .mobile-record-toggle button[aria-expanded="false"]:visible').first();
@@ -251,6 +313,11 @@ try {
       results.push({ role, width, status: "passed" });
     }
 
+    const directOwnStart = apiRequests.length;
+    await page.goto(origin + "/zamestnanci/" + ownCardId);
+    await assertOwnCardLoadsOnce(page, apiRequests, directOwnStart, ownCardId);
+    uiChecks.push({ role, width: page.viewportSize().width, scenario: "Direct stable own-card ID opens the same linked card without repeated loads", status: "passed" });
+
     if (supervisorRoles.has(role)) {
       await page.goto(`${origin}/zamestnanci/test-report`);
       await page.locator("#employee-card-title").waitFor();
@@ -262,10 +329,18 @@ try {
       assert.deepEqual(forbiddenPrivateRequests, [], "limited supervisor card must not even fetch private sections");
     }
     if (["ridic", "pracovnik", "readonly"].includes(role)) {
-      await page.goto(`${origin}/zamestnanci/test-peer`);
-      await page.waitForLoadState("networkidle");
-      assert.equal(await page.locator("#employee-card-title").count(), 0);
-      assert.doesNotMatch(await page.locator("main").first().innerText(), /SOUKROMÁ|Jiný zaměstnanec/);
+      for (const foreignId of ["test-peer", foreignCardId]) {
+        const requestStart = apiRequests.length;
+        const deniedPath = "/api/employees/" + foreignId;
+        const deniedResponse = page.waitForResponse(response => new URL(response.url()).pathname === deniedPath);
+        await page.goto(origin + "/zamestnanci/" + foreignId);
+        assert.equal((await deniedResponse).status(), 403, "a foreign user alias and stable card ID both remain forbidden");
+        await page.waitForLoadState("networkidle");
+        assert.equal(await page.locator("#employee-card-title").count(), 0);
+        assert.doesNotMatch(await page.locator("main").first().innerText(), /SOUKROMÁ|Jiný zaměstnanec/);
+        assert.deepEqual(apiRequests.slice(requestStart).filter(url => url.startsWith("/api/employees/")), [deniedPath], "a rejected card must not retry or load private sections");
+      }
+      uiChecks.push({ role, width: page.viewportSize().width, scenario: "Foreign user alias and stable employee ID return 403 without private requests or retries", status: "passed" });
     }
     if (["ridic", "pracovnik"].includes(role)) {
       const requestStart = apiRequests.length;
@@ -287,10 +362,16 @@ try {
       await page.waitForLoadState("networkidle");
       assert.equal(await page.locator("[data-access-user-form]").count(), role === "admin" ? 1 : 0);
       assert.equal(await page.locator("[data-access-manager-select]").count() > 0, role === "admin");
+      assert.equal(await page.locator("[data-access-enable-user], [data-access-disable-user]").count() > 0, role === "admin");
       assert.equal(await page.locator(".access-permissions-table, [data-access-role-form]").count(), 0);
       await assertUsersPageEndsWithContent(page);
       if (role === "admin") {
-        for (const width of [375, 1440]) {
+        directory.push(
+          { id: "legacy-cycle-a", name: "Historický cyklus A", email: "cycle-a@example.invalid", role: "management", active: true, status: "active", managerId: "legacy-cycle-b", managerName: "Historický cyklus B", permissions: [{ moduleId: "absence", action: "export", allowed: false }], modules: ["employees", "absence"], allowedModules: ["fleet"], deniedModules: ["vehicle-tracking"] },
+          { id: "legacy-cycle-b", name: "Historický cyklus B", email: "cycle-b@example.invalid", role: "management", active: true, status: "active", managerId: "legacy-cycle-a", managerName: "Historický cyklus A" },
+          { id: "legacy-nonlead", name: "Historický nevedoucí nadřízený", email: "nonlead@example.invalid", role: "pracovnik", active: true, status: "active", managerId: "test-report", managerName: "Přímý podřízený" }
+        );
+        for (const width of viewportWidths) {
           await page.setViewportSize({ width, height: 900 });
           await page.goto(`${origin}/uzivatele`);
           await page.locator("#users-title").waitFor();
@@ -350,6 +431,78 @@ try {
             form = await openAccessUserEditor(page, "test-report");
           }
 
+          if (width === 375 || width === 1440) {
+            const legacyId = width === 375 ? "legacy-cycle-a" : "legacy-nonlead";
+            const baseline = structuredClone(directory.find(item => item.id === legacyId));
+            form = await openAccessUserEditor(page, legacyId);
+            const contacts = { name: `Kontaktní úprava ${legacyId}`, email: `${legacyId}-updated@example.invalid`, phone: "+420777000123" };
+            await form.getByLabel("Jméno", { exact: true }).fill(contacts.name);
+            await form.getByLabel("E-mail", { exact: true }).fill(contacts.email);
+            await form.getByLabel("Telefon", { exact: true }).fill(contacts.phone);
+            const writeCount = writes.length;
+            await form.getByRole("button", { name: "Uložit uživatele", exact: true }).click();
+            await form.getByRole("status").filter({ hasText: "Změny byly uloženy." }).waitFor();
+            assert.equal(writes.length, writeCount + 1);
+            assert.deepEqual(writes.at(-1), contacts, "contact save sends no identity, hierarchy or access fields");
+            assert.deepEqual(directory.find(item => item.id === legacyId), { ...baseline, ...contacts }, "legacy hierarchy and every stored restriction remain unchanged");
+            await page.goto(`${origin}/uzivatele`);
+            await page.locator("#users-title").waitFor();
+            await page.waitForLoadState("networkidle");
+            form = await openAccessUserEditor(page, legacyId);
+            for (const [label, value] of [["Jméno", contacts.name], ["E-mail", contacts.email], ["Telefon", contacts.phone]]) {
+              assert.equal(await form.getByLabel(label, { exact: true }).inputValue(), value, "contact values survive a reload from the authoritative directory");
+            }
+            assert.equal(await form.getByRole("combobox", { name: "Přímý nadřízený", exact: true }).inputValue(), baseline.managerId);
+            uiChecks.push({ role, width, scenario: "Contact-only PATCH preserves existing invalid hierarchy and restrictions after reload", status: "passed" });
+            for (const active of [false, true]) {
+              const payload = { active, status: active ? "active" : "disabled" };
+              const toggle = page.locator(`[data-access-${active ? "enable" : "disable"}-user="${legacyId}"]`);
+              if (!await toggle.isVisible()) {
+                const row = page.locator("[data-access-user-row]").filter({ has: toggle });
+                await row.locator('.mobile-record-toggle button[aria-expanded="false"]').click();
+              }
+              const statusWriteCount = writes.length;
+              await toggle.click();
+              await form.getByRole("status").filter({ hasText: "Stav uživatele byl uložen." }).waitFor();
+              assert.equal(writes.length, statusWriteCount + 1);
+              assert.deepEqual(writes.at(-1), payload, "dedicated status toggle sends only active/status");
+              assert.deepEqual(directory.find(item => item.id === legacyId), { ...baseline, ...contacts, ...payload }, "status toggle leaves contacts, hierarchy and grants unchanged");
+              await page.goto(`${origin}/uzivatele`);
+              await page.locator("#users-title").waitFor();
+              await page.waitForLoadState("networkidle");
+              form = await openAccessUserEditor(page, legacyId);
+              assert.equal(await form.getByLabel("Povolené přihlášení", { exact: true }).isChecked(), active, "saved status survives a directory reload");
+              assert.equal(await form.getByRole("combobox", { name: "Přímý nadřízený", exact: true }).inputValue(), baseline.managerId);
+            }
+            uiChecks.push({ role, width, scenario: "Status-only disable and enable preserves legacy hierarchy and grants after reload", status: "passed" });
+            form = await openAccessUserEditor(page, "test-report");
+          }
+
+          if (width === 375) {
+            const baseline = structuredClone(directory.find(item => item.id === "test-report"));
+            const rejectedCount = rejectedWrites.length;
+            const writeCount = writes.length;
+            await form.getByRole("combobox", { name: "Přímý nadřízený", exact: true }).selectOption("legacy-cycle-a");
+            await form.getByRole("button", { name: "Uložit uživatele", exact: true }).click();
+            await form.getByRole("alert").filter({ hasText: "Vazba nadřízených nesmí tvořit kruh." }).waitFor();
+            assert.equal(rejectedWrites.length, rejectedCount + 1);
+            assert.equal(rejectedWrites.at(-1).managerId, "legacy-cycle-a");
+            await form.getByLabel("Jméno", { exact: true }).fill("Kontakt v odmítnutém návrhu");
+            await form.getByRole("button", { name: "Uložit uživatele", exact: true }).click();
+            await form.getByRole("alert").filter({ hasText: "Vazba nadřízených nesmí tvořit kruh." }).waitFor();
+            await page.waitForLoadState("networkidle");
+            assert.equal(rejectedWrites.length, rejectedCount + 2, "retry still validates the changed manager against the saved baseline, not the failed draft");
+            assert.equal(rejectedWrites.at(-1).managerId, "legacy-cycle-a");
+            assert.equal(writes.length, writeCount);
+            assert.deepEqual(directory.find(item => item.id === "test-report"), baseline);
+            await form.getByLabel("Jméno", { exact: true }).fill(baseline.name);
+            await form.getByRole("combobox", { name: "Přímý nadřízený", exact: true }).selectOption(baseline.managerId);
+            await form.getByRole("button", { name: "Uložit uživatele", exact: true }).click();
+            await form.getByRole("status").filter({ hasText: "Změny byly uloženy." }).waitFor();
+            assert.equal(Object.hasOwn(writes.at(-1), "managerId"), false);
+            uiChecks.push({ role, width, scenario: "Invalid manager shows HTTP 400 validation and remains strict after editing the failed draft", status: "passed" });
+          }
+
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Access editor overflow ${width}`);
           await assertUsersPageEndsWithContent(page);
           if (width > 900) await page.evaluate(() => window.scrollTo(0, 0));
@@ -369,6 +522,52 @@ try {
           uiChecks.push({ role, width, scenario: "Access editor layout and expandable role catalogue", status: "passed" });
         }
       }
+    }
+    if (companyRoles.has(role)) {
+      extraCards.set("test-manager-card", { userId: "test-manager", hasLogin: true, isHrOnly: false, role: "management", firstName: role === "admin" ? "Testovací" : "Personální jméno", lastName: "vedoucí", managerId: "" });
+      extraCards.set("test-hr-supervisor", { userId: "test-hr-supervisor", hasLogin: false, isHrOnly: true, role: "management", firstName: "Personální", lastName: "karta bez účtu", managerId: "" });
+      for (const width of [375, 1440]) {
+        extraCards.set("test-hr-only", { userId: "test-hr-only", hasLogin: false, isHrOnly: true, role: "pracovnik", firstName: "Testovací", lastName: "bez účtu", managerId: role === "admin" ? "" : "test-manager", managerName: role === "admin" ? "" : "Testovací vedoucí" });
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`${origin}/zamestnanci/test-hr-only`);
+        await page.locator("#employee-card-title").waitFor();
+        await page.waitForLoadState("networkidle");
+        await page.locator(".employee-card-header__actions [data-employee-edit-open]").click();
+        let form = page.locator("[data-employee-card-form]");
+        assert.equal(await form.locator('[name="department"]').isEnabled(), true, "HR can edit the department of a card without a login");
+        assert.equal(await form.locator('[name="position"]').isEnabled(), true, "HR can edit the position of a card without a login");
+        assert.equal(await form.locator('[name="role"]').isDisabled(), role !== "admin");
+        const manager = form.locator('[name="managerId"]');
+        assert.equal(await manager.isDisabled(), role !== "admin");
+        assert.equal(await manager.locator('option[value="test-manager"]').count(), 1, "supervisor option uses the login ID even when the card ID differs");
+        assert.equal(await manager.locator('option[value="test-manager-card"], option[value="test-hr-supervisor"]').count(), 0, "card IDs and HR-only supervisors are never offered as login managers");
+        if (role === "admin") await manager.selectOption("test-manager");
+        assert.equal(await manager.inputValue(), "test-manager");
+        const department = `Personální oddělení ${width}`;
+        const position = `Pracovní zařazení ${width}`;
+        await form.locator('[name="department"]').fill(department);
+        await form.locator('[name="position"]').fill(position);
+        const before = employeeWrites.length;
+        await form.getByRole("button", { name: "Uložit zaměstnance", exact: true }).click();
+        await page.getByText("Karta zaměstnance byla uložena.", { exact: true }).waitFor();
+        assert.equal(employeeWrites.length, before + 1);
+        assert.equal(employeeWrites.at(-1).id, "test-hr-only");
+        assert.equal(employeeWrites.at(-1).payload.managerId, "test-manager");
+        assert.equal(employeeWrites.at(-1).payload.managerName, "Testovací vedoucí");
+        assert.equal(employeeWrites.at(-1).payload.department, department);
+        assert.equal(employeeWrites.at(-1).payload.position, position);
+        await page.reload();
+        await page.locator("#employee-card-title").waitFor();
+        await page.waitForLoadState("networkidle");
+        await page.locator(".employee-card-header__actions [data-employee-edit-open]").click();
+        form = page.locator("[data-employee-card-form]");
+        assert.equal(await form.locator('[name="department"]').inputValue(), department);
+        assert.equal(await form.locator('[name="position"]').inputValue(), position);
+        assert.equal(await form.locator('[name="managerId"]').inputValue(), "test-manager");
+        await page.locator(".employee-editor__header [data-employee-edit-close]").click();
+        uiChecks.push({ role, width, scenario: "HR-only department and position save/readback; supervisor selection uses linked login ID and excludes HR-only cards", status: "passed" });
+      }
+      extraCards.clear();
     }
     if (["kancelar", "management", "pracovnik", "readonly"].includes(role)) {
       actorOverrides = { deniedModules: ["dashboard"] };
