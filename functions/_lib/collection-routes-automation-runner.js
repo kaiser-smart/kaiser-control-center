@@ -5,6 +5,7 @@ import {
   isVistosExecuteConfigured
 } from "./collection-routes-store.js";
 import { prepareCollectionDailyRouteDraftsAutomation } from "./collection-daily-routes-store.js";
+import { fetchCollectionRoutesSnapshot } from "./collection-routes-snapshot-response.js";
 
 const DATABASE_NAME = "smart-odpady";
 const MODULE_KEY = "collection-routes";
@@ -14,10 +15,6 @@ const PREPARATION_RUNNER_NAME = "collection-routes-daily-draft-preparation-15m";
 const PREPARATION_RULE_ID = "collection-routes-daily-draft-preparation-phase1b";
 const TIME_ZONE = "Europe/Prague";
 const SLOT_MS = 15 * 60 * 1000;
-
-function appBaseUrl(env) {
-  return cleanString(env?.APP_BASE_URL || "https://smart-odpady.ai").replace(/\/+$/, "");
-}
 
 function cleanString(value) {
   return String(value ?? "").trim();
@@ -202,45 +199,6 @@ function preparationDedupeKey(now) {
   return ["daily-draft-preparation", PREPARATION_RUNNER_NAME, slotIso(now)].join(":");
 }
 
-async function runPagesSnapshot(env, scheduledAt) {
-  const token = cleanString(env?.COLLECTION_ROUTES_RUNNER_TOKEN);
-  if (!token) {
-    return {
-      ok: false,
-      reason: "missing_token",
-      errorCode: "collection_routes_runner_token_missing",
-      message: "Read-only Vistos snapshot přeskočen: worker nemá nastavený COLLECTION_ROUTES_RUNNER_TOKEN."
-    };
-  }
-
-  const response = await fetch(`${appBaseUrl(env)}/api/collection-routes/vistos/kommunal-preview-internal`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      scheduledAt,
-      runner: SNAPSHOT_RUNNER_NAME
-    })
-  });
-  const payload = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    return {
-      ok: false,
-      reason: "pages_snapshot_failed",
-      errorCode: payload.code || "collection_routes_pages_snapshot_failed",
-      message: payload.error || "Interní Pages snapshot Tras svozu selhal."
-    };
-  }
-
-  return {
-    ok: true,
-    preview: payload.preview || payload
-  };
-}
-
 export async function runCollectionRoutesSnapshotAutomation(env, options = {}) {
   const now = new Date(Number(options.scheduledTime || Date.now()));
   const startedAt = new Date().toISOString();
@@ -307,7 +265,8 @@ export async function runCollectionRoutesSnapshotAutomation(env, options = {}) {
       message: `Běh přeskočen: snapshot pro slot ${slotIso(now)} už existuje.`,
       errorCode: ""
     });
-    await updateRuleRunState(db, SNAPSHOT_RULE_ID, { finishedAt, status: "skipped", message: `Běh přeskočen: snapshot pro slot ${slotIso(now)} už existuje.` });
+    // A duplicate invocation is not a new source attempt. Preserve the rule's
+    // authoritative outcome, including an error from the original slot.
     return {
       mode: "read-only-snapshot",
       runner: SNAPSHOT_RUNNER_NAME,
@@ -332,37 +291,42 @@ export async function runCollectionRoutesSnapshotAutomation(env, options = {}) {
         derivedRowsLimit: 0
       });
     } else {
-      const pagesResult = await runPagesSnapshot(env, now.toISOString());
+      const pagesResult = await fetchCollectionRoutesSnapshot(env, now.toISOString(), SNAPSHOT_RUNNER_NAME);
       if (!pagesResult.ok) {
         const finishedAt = new Date().toISOString();
+        const status = pagesResult.status;
+        const failed = status === "error" ? 1 : 0;
         await updateAutomationRun(db, {
           id: automationRunId,
           finishedAt,
-          status: "skipped",
+          status,
           message: pagesResult.message,
           errorCode: pagesResult.errorCode
         });
         await updateRunnerRun(db, {
           id: runnerRunId,
           finishedAt,
-          status: "skipped",
+          status,
           dryRunCount: 0,
-          skippedCount: 1,
-          failedCount: 0,
+          skippedCount: failed ? 0 : 1,
+          failedCount: failed,
           message: pagesResult.message,
           errorCode: pagesResult.errorCode
         });
-        await updateRuleRunState(db, SNAPSHOT_RULE_ID, { finishedAt, status: "skipped", message: pagesResult.message });
+        await updateRuleRunState(db, SNAPSHOT_RULE_ID, { finishedAt, status, message: pagesResult.message });
         return {
           mode: "read-only-snapshot",
           runner: SNAPSHOT_RUNNER_NAME,
           runnerRunId,
           moduleKey: MODULE_KEY,
-          status: "skipped",
+          status,
           message: pagesResult.message,
           dryRunCount: 0,
-          skippedCount: 1,
-          errorCount: 0,
+          skippedCount: failed ? 0 : 1,
+          errorCount: failed,
+          errorCode: pagesResult.errorCode,
+          httpStatus: pagesResult.httpStatus,
+          outcomeUncertain: pagesResult.outcomeUncertain,
           cron,
           dedupeKey: key
         };
