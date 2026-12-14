@@ -350,7 +350,7 @@ async function exportAuditHash(payload, contract) {
       timeZoneVerified: contract?.timeZoneVerified === true } });
 }
 
-export async function preflightVistosExport(payload, contract, options = {}) {
+async function analyzeVistosExport(payload, contract, options = {}, records = null) {
   const limits = safeLimits(options), collector = issueCollector(limits.maxIssues);
   const entity = typeof payload?.entity === 'string' ? payload.entity : '';
   const result = {
@@ -480,6 +480,13 @@ export async function preflightVistosExport(payload, contract, options = {}) {
       } else identities.set(sourceId, rowNumber);
     }
     rowStates.set(rowNumber, { invalid: collector.counts.error > beforeErrors, preciseModified, unresolvedReference });
+    if (records && sourceId) {
+      const fields = Object.fromEntries([...values].filter(([, value]) => !value.ignored).map(([key, value]) =>
+        [key, value.missing ? null : own(value, 'canonical') ? value.canonical
+          : { day: value.day ?? null, instant: value.instant ?? null, precision: value.precision ?? null }]));
+      records.push({ rowNumber, sourceId, sourceModified: preciseModified ? values.get(modifiedField.key).instant : null,
+        unresolvedReference, fields });
+    }
   }
   if (!result.summary.dataRows) collector.add('error', 'export_has_no_data_rows');
   result.summary.uniqueIdentities = identities.size;
@@ -521,3 +528,18 @@ export async function preflightVistosExport(payload, contract, options = {}) {
     requiresReferenceResolution: result.summary.referenceResolutionRows > 0 };
   return finish();
 }
+
+export async function preflightVistosExport(payload, contract, options = {}) {
+  return analyzeVistosExport(payload, contract, options);
+}
+
+/** Server-internal canonical cells for a bounded staging page. Never return this
+ * result from import-preview: unlike its summary, it contains personal/financial
+ * source values. Failed pages return no records, including earlier valid rows.
+ * This is validation only, not company/FK authorization or a write approval. */
+export async function normalizeVistosExportPage(payload, contract, options = {}) {
+  const records = [];
+  const preflight = await analyzeVistosExport(payload, contract, options, records);
+  return { preflight, records: preflight.ok ? records : [] };
+}
+

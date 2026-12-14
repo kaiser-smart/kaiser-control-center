@@ -15,6 +15,7 @@ on:
       - 'index.html'
       - 'scripts/vistos-module-*.mjs'
       - 'scripts/vistos-import-preview.test.mjs'
+      - 'scripts/vistos-import-plan.test.mjs'
       - 'scripts/vistos-export-preflight.test.mjs'
       - 'scripts/build.mjs'
       - 'scripts/receivables-ui-source.mjs'
@@ -66,3 +67,4 @@ jobs:
           path: ${{ runner.temp }}/vistos-module-ui-proof
           if-no-files-found: ignore
           retention-days: 7
+
