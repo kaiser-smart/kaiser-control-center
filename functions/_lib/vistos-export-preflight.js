@@ -542,4 +542,3 @@ export async function normalizeVistosExportPage(payload, contract, options = {})
   const preflight = await analyzeVistosExport(payload, contract, options, records);
   return { preflight, records: preflight.ok ? records : [] };
 }
-

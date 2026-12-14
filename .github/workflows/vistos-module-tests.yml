@@ -67,4 +67,3 @@ jobs:
           path: ${{ runner.temp }}/vistos-module-ui-proof
           if-no-files-found: ignore
           retention-days: 7
-
