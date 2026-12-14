@@ -179,7 +179,10 @@ try {
       assert.equal(await page.locator("[data-employee-home-approvals]").count(), approvalRoles.has(role) ? 1 : 0);
       assert.match(await page.locator("[data-employee-home-own]").innerText(), /1 čeká/);
       if (["ridic", "pracovnik"].includes(role)) {
-        assert.equal(await page.locator('[data-launcher-additional="dashboard"], [data-launcher-additional="fleet"], [data-launcher-additional="vehicle-tracking"], [data-launcher-additional="feedback"], .user-bar__report').count(), 0);
+        assert.equal(await page.locator('[data-launcher-additional="dashboard"], [data-launcher-additional="fleet"], [data-launcher-additional="vehicle-tracking"]').count(), 0, "personal roles cannot enter company modules");
+        assert.equal(await page.locator('[data-launcher-additional="feedback"]').getAttribute("href"), "/pripominky", "personal roles can open their own feedback");
+        const reportLinks = await page.locator(".user-bar__report").evaluateAll(links => links.map(link => new URL(link.href).pathname));
+        assert.ok(reportLinks.length > 0 && reportLinks.every(href => href === "/opravit"), "personal roles retain the own-report entry point");
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `HP overflow ${role} ${width}`);
       await page.locator("[data-module-search]").fill("zamestnanci");
