@@ -4,6 +4,9 @@ import { authorizedIntegrationScope, assertVistosInstallation, loadIntegrationCo
 import { decodeSourceFields, discloseFields, fieldValues } from './vistos-source-model.js';
 import { VISTOS_MODULE_ENTITIES, vistosModuleDefinition, visibleVistosModuleColumns } from './vistos-module-registry.js';
 import { VistosModuleError, vistosModuleQuery, vistosModuleCell, readVistosModuleLive } from './vistos-module-live.js';
+import { shortVin } from './fleet-vistos-vehicle-preview.js';
+import { readVistosExistingInvoiceState, readVistosExistingInvoicePage } from './vistos-module-existing.js';
+import { readVistosExistingContractState, readVistosExistingContractStates, readVistosExistingContractPage } from './vistos-module-existing-contracts.js';
 
 const MODES = ['initial_backfill', 'delta', 'reconciliation', 'priority_backfill', 'recent_refresh', 'current_planned'];
 const placeholders = values => values.map(() => '?').join(',');
@@ -17,6 +20,7 @@ function checkedScope(scope) {
 }
 function permitted(scope, definition) {
   return (!definition.requiredRight || scope.rights[definition.requiredRight] === true)
+    && (!definition.requiredModule || hasPermission(scope.user, definition.requiredModule, 'view'))
     && (!definition.receivables || hasPermission(scope.user, 'receivables', 'view'));
 }
 function fullCompanyScope(scope, contract) {
@@ -30,10 +34,31 @@ export function vistosModuleLiveAllowed(scope, definition, contract) {
   // entities require a previously approved single-company source contract.
   // Merely being an admin does not manufacture a tenant mapping.
   if (definition.directory) return true;
+  if (definition.entity === 'Vehicle') return fullCompanyScope(scope, contract);
   const rules = contract.entities?.[definition.entity];
   return Boolean(rules?.readVerified === true && rules?.orderVerified === true
     && rules.fixedCompanyId && contract.companyIds?.includes(String(rules.fixedCompanyId))
     && scope.companies.includes(String(rules.fixedCompanyId)));
+}
+
+const existingEntities = new Set(['InvoiceIssued', 'Contract', 'ContractRow']);
+async function existingState(env, scope, contract, definition) {
+  if (!permitted(scope, definition) || !existingEntities.has(definition.entity)) return null;
+  return definition.entity === 'InvoiceIssued' ? readVistosExistingInvoiceState(env, scope, contract)
+    : readVistosExistingContractState(env, scope, contract, definition.entity);
+}
+function liveSource(definition, available) {
+  const fleet = definition.entity === 'Vehicle';
+  return { mode: 'live', label: definition.directory ? 'Zákaznický adresář · živě' : fleet ? 'Vozový park · živě' : 'API Vistos · živě',
+    available, count: null, countVerified: false, countObservedAt: null, provider: 'vistos', nativeModule: definition.nativeModule || null,
+    sourceEntity: definition.entity, completeness: 'unknown', healthStatus: available ? 'connected' : 'blocked', stale: false,
+    sourceUpdatedAt: null, scopeDescription: fleet ? 'Aktivní vozidla stejného zdroje Vistos jako ve Vozovém parku. T-Cars se do tohoto seznamu nezahrnuje.'
+      : definition.directory ? 'Stávající online adresář. Počet se ověřuje při otevření seznamu.' : 'Jedna ověřená stránka původního zdroje Vistos.' };
+}
+function defaultSource(definition, storedCount, liveReadAvailable, existing) {
+  if (existing?.metadata?.available) return 'existing';
+  if ((definition.directory || definition.entity === 'Vehicle') && liveReadAvailable) return 'live';
+  return storedCount > 0 ? 'archive' : liveReadAvailable ? 'live' : null;
 }
 
 async function countsFor(scope, definitions) {
@@ -60,6 +85,14 @@ export async function readVistosModuleOverview(env, incomingScope) {
   const allowed = VISTOS_MODULE_ENTITIES.filter(definition => permitted(scope, definition));
   const counts = await countsFor(scope, allowed);
   const streams = await mainStreams(scope, contract, allowed);
+  const [invoiceState, contractStates] = await Promise.all([
+    allowed.some(definition => definition.entity === 'InvoiceIssued') ? readVistosExistingInvoiceState(env, scope, contract) : null,
+    allowed.some(definition => definition.entity === 'Contract') ? readVistosExistingContractStates(env, scope, contract) : null
+  ]);
+  const existing = new Map([
+    ...(invoiceState ? [['InvoiceIssued', invoiceState]] : []), ...Object.entries(contractStates || {})
+  ]);
+  const observedAt = new Date().toISOString();
   const enabled = String(env.VISTOS_READ_SYNC_ENABLED) === 'true';
   const entities = VISTOS_MODULE_ENTITIES.map(definition => {
     const granted = permitted(scope, definition), storedCount = granted ? counts.get(definition.entity) || 0 : null;
@@ -67,7 +100,10 @@ export async function readVistosModuleOverview(env, incomingScope) {
     const initial = entityStreams.find(stream => stream.mode === 'initial_backfill');
     const rules = contract.entities?.[definition.entity] || {};
     const liveReadAvailable = granted && vistosModuleLiveAllowed(scope, definition, contract);
-    const readAvailable = granted && (storedCount > 0 || liveReadAvailable);
+    const native = existing.get(definition.entity);
+    const existingReadAvailable = granted && native?.metadata?.available === true;
+    const defaultMode = granted ? defaultSource(definition, storedCount, liveReadAvailable, native) : null;
+    const readAvailable = defaultMode !== null;
     const sourceCount = granted && Number.isSafeInteger(initial?.expected_count) ? initial.expected_count : null;
     // Completion needs explicit reconciliation evidence, not just a successful
     // page, offset or a file containing an unknown fraction of the source.
@@ -75,19 +111,31 @@ export async function readVistosModuleOverview(env, incomingScope) {
       && sourceCount !== null && storedCount === sourceCount;
     const completeness = complete ? 'complete' : storedCount > 0 ? 'partial' : 'unknown';
     const failed = entityStreams.some(stream => stream.error_code);
-    const syncStatus = !granted ? 'blocked' : rules.readVerified !== true || rules.orderVerified !== true ? 'not_configured'
+    const archiveSyncStatus = !granted ? 'blocked' : rules.readVerified !== true || rules.orderVerified !== true ? 'not_configured'
       : failed ? 'blocked' : enabled ? 'enabled' : 'not_configured';
+    const syncStatus = !granted ? 'blocked' : defaultMode === 'existing' ? 'managed_by_module'
+      : defaultMode === 'live' && definition.nativeModule ? 'on_demand' : archiveSyncStatus;
     const lastSyncAt = granted ? entityStreams.map(stream => stream.last_success_at).filter(Boolean).sort().at(-1) || null : null;
     const error = !granted ? { code: 'vistos_module_forbidden', message: 'Pro tuto entitu nemáte potřebné oprávnění.' }
-      : !storedCount && !liveReadAvailable ? { code: 'vistos_live_scope_unverified', message: 'Čeká na ověření identity, firemního rozsahu a API kontraktu.' } : null;
-    return { entity: definition.entity, label: definition.label, count: storedCount > 0 ? storedCount : null,
+      : !readAvailable ? native?.metadata?.error || { code: 'vistos_live_scope_unverified', message: 'Čeká na ověření identity, firemního rozsahu a API kontraktu.' } : null;
+    const sources = [
+      { mode: 'archive', label: 'Archiv Vistos ve Smart', available: granted && storedCount > 0, count: storedCount,
+        countVerified: granted, countObservedAt: granted ? observedAt : null, provider: 'vistos', nativeModule: null, sourceEntity: definition.entity,
+        completeness, healthStatus: failed ? 'blocked' : complete ? 'ready' : 'partial', stale: false, sourceUpdatedAt: lastSyncAt, syncStatus: archiveSyncStatus,
+        scopeDescription: 'Uložené zdrojové záznamy v povoleném firemním rozsahu. Uložení samo nepotvrzuje úplnost historie.' },
+      ...(native ? [native.metadata] : []), liveSource(definition, liveReadAvailable)
+    ];
+    const selected = sources.find(source => source.mode === defaultMode);
+    return { entity: definition.entity, label: definition.label, count: selected?.count ?? null,
       importedCount: storedCount, storedCount, sourceCount, sourceCountVerified: false,
       sourceCountObservedAt: sourceCount === null ? null : initial.updated_at,
       lastSourceCountAt: sourceCount === null ? null : initial.updated_at,
-      source: storedCount > 0 ? 'archive' : liveReadAvailable ? 'live' : 'none', completeness, lastSyncAt,
-      status: !granted ? 'blocked' : complete ? 'ready' : storedCount > 0 ? 'partial' : 'not_imported', error,
-      readAvailable, liveReadAvailable, storageAvailable: storedCount > 0,
-      importStatus: !granted ? 'blocked' : complete ? 'complete' : storedCount > 0 ? 'partial' : 'not_imported', syncStatus };
+      source: defaultMode || 'none', defaultMode, sources, connected: readAvailable, completeness, lastSyncAt,
+      sourceUpdatedAt: selected?.sourceUpdatedAt || null,
+      status: !granted ? 'blocked' : defaultMode === 'existing' ? 'partial' : defaultMode === 'live' ? 'ready' : complete ? 'ready' : storedCount > 0 ? 'partial' : 'not_imported', error,
+      readAvailable, liveReadAvailable, existingReadAvailable, existingCount: existingReadAvailable ? native.metadata.count : null,
+      storageAvailable: storedCount > 0,
+      importStatus: !granted ? 'blocked' : complete ? 'complete' : storedCount > 0 ? 'partial' : 'not_imported', syncStatus, archiveSyncStatus };
   });
   return { entities, loadedAt: new Date().toISOString(), readOnly: true, writesBusinessData: false,
     sync: { enabled, streams, parentCheckpoints: { total: null, groups: [], available: false,
@@ -95,7 +143,8 @@ export async function readVistosModuleOverview(env, incomingScope) {
       sourceCountConfirmed: false, contractRevision: contract.revision },
     totals: { importedRecords: entities.reduce((sum, item) => sum + (item.storedCount || 0), 0),
       entitiesWithData: entities.filter(item => item.storedCount > 0).length,
-      pendingEntities: entities.filter(item => item.importStatus === 'not_imported').length,
+      connectedEntities: entities.filter(item => item.connected).length,
+      pendingEntities: entities.filter(item => !item.readAvailable && item.status !== 'blocked').length,
       blockedEntities: entities.filter(item => item.status === 'blocked' || item.syncStatus === 'blocked').length,
       enabledSyncEntities: entities.filter(item => item.syncStatus === 'enabled').length },
     capabilities: { write: false, globalSearch: false } };
@@ -108,13 +157,23 @@ export async function readVistosModuleEntity(env, incomingScope, entity, params)
   const query = vistosModuleQuery(params, visibleVistosModuleColumns(definition, scope.rights));
   const contract = await loadIntegrationContract(scope.db, scope.installation);
   const storedCount = (await countsFor(scope, [definition])).get(entity) || 0;
-  const mode = query.mode === 'auto' ? storedCount ? 'archive' : 'live' : query.mode;
+  const liveReadAvailable = vistosModuleLiveAllowed(scope, definition, contract);
+  const native = ['auto','existing'].includes(query.mode) ? await existingState(env, scope, contract, definition) : null;
+  const mode = query.mode === 'auto' ? defaultSource(definition, storedCount, liveReadAvailable, native) : query.mode;
+  if (mode === 'existing') {
+    if (!native?.metadata?.available) fail(native?.metadata?.error?.code || 'vistos_existing_source_unavailable',
+      native?.metadata?.error?.message || 'Existující zdroj této entity nyní není dostupný.', 503);
+    const read = entity === 'InvoiceIssued' ? readVistosExistingInvoicePage : readVistosExistingContractPage;
+    return read(env, scope, contract, definition, query, native);
+  }
+  if (!mode) fail('vistos_module_source_unavailable', 'Žádný ověřený zdroj této entity nyní není dostupný.', 503);
   if (mode === 'live') {
     if (!vistosModuleLiveAllowed(scope, definition, contract)) fail('vistos_live_scope_unverified',
       'Živé čtení této entity čeká na ověřený firemní rozsah a API kontrakt.', 503);
     assertVistosInstallation(env, contract);
     const result = await readVistosModuleLive(env, definition, query);
-    return { ...result, source: { ...result.source, storedCount, importedCount: storedCount,
+    return { ...result, source: { ...liveSource(definition, true), ...result.source,
+      count: result.source.sourceCount, countObservedAt: result.source.loadedAt, storedCount, importedCount: storedCount,
       importStatus: storedCount > 0 ? 'partial' : 'not_imported' } };
   }
   const where = `installation=? AND entity=? AND company_id IN (${placeholders(scope.companies)})${query.id ? ' AND source_id=?' : ''}`;
@@ -134,14 +193,17 @@ export async function readVistosModuleEntity(env, incomingScope, entity, params)
     // Id is the independently stored source identity; unknown/unclassified
     // fields are never made public by adding a display candidate to the registry.
     values.Id = record.source_id;
-    return { id: record.source_id, values: Object.fromEntries(query.columns.map(field => [field.key, vistosModuleCell(values, field)])),
+    return { id: record.source_id, values: Object.fromEntries(query.columns.map(field => [field.key,
+      entity === 'Vehicle' && field.key === 'VIN' ? shortVin(values.VIN) || null : vistosModuleCell(values, field)])),
       receivedAt: record.received_at, sourceModifiedAt: record.source_modified };
   });
   return { entity, status: total ? 'ready' : 'empty', readOnly: true, writesBusinessData: false,
     columns: query.columns.map(({ key, label, type }) => ({ key, label, type })), rows,
     pagination: { page: query.page, pageSize: query.pageSize, total, returned: rows.length,
       hasNext: query.offset + rows.length < total, hasPrevious: query.page > 1 },
-    source: { provider: 'vistos', entity, mode: 'archive', loadedAt: new Date().toISOString(), storedCount,
+    source: { provider: 'vistos', entity, mode: 'archive', label: 'Archiv Vistos ve Smart', nativeModule: null,
+      scopeDescription: 'Uložené zdrojové záznamy v povoleném firemním rozsahu.',
+      loadedAt: new Date().toISOString(), countObservedAt: new Date().toISOString(), storedCount,
       importedCount: storedCount, totalRecords: total, sourceCount: null,
       completeness: storedCount ? 'partial' : 'unknown', importStatus: storedCount ? 'partial' : 'not_imported',
       countVerified: true, sourceCountVerified: false, snapshotIsolationVerified: true,

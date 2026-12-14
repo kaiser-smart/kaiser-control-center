@@ -11,7 +11,7 @@ const date = (value) => {
   if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw) || !Number.isFinite(Date.parse(raw))) return raw.replace("T", " ");
   return new Intl.DateTimeFormat("cs-CZ", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Prague" }).format(new Date(raw));
 };
-const labels = Object.freeze({ ready: "Dostupné", complete: "Úplnost ověřena", partial: "Částečná data", sample: "Vzorek", unknown: "Neověřeno", blocked: "Vyžaduje řešení", not_imported: "Dosud nenačteno", not_configured: "Nenastaveno", active: "Aktivní", enabled: "Povoleno", running: "Probíhá", queued: "Čeká", empty: "Prázdný seznam", error: "Chyba", live: "Online ze zdroje", archive: "Uloženo ve Smart", none: "Bez dat", paused: "Pozastaveno", unavailable: "Nedostupné" });
+const labels = Object.freeze({ ready: "Dostupné", connected: "Připojeno", not_connected: "Nepřipojeno", complete: "Úplnost ověřena", partial: "Částečná data", sample: "Vzorek", unknown: "Neověřeno", blocked: "Vyžaduje řešení", not_imported: "Dosud nenačteno", not_configured: "Nenastaveno", active: "Aktivní", enabled: "Povoleno", running: "Probíhá", queued: "Čeká", empty: "Prázdný seznam", error: "Chyba", live: "Živý zdroj Vistosu", existing: "Evidence Smart", archive: "Archiv Vistos ve Smart", none: "Zdroj nepřipojen", managed_by_module: "Ve stávajícím modulu", on_demand: "Při otevření seznamu", paused: "Pozastaveno", unavailable: "Nedostupné" });
 const label = (value) => labels[value] || "Neověřeno";
 const badge = (value, text) => `<span class="vsm-badge" data-state="${Object.hasOwn(labels, value) ? value : "unknown"}">${escape(text || label(value))}</span>`;
 const entityName = (item) => scalar(item?.label) || scalar(item?.entity);
@@ -19,10 +19,75 @@ const entityMessage = (item) => scalar(item?.message) || scalar(item?.error?.mes
 const sourceCountObservedAt = (item) => item?.sourceCountObservedAt || item?.lastSourceCountAt || item?.sourceCountAt;
 const knownCount = (value) => Number.isSafeInteger(value) && value >= 0;
 const object = (value) => value && typeof value === "object" && !Array.isArray(value);
-const archiveReadable = (item) => item?.storageAvailable === true && knownCount(item?.storedCount);
-const liveReadable = (item) => item?.liveReadAvailable ?? item?.readAvailable === true;
-const selectedMode = (state,item) => state.query.mode || (item?.storedCount > 0 ? "archive" : "live");
-const selectedReadable = (state,item) => selectedMode(state,item) === "archive" ? archiveReadable(item) : liveReadable(item);
+const SOURCE_MODES = Object.freeze(["archive", "live", "existing"]);
+
+export function vistosEntitySources(item) {
+  if (Array.isArray(item?.sources)) {
+    const seen = new Set();
+    return item.sources.filter((source) => object(source) && SOURCE_MODES.includes(source.mode)
+      && !seen.has(source.mode) && seen.add(source.mode)).map((source) => ({
+      ...source, available: source.available === true,
+      count: knownCount(source.count) ? source.count : null,
+      countVerified: source.countVerified === true && knownCount(source.count),
+      label: scalar(source.label) || label(source.mode),
+    }));
+  }
+  // Compatibility with a catalog cached during rollout. Stored counts describe
+  // only the archive; live availability never implies a local zero or a count.
+  const sources = [
+    { mode: "archive", label: label("archive"), available: item?.storageAvailable === true && knownCount(item?.storedCount),
+      count: knownCount(item?.storedCount) ? item.storedCount : null, countVerified: knownCount(item?.storedCount) },
+    { mode: "live", label: label("live"), available: item?.liveReadAvailable === true
+      || item?.liveReadAvailable === undefined && item?.source === "live" && item?.readAvailable === true,
+      count: null, countVerified: false },
+  ];
+  if (item?.existingReadAvailable !== undefined || item?.defaultMode === "existing") sources.push({
+    mode: "existing", label: label("existing"), available: item?.existingReadAvailable === true,
+    count: knownCount(item?.existingCount) ? item.existingCount : null, countVerified: knownCount(item?.existingCount),
+  });
+  return sources;
+}
+
+export function vistosEntityDefaultMode(item) {
+  const sources = vistosEntitySources(item), available = (mode) => sources.some((source) => source.mode === mode && source.available);
+  for (const mode of [item?.defaultMode, item?.source, "existing", "archive", "live"]) if (available(mode)) return mode;
+  return null;
+}
+
+export function vistosEntityConnected(item) {
+  return typeof item?.connected === "boolean" ? item.connected : vistosEntitySources(item).some((source) => source.available);
+}
+
+const sourceFor = (item, mode) => vistosEntitySources(item).find((source) => source.mode === mode) || null;
+const selectedMode = (state,item) => state.query.mode || vistosEntityDefaultMode(item);
+const selectedReadable = (state,item) => sourceFor(item, selectedMode(state,item))?.available === true;
+const sourceLabel = (source) => scalar(source?.label) || label(source?.mode || "none");
+const sourceHasCount = (source) => source?.countVerified === true && knownCount(source.count);
+const sourceMetric = (source) => sourceHasCount(source) ? count(source.count)
+  : source?.available ? source.mode === "live" ? "Živý zdroj" : "Počet po otevření" : "Nepřipojeno";
+const sourceRefreshStatus = (item, source) => {
+  if (source?.syncStatus) return source.syncStatus;
+  if (source?.mode === "archive") return item?.archiveSyncStatus
+    || (!["managed_by_module", "on_demand"].includes(item?.syncStatus) ? item?.syncStatus : "unknown");
+  if (source?.mode === vistosEntityDefaultMode(item) && item?.syncStatus) return item.syncStatus;
+  return source?.mode === "existing" ? "managed_by_module" : source?.mode === "live" ? "on_demand" : "unknown";
+};
+const connectionBadge = (item) => vistosEntityConnected(item) ? badge("connected")
+  : badge(["blocked", "error"].includes(item?.status) ? item.status : "not_connected");
+const sourceStateMarkup = (source) => {
+  const states = [];
+  if (["partial", "sample"].includes(source?.completeness)) states.push(badge(source.completeness));
+  if (["blocked", "error"].includes(source?.healthStatus)) states.push(badge(source.healthStatus, "Zdroj vyžaduje řešení"));
+  if (source?.stale === true) states.push(badge("partial", "Údaje mohou být starší"));
+  return states.length ? `<div class="vsm-source-status">${states.join("")}</div>` : "";
+};
+
+function sharedDirectoryLink(state, item) {
+  if (!["Company", "DirectoryBranch"].includes(item?.entity)) return "";
+  const directory = state.catalog?.entities.find((entity) => entity.entity === "DirectoryWithBranch");
+  if (!vistosEntityConnected(directory) || !vistosEntityDefaultMode(directory)) return "";
+  return `<p class="vsm-related-source">Dostupný je také společný stávající adresář.<br><a href="${escape(state.href(vistosModuleRoute({entity:"DirectoryWithBranch"})))}" data-link>Otevřít společný adresář firem a poboček</a></p>`;
+}
 
 export function vistosCellText(value) {
   if (value === undefined) return "Nedostupné";
@@ -59,6 +124,7 @@ export function validVistosPage(payload, query) {
     && paging.hasNext === (query.page * query.pageSize < paging.total) && paging.hasPrevious === (query.page > 1)
     && (payload.status === "empty") === (paging.total === 0)
     && payload.source?.countVerified === true && payload.source?.orderVerified === true && payload.source?.filterVerified === true
+    && (!query.mode || payload.source.mode === query.mode)
     && (!query.id || paging.total <= 1 && payload.rows.every((row) => scalar(row.id) === query.id));
 }
 
@@ -92,31 +158,35 @@ function navigation(state) {
 
 export function renderVistosDashboard(payload, href = (path) => path) {
   const entities = payload.entities || [];
-  const stored = entities.filter((item) => knownCount(item.storedCount));
-  const sum = stored.reduce((total, item) => total + item.storedCount, 0);
-  const withData = entities.filter((item) => knownCount(item.storedCount) && item.storedCount > 0).length;
-  const issues = entities.filter((item) => [item.status,item.syncStatus].some((status) => status === "blocked" || status === "error")).length;
-  const max = Math.max(1, ...stored.map((item) => item.storedCount));
-  const width = (item) => knownCount(item.storedCount) ? Math.min(100, Math.max(item.storedCount ? 1 : 0, 100 * item.storedCount / max)) : 0;
-  const ring = entities.length ? Math.round(100 * withData / entities.length) : 0;
+  const connected = entities.filter(vistosEntityConnected).length;
+  const archived = entities.filter((item) => knownCount(item.storedCount) && item.storedCount > 0).length;
+  const issues = entities.filter((item) => [item.status,item.syncStatus,...vistosEntitySources(item).filter((source) => source.available).map((source) => source.healthStatus)].some((status) => status === "blocked" || status === "error")).length;
+  const selections = entities.map((item) => ({ item, source: sourceFor(item, vistosEntityDefaultMode(item)) }));
+  const max = Math.max(1, ...selections.filter(({source}) => sourceHasCount(source)).map(({source}) => source.count));
+  const width = (source) => Math.min(100, Math.max(source.count ? 1 : 0, 100 * source.count / max));
+  const ring = entities.length ? Math.round(100 * connected / entities.length) : 0;
   return `<div class="vsm-kpis">
     <article><span>Datové oblasti</span><strong>${count(entities.length)}</strong><small>Všechny oblasti tohoto propojení</small></article>
-    <article><span>Uložené záznamy</span><strong>${stored.length ? count(sum) : "Neověřeno"}</strong><small>${stored.length === entities.length ? "Součet ověřených uložených počtů" : `Počet ověřen u ${count(stored.length)} z ${count(entities.length)} oblastí`}</small></article>
-    <article><span>Oblasti s uloženými daty</span><strong>${count(withData)}</strong><small>Uložení nepotvrzuje úplnost historie</small></article>
+    <article><span>Připojené oblasti</span><strong>${count(connected)}</strong><small>Mají dostupný zdroj pro zobrazení</small></article>
+    <article><span>Oblasti s archivními záznamy</span><strong>${count(archived)}</strong><small>Archiv je jedním z dostupných zdrojů</small></article>
     <article><span>Vyžaduje řešení</span><strong>${count(issues)}</strong><small>Chyby a zablokovaná propojení</small></article>
   </div>
-  <div class="vsm-dashboard-grid"><section class="vsm-panel"><h2>Data uložená ve Smart</h2><p class="vsm-note">Počty záznamů podle oblastí. Neověřený počet není nula.</p>
-    <div class="vsm-bars" role="list" aria-label="Počty uložených záznamů">${entities.map((item) => `<a role="listitem" href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link class="vsm-bar-row"><span>${escape(entityName(item))}</span><strong>${count(item.storedCount)}</strong><span class="vsm-bar-track" aria-hidden="true"><i style="width:${width(item)}%"></i></span></a>`).join("")}</div>
-  </section><section class="vsm-panel vsm-health"><h2>Pokrytí uloženými daty</h2><div class="vsm-ring" style="--vsm-progress:${ring}%" role="img" aria-label="${count(withData)} z ${count(entities.length)} datových oblastí má uložené záznamy"><span><strong>${count(withData)}<small> / ${count(entities.length)}</small></strong><span>oblastí s uloženými daty</span></span></div>
-    <p>Každá oblast uvádí zvlášť stav zdroje, uložení a úplnost importu.</p><p class="vsm-note">Přehled se během zobrazení automaticky obnovuje každou minutu. Aktualizaci zdrojových dat zajišťuje server.</p>
+  <div class="vsm-dashboard-grid"><section class="vsm-panel"><h2>Dostupné zdroje dat</h2><p class="vsm-note">Každá oblast otevře uvedený zdroj. Počet živého seznamu se ověří po jeho otevření.</p>
+    <div class="vsm-bars" role="list" aria-label="Zdroje a počty podle datových oblastí">${selections.map(({item,source}) => `<a role="listitem" href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link class="vsm-bar-row" data-source-mode="${escape(source?.mode || "none")}"><span class="vsm-bar-heading"><span>${escape(entityName(item))}</span><small>${escape(sourceLabel(source))}</small></span><strong>${escape(sourceMetric(source))}</strong>${sourceHasCount(source) ? `<span class="vsm-bar-track" aria-hidden="true"><i style="width:${width(source)}%"></i></span>` : ""}</a>`).join("")}</div>
+    <p class="vsm-note vsm-overlap-note">Počty různých zdrojů se nesčítají. Společný adresář může obsahovat stejné firmy a pobočky jako jejich samostatné záložky.</p>
+  </section><section class="vsm-panel vsm-health"><h2>Pokrytí připojenými zdroji</h2><div class="vsm-ring" style="--vsm-progress:${ring}%" role="img" aria-label="${count(connected)} z ${count(entities.length)} datových oblastí má připojený zdroj"><span><strong>${count(connected)}<small> / ${count(entities.length)}</small></strong><span>připojených oblastí</span></span></div>
+    <p>Připojení znamená dostupný způsob čtení. Aktuální odpověď zdroje ověří otevření seznamu.</p><p class="vsm-note">Přehled se obnovuje každou minutu. Živé seznamy se načítají až při otevření jejich záložky.</p>
   </section></div>
-  <section class="vsm-panel"><h2>Stav jednotlivých oblastí</h2><div class="vsm-entity-grid">${entities.map((item) => `<article class="vsm-entity-card"><header><h3><a href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link>${escape(entityName(item))}</a></h3>${badge(item.status)}</header>
-    <dl><div><dt>Uloženo</dt><dd>${count(item.storedCount)}</dd></div><div><dt>${item.sourceCountVerified === true ? "Ve zdroji" : "Poslední známý rozsah"}</dt><dd>${count(item.sourceCount)}${knownCount(item.sourceCount) && item.sourceCountVerified !== true ? " · neověřeno" : ""}${sourceCountObservedAt(item) ? `<small>${escape(date(sourceCountObservedAt(item)))}</small>` : ""}</dd></div><div><dt>Úplnost</dt><dd>${badge(item.completeness)}</dd></div><div><dt>Synchronizace</dt><dd>${badge(item.syncStatus)}</dd></div><div><dt>Poslední aktualizace dat</dt><dd>${escape(date(item.lastSyncAt))}</dd></div></dl>
-    <p class="vsm-note">${escape(entityMessage(item) || "Podrobnosti a dostupná data najdete v záložce oblasti.")}</p></article>`).join("")}</div></section>`;
+  <section class="vsm-panel"><h2>Stav jednotlivých oblastí</h2><div class="vsm-entity-grid">${selections.map(({item,source}) => `<article class="vsm-entity-card" data-entity="${escape(item.entity)}"><header><h3><a href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link>${escape(entityName(item))}</a></h3>${connectionBadge(item)}</header>
+    <dl><div><dt>Zdroj seznamu</dt><dd>${escape(sourceLabel(source))}</dd></div><div><dt>Počet ve zvoleném zdroji</dt><dd>${escape(sourceMetric(source))}${sourceHasCount(source) && source?.countObservedAt ? `<small>Počet ověřen: ${escape(date(source.countObservedAt))}</small>` : ""}</dd></div><div><dt>Aktualizace zdroje</dt><dd>${badge(sourceRefreshStatus(item,source))}</dd></div><div><dt>Archiv Vistos</dt><dd>${count(item.storedCount)}</dd></div><div><dt>Úplnost archivu</dt><dd>${badge(item.completeness)}</dd></div>${knownCount(item.sourceCount) ? `<div><dt>${item.sourceCountVerified === true ? "Ověřený rozsah Vistosu" : "Poslední známý rozsah"}</dt><dd>${count(item.sourceCount)}${item.sourceCountVerified !== true ? " · neověřeno" : ""}${sourceCountObservedAt(item) ? `<small>${escape(date(sourceCountObservedAt(item)))}</small>` : ""}</dd></div>` : ""}</dl>
+    ${sourceStateMarkup(source)}<p class="vsm-note">${escape(source?.scopeDescription || entityMessage(item) || "Podrobnosti a dostupná data najdete v záložce oblasti.")}</p></article>`).join("")}</div></section>`;
 }
 
-function entityState(item,mode) {
-  return `<div class="vsm-source-grid"><div><span>Zdroj zobrazení</span><strong>${escape(label(mode))}</strong></div><div><span>Uložené záznamy</span><strong>${count(item?.storedCount)}</strong></div><div><span>Úplnost importu</span>${badge(item?.completeness)}</div><div><span>Aktualizace přes API</span>${badge(item?.syncStatus)}</div></div>`;
+function entityState(state,item,mode) {
+  const source = sourceFor(item,mode);
+  const loadedSource = state.payload?.source?.mode === mode ? state.payload.source : null;
+  const metric = loadedSource && !state.query.id ? count(state.payload.pagination.total) : sourceMetric(source);
+  return `<div class="vsm-source-grid"><div><span>Zdroj zobrazení</span><strong>${escape(loadedSource?.label || sourceLabel(source))}</strong></div><div><span>Počet ve zvoleném zdroji</span><strong>${escape(metric)}</strong></div><div><span>Aktualizace zdroje</span>${badge(sourceRefreshStatus(item,source))}</div><div><span>Záznamy v archivu Vistos</span><strong>${count(item?.storedCount)}</strong><small>Úplnost archivu: ${escape(label(item?.completeness))}</small></div></div>`;
 }
 
 function rowsMarkup(state) {
@@ -131,7 +201,7 @@ function rowsMarkup(state) {
     ${rows.length ? `<div class="vsm-table-scroll"><table class="vsm-table"><caption class="vsm-sr-only">${caption}</caption><thead><tr>${columns.map((column) => `<th scope="col">${escape(column.label || column.key)}</th>`).join("")}<th scope="col">Podrobnosti</th></tr></thead>${rows.map((row,index) => {
       const key = scalar(row.id) || String(index), expanded = state.expanded.has(key);
       const detailId = `vsm-row-${index}`;
-      return `<tbody class="vsm-record"><tr>${columns.map((column) => `<td data-label="${escape(column.label || column.key)}">${escape(vistosCellText(row.values[column.key]))}</td>`).join("")}<td><button type="button" data-vsm-detail="${detailId}" data-vsm-key="${escape(key)}" aria-expanded="${expanded}" aria-controls="${detailId}">Detail záznamu ${escape(scalar(row.id))}</button></td></tr>
+      return `<tbody class="vsm-record"><tr>${columns.map((column) => `<td data-label="${escape(column.label || column.key)}">${escape(vistosCellText(row.values[column.key]))}</td>`).join("")}<td>${row.quality?.status === "review" ? `<span class="vsm-row-quality">${badge("blocked", "Částky vyžadují kontrolu")}</span>` : ""}<button type="button" data-vsm-detail="${detailId}" data-vsm-key="${escape(key)}" aria-expanded="${expanded}" aria-controls="${detailId}">Detail záznamu ${escape(scalar(row.id))}</button></td></tr>
         <tr id="${detailId}" class="vsm-detail-row"${expanded ? "" : " hidden"}><td colspan="${columns.length+1}"><dl class="vsm-details">${payload.columns.map((column) => `<div><dt>${escape(column.label || column.key)}</dt><dd>${escape(vistosCellText(row.values[column.key]))}</dd></div>`).join("")}</dl></td></tr></tbody>`;
     }).join("")}</table></div>` : '<div class="vsm-empty"><h3>Na této stránce není shoda</h3><p>Změňte filtr nebo přejděte na jinou stránku.</p><button type="button" data-vsm-clear-filter>Vymazat filtr stránky</button></div>'}
     <nav class="vsm-pagination" aria-label="Stránkování záznamů"><button type="button" data-vsm-page="${paging.page-1}"${paging.hasPrevious ? "" : " disabled"}>Předchozí stránka</button><span>Strana ${count(paging.page)} z ${count(Math.max(1,Math.ceil(paging.total/paging.pageSize)))}</span><button type="button" data-vsm-page="${paging.page+1}"${paging.hasNext ? "" : " disabled"}>Další stránka</button></nav>`;
@@ -145,10 +215,19 @@ function bodyMarkup(state) {
   if (!item) return note + (state.status === "loading" ? '<div class="vsm-panel" role="status">Načítám oblast…</div>' : '<div class="vsm-panel"><h2>Oblast není dostupná</h2><p>Vyberte některou z dostupných záložek.</p></div>');
   const mode = selectedMode(state,item);
   const canRead = selectedReadable(state,item);
-  return `<section class="vsm-panel"><header class="vsm-section-head"><div><h2>${escape(entityName(item))}</h2><p>${escape(entityMessage(item) || "Přehled dostupných záznamů této oblasti.")}</p></div>${badge(item.status)}</header>${entityState(item,mode)}
-    <p class="vsm-note">Poslední potvrzená aktualizace uložených dat: ${escape(date(item.lastSyncAt))}.</p>
-    <div class="vsm-source-select"><label for="vsm-data-mode">Zobrazení dat</label><select id="vsm-data-mode" data-vsm-mode${state.status === "loading" ? " disabled" : ""}><option value="archive"${mode === "archive" ? " selected" : ""}${archiveReadable(item) ? "" : " disabled"}>Uložená data ve Smart</option><option value="live"${mode === "live" ? " selected" : ""}${liveReadable(item) ? "" : " disabled"}>Živě z API Vistosu</option></select></div>
-    ${!canRead ? '<div class="vsm-empty"><h3>Čtení zatím není dostupné</h3><p>Stav zdroje a potřebné doplnění jsou uvedeny výše. Pokud jsou dostupná uložená data, vyberte je v nabídce zobrazení.</p></div>' : `<p class="vsm-note">${mode === "live" ? "Živé čtení ověří jednu stránku zdroje. Neznamená dokončený import do Smart." : "Seznam používá uložená data. Čas aktualizace zdroje je uveden výše."}</p><form class="vsm-filters" data-vsm-id-form><label><span>Přesné zdrojové ID</span><input name="sourceId" inputmode="numeric" autocomplete="off" pattern="[1-9][0-9]*" maxlength="16" value="${escape(state.query.id)}" aria-describedby="vsm-id-help"></label><button type="submit"${state.status === "loading" ? " disabled" : ""}>Načíst ID</button>${state.query.id ? `<a href="${escape(state.href(vistosModuleRoute({entity:item.entity,mode})))}" data-link>Celý seznam</a>` : ""}<label><span>Na stránce</span><select data-vsm-page-size${state.status === "loading" ? " disabled" : ""}>${[8,25,50].map((size) => `<option${size === state.query.pageSize ? " selected" : ""}>${size}</option>`).join("")}</select></label></form><p id="vsm-id-help" class="vsm-note">ID hledá jeden záznam. Textový filtr níže prohledává pouze aktuální stránku.</p>
+  const sources = vistosEntitySources(item);
+  if (mode && !sources.some((source) => source.mode === mode)) sources.push({mode,label:label(mode),available:false});
+  const source = sourceFor(item,mode);
+  const loadedSource = state.payload?.source?.mode === mode ? state.payload.source : null;
+  const scopeDescription = loadedSource?.scopeDescription || source?.scopeDescription;
+  const effectiveSource = {...source,...loadedSource};
+  const sourceNote = mode === "live" ? "Seznam se čte ze živého zdroje při otevření této záložky."
+    : mode === "existing" ? "Zobrazuje se již používaná evidence Smartu propojená s Vistosem. Nejde o nový import."
+      : "Seznam používá archiv Vistosu uložený ve Smart.";
+  return `<section class="vsm-panel"><header class="vsm-section-head"><div><h2>${escape(entityName(item))}</h2><p>${escape(scopeDescription || entityMessage(item) || "Přehled dostupných záznamů této oblasti.")}</p>${sourceStateMarkup(effectiveSource)}</div>${connectionBadge(item)}</header>${entityState(state,item,mode)}
+    ${mode === "archive" ? `<p class="vsm-note">Poslední potvrzená aktualizace archivu: ${escape(date(item.lastSyncAt))}. Obnova archivu: ${escape(label(sourceRefreshStatus(item,source)))}.</p>` : effectiveSource.sourceUpdatedAt ? `<p class="vsm-note">Datum podkladu zdroje: ${escape(date(effectiveSource.sourceUpdatedAt))}.</p>` : ""}
+    <div class="vsm-source-select"><label for="vsm-data-mode">Zobrazení dat</label><select id="vsm-data-mode" data-vsm-mode${state.status === "loading" ? " disabled" : ""}>${!mode ? '<option value="" selected disabled>Zdroj není připojen</option>' : ""}${sources.map((entry) => `<option value="${escape(entry.mode)}"${mode === entry.mode ? " selected" : ""}${entry.available ? "" : " disabled"}>${escape(sourceLabel(entry))}</option>`).join("")}</select></div>
+    ${!canRead ? `<div class="vsm-empty"><h3>Čtení zatím není dostupné</h3><p>Stav zdroje a potřebné doplnění jsou uvedeny výše.${sources.some((entry) => entry.available) ? " Další připojený zdroj můžete vybrat v nabídce zobrazení." : ""}</p>${sharedDirectoryLink(state,item)}</div>` : `<p class="vsm-note">${sourceNote}</p><form class="vsm-filters" data-vsm-id-form><label><span>Přesné zdrojové ID</span><input name="sourceId" inputmode="numeric" autocomplete="off" pattern="[1-9][0-9]*" maxlength="16" value="${escape(state.query.id)}" aria-describedby="vsm-id-help"></label><button type="submit"${state.status === "loading" ? " disabled" : ""}>Načíst ID</button>${state.query.id ? `<a href="${escape(state.href(vistosModuleRoute({entity:item.entity,mode})))}" data-link>Celý seznam</a>` : ""}<label><span>Na stránce</span><select data-vsm-page-size${state.status === "loading" ? " disabled" : ""}>${[8,25,50].map((size) => `<option${size === state.query.pageSize ? " selected" : ""}>${size}</option>`).join("")}</select></label></form><p id="vsm-id-help" class="vsm-note">ID hledá jeden záznam. Textový filtr níže prohledává pouze aktuální stránku.</p>
     <label class="vsm-page-filter"><span>Filtr aktuální stránky</span><input type="search" data-vsm-filter autocomplete="off" maxlength="160" value="${escape(state.filter)}" placeholder="Hledat v načtených údajích"></label>`}
     ${note}${state.status === "loading" ? '<p role="status">Obnovuji údaje…</p>' : ""}<div data-vsm-results>${rowsMarkup(state)}</div></section>`;
 }
@@ -166,7 +245,7 @@ function paint(state, onlyRows = false) {
   const root = active.root;
   root.setAttribute("aria-busy", String(state.status === "loading"));
   if (onlyRows) { root.querySelector("[data-vsm-results]").innerHTML = rowsMarkup(state); return; }
-  root.innerHTML = `<header class="vsm-header"><div><p class="vsm-eyebrow">SMART ODPADY · DATA Z VISTOSU</p><h1>Vistos</h1><p>Všechny datové oblasti a stav jejich aktualizace.</p></div><button type="button" data-vsm-refresh${state.status === "loading" ? " disabled" : ""}>${state.status === "loading" ? "Načítám…" : state.error ? "Zkusit znovu" : "Obnovit přehled"}</button></header>
+  root.innerHTML = `<header class="vsm-header"><div><p class="vsm-eyebrow">SMART ODPADY · DATA Z VISTOSU</p><h1>Vistos</h1><p>Datové oblasti, připojené zdroje a jejich aktualizace.</p></div><button type="button" data-vsm-refresh${state.status === "loading" ? " disabled" : ""}>${state.status === "loading" ? "Načítám…" : state.error ? "Zkusit znovu" : "Obnovit přehled"}</button></header>
     <p class="vsm-timestamp">${state.error && state.payload ? "Dříve načtený přehled" : "Přehled načten"}: ${escape(date(state.loadedAt))}${!state.query.entity ? " · Automatická obnova každou minutu" : ""}</p>
     ${navigation(state)}${bodyMarkup(state)}`;
 }
@@ -195,13 +274,15 @@ async function refresh(state) {
     } else if (!item || !selectedReadable(state,item)) {
       state.payload = null;
     } else {
+      const mode = selectedMode(state,item);
+      if (state.payload && state.payload.source?.mode !== mode) state.payload = null;
       const params = new URLSearchParams({page:String(state.query.page),pageSize:String(state.query.pageSize)});
       if (state.query.id) params.set("id",state.query.id);
-      if (state.query.mode) params.set("mode",state.query.mode);
+      params.set("mode",mode);
       const url = `/api/vistos/entities/${encodeURIComponent(state.query.entity)}?${params}`;
       const payload = await request(url);
       if (!current()) return;
-      if (!validVistosPage(payload,state.query)) throw Object.assign(new Error("Invalid data response"),{code:"vistos_invalid_response"});
+      if (!validVistosPage(payload,{...state.query,mode})) throw Object.assign(new Error("Invalid data response"),{code:"vistos_invalid_response"});
       state.payload = payload;
     }
     state.status = "ready"; state.loadedAt = new Date().toISOString(); state.loadedMs = Date.now();
@@ -235,14 +316,17 @@ export function mountVistosModule(app, { apiJson, user, href = (path) => path, n
   if (active?.root === root && active.state === state) return;
   dispose();
   const events = new AbortController(); active = {root,state,events,timer:null};
-  const go = (change) => navigate(href(vistosModuleRoute({...state.query,...change})));
+  const go = (change) => {
+    const item = state.catalog?.entities.find((entity) => entity.entity === state.query.entity);
+    navigate(href(vistosModuleRoute({...state.query,mode:selectedMode(state,item) || "",...change})));
+  };
   root.addEventListener("change", (event) => {
     if (event.target.matches("[data-vsm-nav]")) navigate(event.target.value);
     if (event.target.matches("[data-vsm-page-size]") && state.status !== "loading") go({page:1,pageSize:Number(event.target.value)});
     if (event.target.matches("[data-vsm-mode]") && state.status !== "loading") {
       const item = state.catalog?.entities.find((entity) => entity.entity === state.query.entity);
       const mode = event.target.value;
-      const available = mode === "archive" ? archiveReadable(item) : mode === "live" && liveReadable(item);
+      const available = sourceFor(item,mode)?.available === true;
       if (!available) { event.target.value = selectedMode(state,item); return; }
       go({page:1,mode});
     }

@@ -18,7 +18,7 @@ export function vistosModuleQuery(search = "") {
   const valid = !duplicate && (!entity || /^[A-Za-z][A-Za-z0-9]{0,80}$/.test(entity))
     && page !== null && [8, 25, 50].includes(pageSize)
     && (!params.has("id") || /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)))
-    && (!id || page === 1) && ["", "archive", "live"].includes(mode);
+    && (!id || page === 1) && ["", "archive", "live", "existing"].includes(mode);
   return { entity, page, pageSize, id, mode, valid };
 }
 

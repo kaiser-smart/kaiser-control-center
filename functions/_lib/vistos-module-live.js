@@ -2,6 +2,7 @@ import { getVistosPage, getVistosSchemaEntity, loginVistosExecute } from './vist
 import { vistosSchemaColumnNames } from './vistos-contacts-audit.js';
 import { numericId } from './vistos-values.js';
 import { customerSourceReference } from './customer-directory.js';
+import { FLEET_VISTOS_VEHICLE_ACTIVE_FILTER, shortVin } from './fleet-vistos-vehicle-preview.js';
 
 export const VISTOS_MODULE_LIMITS = Object.freeze({ pageSize: 50, defaultPageSize: 25, maxOffset: 1000000, maxLogicalCalls: 9, deadlineMs: 25000 });
 export class VistosModuleError extends Error {
@@ -28,7 +29,7 @@ export function vistosModuleQuery(params, availableColumns) {
   const id = params.has('id') ? numericId(params.get('id')) : null;
   if (params.has('id') && (!id || page !== 1)) fail('vistos_module_query_invalid', 'Přesné zdrojové ID použijte na první stránce.', 400);
   const mode = params.get('mode') || 'auto';
-  if (!['auto', 'archive', 'live'].includes(mode)) fail('vistos_module_query_invalid', 'Neznámý zdroj seznamu.', 400);
+  if (!['auto', 'archive', 'live', 'existing'].includes(mode)) fail('vistos_module_query_invalid', 'Neznámý zdroj seznamu.', 400);
   let columns = availableColumns;
   if (params.has('columns')) {
     const names = params.get('columns').split(',');
@@ -75,9 +76,16 @@ function validatePage(result, start, length, filter) {
     const id = numericId(row?.Id);
     if (!id || Number(id) <= previous) fail('vistos_module_order_unverified', 'Zdroj nepotvrdil jednoznačné pořadí ID.');
     previous = Number(id);
-    if (filter && id !== String(filter.Id)) fail('vistos_module_filter_unverified', 'Zdroj nepotvrdil přesný filtr ID.');
+    if (filter && Object.hasOwn(filter, 'Id') && id !== String(filter.Id)) fail('vistos_module_filter_unverified', 'Zdroj nepotvrdil přesný filtr ID.');
+    for (const [field, ids] of Object.entries(filter || {})) {
+      if (field === 'Id') continue;
+      const reference = customerSourceReference(row, field);
+      if (!Array.isArray(ids) || !reference.id || !ids.some(value => String(value) === reference.id)) {
+        fail('vistos_module_filter_unverified', 'Zdroj nepotvrdil rozsah stávajícího modulu.');
+      }
+    }
   }
-  if (filter && result.filtered > 1) fail('vistos_module_identity_unverified', 'Zdrojové ID není jednoznačné.');
+  if (filter && Object.hasOwn(filter, 'Id') && result.filtered > 1) fail('vistos_module_identity_unverified', 'Zdrojové ID není jednoznačné.');
   return result;
 }
 function sameCounts(a, b) {
@@ -97,11 +105,15 @@ export async function readVistosModuleLive(env, definition, query) {
   const declared = schema?.data?.EntityName || schema?.EntityName;
   const names = new Set(vistosSchemaColumnNames(schema));
   if (declared && declared !== definition.entity || !names.has('Id')) fail('vistos_module_schema_unverified', 'Zdroj nepotvrdil schéma entity se systémovým ID.');
+  const nativeFilter = definition.entity === 'Vehicle' ? FLEET_VISTOS_VEHICLE_ACTIVE_FILTER : null;
+  const policyFields = Object.keys(nativeFilter || {});
+  if (policyFields.some(field => !names.has(field))) fail('vistos_module_schema_unverified', 'Zdroj nepotvrdil pole rozsahu stávajícího modulu.');
   const columns = query.columns.filter(item => names.has(item.key));
-  const requested = [...new Set(['Id', ...columns.map(item => item.key)])];
-  const filter = query.id ? { Id: Number(query.id) } : null;
+  const requested = [...new Set(['Id', ...columns.map(item => item.key), ...policyFields])];
+  const filter = query.id ? { ...nativeFilter, Id: Number(query.id) } : nativeFilter;
+  const withPolicyFields = selectedColumns => [...new Set([...selectedColumns, ...policyFields])];
   const page = async (start, length, selectedFilter = filter, selectedColumns = requested) => validatePage(
-    await call(() => getVistosPage(readEnv, session, definition.entity, selectedColumns, selectedFilter, start, length, { order: 'Id asc' })),
+    await call(() => getVistosPage(readEnv, session, definition.entity, withPolicyFields(selectedColumns), selectedFilter, start, length, { order: 'Id asc' })),
     start, length, selectedFilter);
   const current = await page(query.offset, query.pageSize);
   if (query.page > 1 && query.offset >= current.filtered) fail('vistos_module_page_out_of_range', 'Stránka již neexistuje. Vraťte se na první.', 409);
@@ -115,34 +127,45 @@ export async function readVistosModuleLive(env, definition, query) {
     sameCounts(current, previous);
     if (Number(previous.rows[0]?.Id) >= Number(current.rows[0]?.Id)) fail('vistos_module_order_unverified', 'Zdroj nepotvrdil hranici stránky.');
   } else if (current.filtered > 1) {
-    const reverse = validatePage(await call(() => getVistosPage(readEnv, session, definition.entity, ['Id'], filter, 0, 1, { order: 'Id desc' })), 0, 1, filter);
+    const reverse = validatePage(await call(() => getVistosPage(readEnv, session, definition.entity, withPolicyFields(['Id']), filter, 0, 1, { order: 'Id desc' })), 0, 1, filter);
     sameCounts(current, reverse);
     const reverseId = Number(reverse.rows[0]?.Id), last = Number(current.rows.at(-1)?.Id);
     if (reverseId <= Number(current.rows[0]?.Id) || (current.filtered === current.rows.length ? reverseId !== last : reverseId <= last)) {
       fail('vistos_module_order_unverified', 'Zdroj nepotvrdil řazení podle ID.');
     }
   }
-  if (filter) {
-    const negative = await page(0, 1, { Id: 0 }, ['Id']);
+  if (query.id) {
+    const negative = await page(0, 1, { ...nativeFilter, Id: 0 }, ['Id']);
     if (negative.total !== current.total || negative.filtered !== 0 || negative.rows.length) fail('vistos_module_filter_unverified', 'Zdroj nepotvrdil přesný filtr ID.');
     if (!current.filtered) {
-      const control = await page(0, 1, null, ['Id']);
+      const control = await page(0, 1, nativeFilter, ['Id']);
       if (control.total !== current.total) fail('vistos_module_source_changed', 'Počet záznamů se během čtení změnil.', 409);
-      if (control.total) {
-        const positive = await page(0, 1, { Id: Number(control.rows[0].Id) }, ['Id']);
+      if (control.filtered) {
+        const positive = await page(0, 1, { ...nativeFilter, Id: Number(control.rows[0].Id) }, ['Id']);
         if (positive.total !== current.total || positive.filtered !== 1 || numericId(positive.rows[0]?.Id) !== numericId(control.rows[0].Id)) {
           fail('vistos_module_filter_unverified', 'Zdroj nepotvrdil filtr existujícího ID.');
         }
       }
     }
   }
+  if (nativeFilter) {
+    // The existing fleet exposes active Vistos vehicles only. A source must
+    // honor both that policy and exact-ID filtering, including negative controls.
+    const negative = await page(0, 1, Object.fromEntries(policyFields.map(field => [field, [0]])), ['Id']);
+    if (negative.total !== current.total || negative.filtered !== 0 || negative.rows.length) {
+      fail('vistos_module_filter_unverified', 'Zdroj nepotvrdil rozsah stávajícího modulu.');
+    }
+  }
   return { entity: definition.entity, status: current.filtered ? 'ready' : 'empty', readOnly: true, writesBusinessData: false,
     columns: columns.map(({ key, label, type }) => ({ key, label, type })),
-    rows: current.rows.map(row => ({ id: numericId(row.Id), values: Object.fromEntries(columns.map(field => [field.key, vistosModuleCell(row, field)])) })),
+    rows: current.rows.map(row => ({ id: numericId(row.Id), values: Object.fromEntries(columns.map(field => [field.key,
+      definition.entity === 'Vehicle' && field.key === 'VIN' ? shortVin(row.VIN) || null : vistosModuleCell(row, field)])) })),
     pagination: { page: query.page, pageSize: query.pageSize, total: current.filtered, returned: current.rows.length,
       hasNext: query.offset + current.rows.length < current.filtered, hasPrevious: query.page > 1 },
     source: { provider: 'vistos', entity: definition.entity, mode: 'live', loadedAt: new Date().toISOString(),
-      totalRecords: current.total, sourceCount: current.total, completeness: 'unknown', countVerified: true,
+      totalRecords: nativeFilter ? current.filtered : current.total,
+      sourceCount: nativeFilter ? query.id ? null : current.filtered : current.total,
+      sourceCountVerified: !nativeFilter || !query.id, completeness: 'unknown', countVerified: true,
       orderVerified: true, filterVerified: true, snapshotIsolationVerified: false, logicalCalls: calls,
       unavailableFields: query.columns.filter(field => !names.has(field.key)).map(field => field.key), sourceTimeZoneVerified: false },
     capabilities: { write: false, globalSearch: false } };
