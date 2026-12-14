@@ -420,12 +420,13 @@ async function publishVistosLedger(env, payload, lease) {
     const maxPages = Math.max(1, boundedInteger(payload.maxPages, 20, 20));
     let limit = Math.max(1, boundedInteger(payload.limit, 250, 250));
     while (state.processed_rows < source.totalRows && attempts < maxPages && Date.now() - start < PUBLICATION_BUDGET_MS) {
-      await assertSourceCurrent(env, source, lease);
-      const page = await readPublicationPage(source, state.last_row_number, limit);
-      if (!page.length) throw new ReceivablesLedgerSyncError("Ve zdroji chybí očekávané řádky.", 409, "receivables_publication_source_rows_missing");
-      await lease.assertOwned();
+      let page = [];
       attempts += 1;
       try {
+        await assertSourceCurrent(env, source, lease);
+        page = await readPublicationPage(source, state.last_row_number, limit);
+        if (!page.length) throw new ReceivablesLedgerSyncError("Ve zdroji chybí očekávané řádky.", 409, "receivables_publication_source_rows_missing");
+        await lease.assertOwned();
         await commitPublicationPage(core, source, state, owner, page);
         const observed = await publicationRow(core);
         state = observed;

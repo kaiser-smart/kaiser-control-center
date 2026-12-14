@@ -7,7 +7,7 @@ export function isPublicationOverload(error) {
 }
 
 export function publicationPageOutcome(before, after, page, owner, now = Date.now()) {
-  if (!before || !after || !page.length || after.status !== "publishing"
+  if (!before || !after || !Array.isArray(page) || after.status !== "publishing"
       || after.lease_owner !== owner || Date.parse(after.lease_expires_at) <= now
       || !Number.isFinite(Date.parse(after.lease_expires_at))) return "unverified";
   for (const field of ["id", "source_version", "source_batch_id", "mapping_revision", "finance_revision", "source_synced_through", "total_rows"]) {
@@ -22,6 +22,7 @@ export function publicationPageOutcome(before, after, page, owner, now = Date.no
   };
   if (Object.keys(increments).every(field => Number(after[field]) === Number(before[field]))
       && Number(after.last_row_number) === Number(before.last_row_number)) return "not_committed";
+  if (!page.length) return "unverified";
   return Object.entries(increments).every(([field, amount]) => Number(after[field]) === Number(before[field]) + amount)
     && Number(after.last_row_number) === page.at(-1).rowNumber ? "committed" : "unverified";
 }

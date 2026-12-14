@@ -66,7 +66,7 @@ export async function onRequestPost({ request, env }) {
     let result;
     if (action === "publish") {
       publicationAttempted = true;
-      result = await syncReceivablesVistosLedger(env, { persist: true, limit: 250, maxPages: 20 });
+      result = await syncReceivablesVistosLedger(env, { persist: true, limit: 50, maxPages: 20 });
     } else result = await syncAction(env, action, body);
     if (!result) {
       return json({
@@ -80,7 +80,7 @@ export async function onRequestPost({ request, env }) {
     // shared lease and cannot race an incremental or historical reconciliation.
     if (!result.syncBusy && ["snapshot", "incremental"].includes(sourceStatus)) {
       publicationAttempted = true;
-      publicationResult = await syncReceivablesVistosLedger(env, { persist: true, limit: 250, maxPages: 20 });
+      publicationResult = await syncReceivablesVistosLedger(env, { persist: true, limit: 50, maxPages: 20 });
     }
     const ledgerPublication = publicationResult?.publication || null;
     return json({

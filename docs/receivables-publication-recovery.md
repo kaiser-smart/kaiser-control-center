@@ -4,7 +4,7 @@ A scheduled publication can encounter D1 overload after committing earlier pages
 The confirmed publication cursor is the authority on progress. Neither a caller
 offset nor an HTTP error proves whether the last attempted atomic page committed.
 
-The existing publication loop now handles only D1 overload during page commit
+The existing publication loop now handles only D1 overload during a page's source/lease checks, page read, commit
 or its immediate checkpoint read. It reads back the durable publication row,
 requires the same source identity, revisions, current lease owner and valid
 lease, and compares every page counter and last row against the exact attempted
@@ -35,3 +35,14 @@ This change makes transient overload recoverable; it does not assert which
 concurrent workload caused a production overload or complete other Vistos
 integration tasks. Deployment and source-to-publication freshness must be checked
 independently in NAN-25.
+
+Scheduled internal publication starts with 50-row pages instead of 250, retaining
+the existing maximum of 20 page attempts and 20-second loop budget. This reduces
+the maximum automatic write burst without increasing source API frequency or
+changing the source schedule. Explicit public API callers retain the 250-row
+upper bound; overload recovery can shrink their pages.
+
+The shared source lease cleanup retries D1 overload at most twice. Its existing
+owner predicate is retained on every attempt, so a response lost after a release
+or a later owner cannot cause another invocation's lock to be cleared. A
+persistent cleanup failure still surfaces and expiry remains the fallback.
