@@ -111,44 +111,88 @@ async function assertUsersTableFits(page) {
   const layout = await page.locator("[data-access-users-panel] .users-table-wrap").evaluate(wrap => {
     const box = node => {
       const rect = node.getBoundingClientRect();
-      return { left: rect.left, right: rect.right, width: rect.width, height: rect.height, overflow: node.scrollWidth - node.clientWidth };
+      return { left: rect.left, right: rect.right, width: rect.width, height: rect.height, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth, overflow: node.scrollWidth - node.clientWidth };
+    };
+    const isNativeSelect = node => node instanceof HTMLSelectElement && !node.multiple && node.size <= 1 && getComputedStyle(node).appearance !== "none";
+    const cellBox = node => {
+      const nativeSelect = [...node.querySelectorAll("select")].some(isNativeSelect);
+      const textRects = [];
+      if (nativeSelect) {
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode;
+          if (!text.textContent.trim() || text.parentElement.closest("select") || getComputedStyle(text.parentElement).visibility === "hidden") continue;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          for (const rect of range.getClientRects()) if (rect.width && rect.height) textRects.push({ left: rect.left, right: rect.right });
+        }
+      }
+      const label = nativeSelect ? node.querySelector(".manager-cell") : null;
+      return {
+        label: node.dataset.label, ...box(node), nativeSelect, nativeLabel: label ? box(label) : null, textRects,
+        controls: [...node.querySelectorAll(".manager-cell, .manager-select")].map(child => {
+          const css = getComputedStyle(child);
+          return {
+            selector: child.className, ...box(child),
+            widthStyle: css.width, minWidth: css.minWidth, maxWidth: css.maxWidth,
+            boxSizing: css.boxSizing, display: css.display, columns: css.gridTemplateColumns,
+            paddingLeft: css.paddingLeft, paddingRight: css.paddingRight, whiteSpace: css.whiteSpace
+          };
+        })
+      };
     };
     const table = wrap.querySelector(".users-table");
     return {
       viewport: innerWidth, wrap: box(wrap), scrollLeft: wrap.scrollLeft,
       headers: [...table.querySelectorAll("thead th")].map(node => ({ label: node.textContent.trim(), ...box(node) })),
       rows: [...table.querySelectorAll("[data-access-user-row]")].filter(row => !row.hidden)
-        .map(row => [...row.querySelectorAll("td[data-label]")].map(node => ({
-          label: node.dataset.label, ...box(node),
-          controls: [...node.querySelectorAll(".manager-cell, .manager-select")].map(child => {
-            const css = getComputedStyle(child);
-            return {
-              selector: child.className, ...box(child),
-              widthStyle: css.width, minWidth: css.minWidth, maxWidth: css.maxWidth,
-              boxSizing: css.boxSizing, display: css.display, columns: css.gridTemplateColumns,
-              paddingLeft: css.paddingLeft, paddingRight: css.paddingRight, whiteSpace: css.whiteSpace
-            };
-          })
-        }))),
+        .map(row => [...row.querySelectorAll("td[data-label]")].map(cellBox)),
       controls: [...table.querySelectorAll(".users-actions > button, .manager-select, .access-status")]
-        .map(node => ({ ...box(node), cell: box(node.closest("td")) }))
+        .map(node => ({ ...box(node), nativeSelect: isNativeSelect(node), cell: box(node.closest("td")) }))
     };
   });
-  const columns = ["Jméno", "Kontakt", "Role", "Nadřízený", "Stav", "Poslední přihlášení", "Akce"];
-  assert.ok(layout.wrap.left >= -2 && layout.wrap.right <= layout.viewport + 2, "users table wrapper fits the viewport");
-  assert.ok(layout.wrap.overflow <= 2 && Math.abs(layout.scrollLeft) <= 2, "all user columns fit without horizontal scrolling");
-  assert.deepEqual(layout.headers.map(cell => cell.label), columns);
-  for (const cells of [layout.headers, ...layout.rows]) {
-    assert.deepEqual(cells.map(cell => cell.label), columns, "all seven user columns remain present");
-    for (const cell of cells) {
-      assert.ok(cell.width > 0 && cell.height > 0 && cell.left >= layout.wrap.left - 2 && cell.right <= layout.wrap.right + 2,
-        `user column remains visible inside the wrapper: ${JSON.stringify(cell)}`);
-      assert.ok(cell.overflow <= 2, `user column content wraps inside its cell: ${JSON.stringify(cell)}`);
+  try {
+    const columns = ["Jméno", "Kontakt", "Role", "Nadřízený", "Stav", "Poslední přihlášení", "Akce"];
+    assert.ok(layout.wrap.left >= -2 && layout.wrap.right <= layout.viewport + 2, "users table wrapper fits the viewport");
+    assert.ok(layout.wrap.overflow <= 2 && Math.abs(layout.scrollLeft) <= 2, "all user columns fit without horizontal scrolling");
+    assert.deepEqual(layout.headers.map(cell => cell.label), columns);
+    for (const cells of [layout.headers, ...layout.rows]) {
+      assert.deepEqual(cells.map(cell => cell.label), columns, "all seven user columns remain present");
+      for (const cell of cells) {
+        assert.ok(cell.width > 0 && cell.height > 0 && cell.left >= layout.wrap.left - 2 && cell.right <= layout.wrap.right + 2,
+          `user column remains visible inside the wrapper: ${JSON.stringify(cell)}`);
+        if (cell.nativeSelect) {
+          // WebKit propagates clipped native selected text into ancestor scrollWidth.
+          // Check the rendered label/select bounds and other visible text instead.
+          if (cell.nativeLabel) assert.ok(cell.nativeLabel.left >= cell.left - 2 && cell.nativeLabel.right <= cell.right + 2,
+            `native select label fits its cell: ${JSON.stringify(cell)}`);
+          for (const text of cell.textRects) assert.ok(text.left >= cell.left - 2 && text.right <= cell.right + 2,
+            `text outside the native control fits its cell: ${JSON.stringify(cell)}`);
+        } else {
+          assert.ok(cell.overflow <= 2, `user column content wraps inside its cell: ${JSON.stringify(cell)}`);
+        }
+      }
     }
-  }
-  for (const control of layout.controls) {
-    assert.ok(control.width > 0 && control.height > 0 && control.left >= control.cell.left - 2 && control.right <= control.cell.right + 2 && control.overflow <= 2,
-      `user status and controls fit their own column: ${JSON.stringify(control)}`);
+    for (const control of layout.controls) {
+      assert.ok(control.width > 0 && control.height > 0 && control.left >= control.cell.left - 2 && control.right <= control.cell.right + 2 && (control.nativeSelect || control.overflow <= 2),
+        `user status and controls fit their own column: ${JSON.stringify(control)}`);
+    }
+  } catch (error) {
+    const diagnostic = await page.locator("[data-access-users-panel] .users-table-wrap").evaluate(wrap => {
+      const properties = ["display", "width", "minWidth", "maxWidth", "boxSizing", "gridTemplateColumns", "overflowX", "paddingLeft", "paddingRight", "marginLeft", "marginRight", "appearance", "whiteSpace", "textOverflow"];
+      const measure = node => {
+        const rect = node.getBoundingClientRect();
+        const css = getComputedStyle(node);
+        return { tag: node.tagName, className: node.className, left: rect.left, right: rect.right, width: rect.width, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth,
+          computed: Object.fromEntries(properties.map(property => [property, css[property]])) };
+      };
+      return { stylesheets: [...document.styleSheets].map(sheet => sheet.href), managers: [...wrap.querySelectorAll('td[data-label="Nadřízený"]')]
+        .map(cell => ({ cell: measure(cell), children: [...cell.querySelectorAll(".manager-cell, .manager-select")].map(measure) })) };
+    });
+    const name = `users-table-geometry-${process.env.BROWSER_ENGINE || "webkit"}-${page.viewportSize().width}`;
+    await writeFile(path.join(output, `${name}.json`), JSON.stringify({ layout, diagnostic }, null, 2));
+    await page.screenshot({ path: path.join(output, `${name}.png`), fullPage: true });
+    throw error;
   }
 }
 
