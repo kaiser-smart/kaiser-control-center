@@ -5,6 +5,7 @@ import { filterVistosPage, validVistosPage, vistosCellText, renderVistosDashboar
   vistosEntitySources, vistosEntityDefaultMode, vistosEntityConnected } from "../src/components/VistosModule.js";
 import { vistosModuleQuery, vistosModuleRoute } from "../src/data/vistosModuleRoutes.js";
 import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
+const dashboardMetric = (html,name) => html.match(new RegExp(`<article data-vsm-kpi="${name}">[\\s\\S]*?<strong>([^<]+)</strong>`))?.[1];
 
 test("entity navigation preserves only an exact identity and a bounded supported page", () => {
   for (const search of ["?entity=Company&page=0", "?entity=Company&page=Infinity", "?entity=Company&pageSize=10000", "?entity=Company&id=0", "?entity=Company&id=9007199254740992", "?entity=Company&id=2&page=2", "?entity=Company&id=1&id=2", "?entity=../settings", "?entity=Company&mode=write"]) {
@@ -51,15 +52,16 @@ test("dashboard separates archive completeness, connection coverage and historic
   const entities=[{entity:"Company",label:'Firmy <img src=x onerror="alert(1)">',storedCount:3,storageAvailable:true,sourceCount:7,sourceCountVerified:false,completeness:"sample",status:"partial",syncStatus:"blocked"},{entity:"Payment",label:"Úhrady",storedCount:null,sourceCount:null,completeness:"unknown",status:"blocked",error:{message:"Zdroj není dostupný"}}];
   const html=renderVistosDashboard({entities});
   assert.ok(html.includes("&lt;img"));
-  assert.equal(html.includes("<img"),false);
-  assert.match(html,/Připojené oblasti<\/span><strong>1<\/strong>/);
-  assert.match(html,/Oblasti s archivními záznamy<\/span><strong>1<\/strong>/);
+  assert.doesNotMatch(html,/<img[^>]+(?:src=x|onerror=)/);
+  assert.equal(dashboardMetric(html,"connected"),"1");
+  assert.equal(dashboardMetric(html,"archive"),"1");
   assert.match(html,/Vzorek/);
   assert.match(html,/Neověřeno/);
   assert.match(html,/Zdroj není dostupný/);
   assert.match(html,/Poslední známý rozsah/);
   assert.match(html,/7 · neověřeno/);
-  assert.match(html,/Vyžaduje řešení<\/span><strong>2<\/strong>/);
+  assert.equal(dashboardMetric(html,"attention"),"2");
+  assert.match(html,/Chyby a blokace/);
   assert.equal(html.includes("Úplnost ověřena"),false);
 });
 
@@ -74,7 +76,7 @@ test("native live sources remain connected with an empty archive and without inv
     assert.equal(vistosEntityDefaultMode(item),"live");
   }
   const html=renderVistosDashboard({entities});
-  assert.match(html,/Připojené oblasti<\/span><strong>2<\/strong>/);
+  assert.equal(dashboardMetric(html,"connected"),"2");
   assert.match(html,/2 z 2 datových oblastí má připojený zdroj/);
   assert.match(html,/Vozový park · živě/);
   assert.match(html,/Zákaznický adresář · živě/);
@@ -83,6 +85,36 @@ test("native live sources remain connected with an empty archive and without inv
   assert.equal((html.match(/<strong>Živý zdroj<\/strong>/g)||[]).length,2);
   assert.equal(html.includes("vsm-bar-track"),false,"Unknown live counts must not render zero-length numeric bars");
   assert.equal(html.includes("Dosud nenačteno"),false);
+});
+
+test("waiting connections remain separate from blocked sources and partial data is not a failure", () => {
+  const pending={entity:"Company",label:"Firmy",connected:false,storedCount:null,completeness:"unknown",status:"not_imported",syncStatus:"not_configured",sources:[]};
+  const partial={entity:"Contact",label:"Kontakty",connected:true,storedCount:0,completeness:"unknown",status:"ready",syncStatus:"on_demand",defaultMode:"live",sources:[
+    {mode:"live",available:true,count:null,countVerified:false,completeness:"partial",healthStatus:"partial",stale:true}
+  ]};
+  const html=renderVistosDashboard({entities:[pending,partial]});
+  assert.equal(dashboardMetric(html,"attention"),"0");
+  assert.equal(dashboardMetric(html,"connected"),"1");
+  assert.match(html,/1 oblastí čeká na napojení/);
+  assert.match(html,/<dt>Čeká na napojení<\/dt><dd>1<\/dd>/);
+  assert.match(html,/data-vsm-art="attention"[^>]*><svg[^>]*data-icon="time"/);
+  assert.match(html,/Údaje mohou být starší/);
+  assert.match(html,/Při otevření seznamu/);
+  assert.doesNotMatch(html,/Úplnost ověřena/);
+  const blocked=renderVistosDashboard({entities:[pending,{...partial,status:"blocked",syncStatus:"blocked"}]});
+  assert.equal(dashboardMetric(blocked,"attention"),"1");
+  assert.match(blocked,/Blokace může souviset i s oprávněním/);
+  assert.match(blocked,/data-vsm-art="attention"[^>]*><svg[^>]*data-icon="warning"/);
+  assert.match(blocked,/Sama nespouští synchronizaci/);
+});
+
+test("dashboard links keep link semantics and decorative icon slots do not replace labels", () => {
+  const html=renderVistosDashboard({entities:[{entity:"Vehicle",label:"Vozidla",connected:true,storedCount:0,defaultMode:"live",sources:[{mode:"live",available:true,count:null,countVerified:false}]}]});
+  assert.match(html,/<ul class="vsm-bars"[^>]*>[\s\S]*?<li><a href="\/vistos\?entity=Vehicle"/);
+  assert.doesNotMatch(html,/<a[^>]+role="listitem"/);
+  for(const name of ["areas","connected","archive","attention"]) assert.match(html,new RegExp(`data-vsm-art="${name}"[^>]*aria-hidden="true"`));
+  for(const title of ["Datové oblasti","Připojené oblasti","Oblasti s archivními záznamy","Chyby a blokace"]) assert.ok(html.includes(title));
+  assert.doesNotMatch(html,/<img[^>]*src="https?:/);
 });
 
 test("existing source precedence is explicit and overlapping source counts are never summed", () => {
@@ -100,7 +132,7 @@ test("existing source precedence is explicit and overlapping source counts are n
   assert.match(html,/Evidence faktur ve Smart/);
   assert.match(html,/<strong>202<\/strong>/);
   assert.match(html,/<dt>Archiv Vistos<\/dt><dd>101<\/dd>/);
-  assert.equal(html.includes("303"),false);
+  assert.doesNotMatch(html,/<(?:strong|dd)>303<\//,"Overlapping source counts must not become a displayed total");
   assert.equal(html.includes("Součet ověřených uložených počtů"),false);
   assert.match(html,/Počty různých zdrojů se nesčítají/);
   assert.match(html,/Syntetická částečná evidence/);

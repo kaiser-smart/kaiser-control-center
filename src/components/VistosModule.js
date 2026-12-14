@@ -1,5 +1,6 @@
 import { hasPermission } from "../permissions.js";
 import { vistosModuleQuery, vistosModuleRoute } from "../data/vistosModuleRoutes.js";
+import { SmartIcon } from "./icons/SmartIcon.js";
 
 const REFRESH_MS = 60000;
 const scalar = (value) => typeof value === "string" || typeof value === "number" ? String(value) : "";
@@ -20,6 +21,18 @@ const sourceCountObservedAt = (item) => item?.sourceCountObservedAt || item?.las
 const knownCount = (value) => Number.isSafeInteger(value) && value >= 0;
 const object = (value) => value && typeof value === "object" && !Array.isArray(value);
 const SOURCE_MODES = Object.freeze(["archive", "live", "existing"]);
+const ENTITY_ICONS = Object.freeze({ Company: "customers", DirectoryBranch: "home", Contact: "users",
+  Contract: "attachment", ContractRow: "modules", ServiceList: "jobs", ServiceListItem: "service",
+  InvoiceIssued: "invoice", Payment: "costs", Vehicle: "fleet", AnalysesIvo: "sampling", DirectoryWithBranch: "customers" });
+// Set a fixed local source only after the reviewed SVG exists in public/icons/vistos/.
+// Until then, every slot uses the application's existing approved icon family.
+const ART_ICONS = Object.freeze({ vistos: { source: null, fallback: "customers" },
+  areas: { source: null, fallback: "modules" }, connected: { source: null, fallback: "check" },
+  archive: { source: null, fallback: "jobs" }, attention: { source: null, fallback: "warning" } });
+const entityIcon = (entity) => SmartIcon(ENTITY_ICONS[entity] || (entity ? "modules" : "dashboard"));
+const artIcon = (name, href, fallback = ART_ICONS[name].fallback) => ART_ICONS[name].source
+  ? `<img class="vsm-art-icon" data-vsm-art="${name}" src="${escape(href(ART_ICONS[name].source))}" alt="" aria-hidden="true" width="40" height="40" decoding="async">`
+  : `<span class="vsm-art-icon" data-vsm-art="${name}" aria-hidden="true">${SmartIcon(fallback)}</span>`;
 
 export function vistosEntitySources(item) {
   if (Array.isArray(item?.sources)) {
@@ -73,7 +86,10 @@ const sourceRefreshStatus = (item, source) => {
   return source?.mode === "existing" ? "managed_by_module" : source?.mode === "live" ? "on_demand" : "unknown";
 };
 const connectionBadge = (item) => vistosEntityConnected(item) ? badge("connected")
-  : badge(["blocked", "error"].includes(item?.status) ? item.status : "not_connected");
+  : badge(["blocked", "error"].includes(item?.status) ? item.status : "not_connected", ["blocked", "error"].includes(item?.status) ? undefined : "Čeká na napojení");
+const needsAttention = (item) => [item.status, item.syncStatus,
+  ...vistosEntitySources(item).filter((source) => source.available).map((source) => source.healthStatus)]
+  .some((status) => status === "blocked" || status === "error");
 const sourceStateMarkup = (source) => {
   const states = [];
   if (["partial", "sample"].includes(source?.completeness)) states.push(badge(source.completeness));
@@ -152,7 +168,7 @@ export function vistosModuleSection() {
 function navigation(state) {
   const current = state.query.entity;
   const tabs = [{ entity: "", label: "Dashboard" }, ...(state.catalog?.entities || [])];
-  return `<nav class="vsm-tabs" aria-label="Datové oblasti Vistosu">${tabs.map((item) => `<a href="${escape(state.href(vistosModuleRoute({ entity:item.entity })))}" data-link${current === item.entity ? ' aria-current="page"' : ""}>${escape(item.label)}</a>`).join("")}</nav>
+  return `<nav class="vsm-tabs" aria-label="Datové oblasti Vistosu">${tabs.map((item) => `<a href="${escape(state.href(vistosModuleRoute({ entity:item.entity })))}" data-link${current === item.entity ? ' aria-current="page"' : ""}>${entityIcon(item.entity)}<span>${escape(item.label)}</span></a>`).join("")}</nav>
     <label class="vsm-mobile-nav"><span>Datová oblast</span><select data-vsm-nav>${tabs.map((item) => `<option value="${escape(state.href(vistosModuleRoute({ entity:item.entity })))}"${current === item.entity ? " selected" : ""}>${escape(item.label)}</option>`).join("")}</select></label>`;
 }
 
@@ -160,24 +176,29 @@ export function renderVistosDashboard(payload, href = (path) => path) {
   const entities = payload.entities || [];
   const connected = entities.filter(vistosEntityConnected).length;
   const archived = entities.filter((item) => knownCount(item.storedCount) && item.storedCount > 0).length;
-  const issues = entities.filter((item) => [item.status,item.syncStatus,...vistosEntitySources(item).filter((source) => source.available).map((source) => source.healthStatus)].some((status) => status === "blocked" || status === "error")).length;
+  const issues = entities.filter(needsAttention).length;
+  const waiting = entities.filter((item) => !vistosEntityConnected(item) && !needsAttention(item)).length;
+  const unavailable = entities.filter((item) => !vistosEntityConnected(item) && needsAttention(item)).length;
   const selections = entities.map((item) => ({ item, source: sourceFor(item, vistosEntityDefaultMode(item)) }));
   const max = Math.max(1, ...selections.filter(({source}) => sourceHasCount(source)).map(({source}) => source.count));
   const width = (source) => Math.min(100, Math.max(source.count ? 1 : 0, 100 * source.count / max));
   const ring = entities.length ? Math.round(100 * connected / entities.length) : 0;
-  return `<div class="vsm-kpis">
-    <article><span>Datové oblasti</span><strong>${count(entities.length)}</strong><small>Všechny oblasti tohoto propojení</small></article>
-    <article><span>Připojené oblasti</span><strong>${count(connected)}</strong><small>Mají dostupný zdroj pro zobrazení</small></article>
-    <article><span>Oblasti s archivními záznamy</span><strong>${count(archived)}</strong><small>Archiv je jedním z dostupných zdrojů</small></article>
-    <article><span>Vyžaduje řešení</span><strong>${count(issues)}</strong><small>Chyby a zablokovaná propojení</small></article>
+  const kpi = (name, title, value, help, fallback) => `<article data-vsm-kpi="${name}"><div class="vsm-kpi-heading"><span>${title}</span>${artIcon(name,href,fallback)}</div><strong>${count(value)}</strong><small>${help}</small></article>`;
+  return `<div class="vsm-kpis" aria-label="Přehled datových oblastí">
+    ${kpi("areas", "Datové oblasti", entities.length, "Všechny oblasti tohoto propojení")}
+    ${kpi("connected", "Připojené oblasti", connected, "Mají dostupný způsob čtení")}
+    ${kpi("archive", "Oblasti s archivními záznamy", archived, "Úplnost archivu se ověřuje samostatně")}
+    ${kpi("attention", "Chyby a blokace", issues, `${count(waiting)} oblastí čeká na napojení`, issues ? "warning" : waiting ? "time" : "check")}
   </div>
-  <div class="vsm-dashboard-grid"><section class="vsm-panel"><h2>Dostupné zdroje dat</h2><p class="vsm-note">Každá oblast otevře uvedený zdroj. Počet živého seznamu se ověří po jeho otevření.</p>
-    <div class="vsm-bars" role="list" aria-label="Zdroje a počty podle datových oblastí">${selections.map(({item,source}) => `<a role="listitem" href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link class="vsm-bar-row" data-source-mode="${escape(source?.mode || "none")}"><span class="vsm-bar-heading"><span>${escape(entityName(item))}</span><small>${escape(sourceLabel(source))}</small></span><strong>${escape(sourceMetric(source))}</strong>${sourceHasCount(source) ? `<span class="vsm-bar-track" aria-hidden="true"><i style="width:${width(source)}%"></i></span>` : ""}</a>`).join("")}</div>
+  <div class="vsm-dashboard-grid"><section class="vsm-panel"><div class="vsm-panel-heading">${SmartIcon("reports")}<h2>Dostupné zdroje dat</h2></div><p class="vsm-note">Každá oblast otevře uvedený zdroj. Počet živého seznamu se ověří po jeho otevření.</p>
+    <ul class="vsm-chart-legend" aria-label="Vysvětlení zdrojů"><li data-source-mode="archive">Archiv Vistos</li><li data-source-mode="existing">Evidence Smart</li><li data-source-mode="live">Živě z Vistosu</li></ul>
+    <ul class="vsm-bars" aria-label="Zdroje a počty podle datových oblastí">${selections.map(({item,source}) => `<li><a href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link class="vsm-bar-row" data-source-mode="${escape(source?.mode || "none")}"><span class="vsm-bar-icon">${entityIcon(item.entity)}</span><span class="vsm-bar-heading"><span>${escape(entityName(item))}</span><small>${escape(sourceLabel(source))}</small></span><strong>${escape(sourceMetric(source))}</strong>${sourceHasCount(source) ? `<span class="vsm-bar-track" aria-hidden="true"><i style="width:${width(source)}%"></i></span>` : ""}</a></li>`).join("")}</ul>
     <p class="vsm-note vsm-overlap-note">Počty různých zdrojů se nesčítají. Společný adresář může obsahovat stejné firmy a pobočky jako jejich samostatné záložky.</p>
-  </section><section class="vsm-panel vsm-health"><h2>Pokrytí připojenými zdroji</h2><div class="vsm-ring" style="--vsm-progress:${ring}%" role="img" aria-label="${count(connected)} z ${count(entities.length)} datových oblastí má připojený zdroj"><span><strong>${count(connected)}<small> / ${count(entities.length)}</small></strong><span>připojených oblastí</span></span></div>
-    <p>Připojení znamená dostupný způsob čtení. Aktuální odpověď zdroje ověří otevření seznamu.</p><p class="vsm-note">Přehled se obnovuje každou minutu. Živé seznamy se načítají až při otevření jejich záložky.</p>
+  </section><section class="vsm-panel vsm-health"><div class="vsm-panel-heading">${SmartIcon("dashboard")}<h2>Pokrytí připojenými zdroji</h2></div><div class="vsm-ring" style="--vsm-progress:${ring}%" role="img" aria-label="${count(connected)} z ${count(entities.length)} datových oblastí má připojený zdroj"><span><strong>${count(connected)}<small> / ${count(entities.length)}</small></strong><span>připojených oblastí</span></span></div>
+    <dl class="vsm-coverage"><div><dt>Připojeno</dt><dd>${count(connected)}</dd></div><div><dt>Čeká na napojení</dt><dd>${count(waiting)}</dd></div><div><dt>Blokované bez dostupného zdroje</dt><dd>${count(unavailable)}</dd></div></dl>
+    <p class="vsm-note">Připojení znamená dostupný způsob čtení. Aktuální odpověď zdroje ověří otevření seznamu. Blokace může souviset i s oprávněním.</p><p class="vsm-note">Obnova přehledu probíhá každou minutu. Sama nespouští synchronizaci; živé seznamy se čtou při otevření záložky.</p>
   </section></div>
-  <section class="vsm-panel"><h2>Stav jednotlivých oblastí</h2><div class="vsm-entity-grid">${selections.map(({item,source}) => `<article class="vsm-entity-card" data-entity="${escape(item.entity)}"><header><h3><a href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link>${escape(entityName(item))}</a></h3>${connectionBadge(item)}</header>
+  <section class="vsm-areas"><div class="vsm-panel-heading">${SmartIcon("modules")}<h2>Stav jednotlivých oblastí</h2></div><p class="vsm-note">Zdroj, jeho aktualizace a rozsah archivu jsou uvedeny pro každou oblast zvlášť.</p><div class="vsm-entity-grid">${selections.map(({item,source}) => `<article class="vsm-entity-card" data-entity="${escape(item.entity)}"><header><h3><a href="${escape(href(vistosModuleRoute({entity:item.entity})))}" data-link>${entityIcon(item.entity)}<span>${escape(entityName(item))}</span></a></h3>${connectionBadge(item)}</header>
     <dl><div><dt>Zdroj seznamu</dt><dd>${escape(sourceLabel(source))}</dd></div><div><dt>Počet ve zvoleném zdroji</dt><dd>${escape(sourceMetric(source))}${sourceHasCount(source) && source?.countObservedAt ? `<small>Počet ověřen: ${escape(date(source.countObservedAt))}</small>` : ""}</dd></div><div><dt>Aktualizace zdroje</dt><dd>${badge(sourceRefreshStatus(item,source))}</dd></div><div><dt>Archiv Vistos</dt><dd>${count(item.storedCount)}</dd></div><div><dt>Úplnost archivu</dt><dd>${badge(item.completeness)}</dd></div>${knownCount(item.sourceCount) ? `<div><dt>${item.sourceCountVerified === true ? "Ověřený rozsah Vistosu" : "Poslední známý rozsah"}</dt><dd>${count(item.sourceCount)}${item.sourceCountVerified !== true ? " · neověřeno" : ""}${sourceCountObservedAt(item) ? `<small>${escape(date(sourceCountObservedAt(item)))}</small>` : ""}</dd></div>` : ""}</dl>
     ${sourceStateMarkup(source)}<p class="vsm-note">${escape(source?.scopeDescription || entityMessage(item) || "Podrobnosti a dostupná data najdete v záložce oblasti.")}</p></article>`).join("")}</div></section>`;
 }
@@ -201,10 +222,10 @@ function rowsMarkup(state) {
     ${rows.length ? `<div class="vsm-table-scroll"><table class="vsm-table"><caption class="vsm-sr-only">${caption}</caption><thead><tr>${columns.map((column) => `<th scope="col">${escape(column.label || column.key)}</th>`).join("")}<th scope="col">Podrobnosti</th></tr></thead>${rows.map((row,index) => {
       const key = scalar(row.id) || String(index), expanded = state.expanded.has(key);
       const detailId = `vsm-row-${index}`;
-      return `<tbody class="vsm-record"><tr>${columns.map((column) => `<td data-label="${escape(column.label || column.key)}">${escape(vistosCellText(row.values[column.key]))}</td>`).join("")}<td>${row.quality?.status === "review" ? `<span class="vsm-row-quality">${badge("blocked", "Částky vyžadují kontrolu")}</span>` : ""}<button type="button" data-vsm-detail="${detailId}" data-vsm-key="${escape(key)}" aria-expanded="${expanded}" aria-controls="${detailId}">Detail záznamu ${escape(scalar(row.id))}</button></td></tr>
+      return `<tbody class="vsm-record"><tr>${columns.map((column) => `<td data-label="${escape(column.label || column.key)}">${escape(vistosCellText(row.values[column.key]))}</td>`).join("")}<td>${row.quality?.status === "review" ? `<span class="vsm-row-quality">${badge("blocked", "Částky vyžadují kontrolu")}</span>` : ""}<button type="button" data-vsm-detail="${detailId}" data-vsm-key="${escape(key)}" aria-expanded="${expanded}" aria-controls="${detailId}">${SmartIcon("chevron-down")}<span>Detail záznamu ${escape(scalar(row.id))}</span></button></td></tr>
         <tr id="${detailId}" class="vsm-detail-row"${expanded ? "" : " hidden"}><td colspan="${columns.length+1}"><dl class="vsm-details">${payload.columns.map((column) => `<div><dt>${escape(column.label || column.key)}</dt><dd>${escape(vistosCellText(row.values[column.key]))}</dd></div>`).join("")}</dl></td></tr></tbody>`;
     }).join("")}</table></div>` : '<div class="vsm-empty"><h3>Na této stránce není shoda</h3><p>Změňte filtr nebo přejděte na jinou stránku.</p><button type="button" data-vsm-clear-filter>Vymazat filtr stránky</button></div>'}
-    <nav class="vsm-pagination" aria-label="Stránkování záznamů"><button type="button" data-vsm-page="${paging.page-1}"${paging.hasPrevious ? "" : " disabled"}>Předchozí stránka</button><span>Strana ${count(paging.page)} z ${count(Math.max(1,Math.ceil(paging.total/paging.pageSize)))}</span><button type="button" data-vsm-page="${paging.page+1}"${paging.hasNext ? "" : " disabled"}>Další stránka</button></nav>`;
+    <nav class="vsm-pagination" aria-label="Stránkování záznamů"><button type="button" data-vsm-page="${paging.page-1}"${paging.hasPrevious ? "" : " disabled"}>${SmartIcon("chevron-left")}<span>Předchozí stránka</span></button><span>Strana ${count(paging.page)} z ${count(Math.max(1,Math.ceil(paging.total/paging.pageSize)))}</span><button type="button" data-vsm-page="${paging.page+1}"${paging.hasNext ? "" : " disabled"}><span>Další stránka</span>${SmartIcon("chevron-right")}</button></nav>`;
 }
 
 function bodyMarkup(state) {
@@ -224,10 +245,10 @@ function bodyMarkup(state) {
   const sourceNote = mode === "live" ? "Seznam se čte ze živého zdroje při otevření této záložky."
     : mode === "existing" ? "Zobrazuje se již používaná evidence Smartu propojená s Vistosem. Nejde o nový import."
       : "Seznam používá archiv Vistosu uložený ve Smart.";
-  return `<section class="vsm-panel"><header class="vsm-section-head"><div><h2>${escape(entityName(item))}</h2><p>${escape(scopeDescription || entityMessage(item) || "Přehled dostupných záznamů této oblasti.")}</p>${sourceStateMarkup(effectiveSource)}</div>${connectionBadge(item)}</header>${entityState(state,item,mode)}
+  return `<section class="vsm-panel"><header class="vsm-section-head"><div><div class="vsm-panel-heading">${entityIcon(item.entity)}<h2>${escape(entityName(item))}</h2></div><p>${escape(scopeDescription || entityMessage(item) || "Přehled dostupných záznamů této oblasti.")}</p>${sourceStateMarkup(effectiveSource)}</div>${connectionBadge(item)}</header>${entityState(state,item,mode)}
     ${mode === "archive" ? `<p class="vsm-note">Poslední potvrzená aktualizace archivu: ${escape(date(item.lastSyncAt))}. Obnova archivu: ${escape(label(sourceRefreshStatus(item,source)))}.</p>` : effectiveSource.sourceUpdatedAt ? `<p class="vsm-note">Datum podkladu zdroje: ${escape(date(effectiveSource.sourceUpdatedAt))}.</p>` : ""}
     <div class="vsm-source-select"><label for="vsm-data-mode">Zobrazení dat</label><select id="vsm-data-mode" data-vsm-mode${state.status === "loading" ? " disabled" : ""}>${!mode ? '<option value="" selected disabled>Zdroj není připojen</option>' : ""}${sources.map((entry) => `<option value="${escape(entry.mode)}"${mode === entry.mode ? " selected" : ""}${entry.available ? "" : " disabled"}>${escape(sourceLabel(entry))}</option>`).join("")}</select></div>
-    ${!canRead ? `<div class="vsm-empty"><h3>Čtení zatím není dostupné</h3><p>Stav zdroje a potřebné doplnění jsou uvedeny výše.${sources.some((entry) => entry.available) ? " Další připojený zdroj můžete vybrat v nabídce zobrazení." : ""}</p>${sharedDirectoryLink(state,item)}</div>` : `<p class="vsm-note">${sourceNote}</p><form class="vsm-filters" data-vsm-id-form><label><span>Přesné zdrojové ID</span><input name="sourceId" inputmode="numeric" autocomplete="off" pattern="[1-9][0-9]*" maxlength="16" value="${escape(state.query.id)}" aria-describedby="vsm-id-help"></label><button type="submit"${state.status === "loading" ? " disabled" : ""}>Načíst ID</button>${state.query.id ? `<a href="${escape(state.href(vistosModuleRoute({entity:item.entity,mode})))}" data-link>Celý seznam</a>` : ""}<label><span>Na stránce</span><select data-vsm-page-size${state.status === "loading" ? " disabled" : ""}>${[8,25,50].map((size) => `<option${size === state.query.pageSize ? " selected" : ""}>${size}</option>`).join("")}</select></label></form><p id="vsm-id-help" class="vsm-note">ID hledá jeden záznam. Textový filtr níže prohledává pouze aktuální stránku.</p>
+    ${!canRead ? `<div class="vsm-empty">${SmartIcon("info")}<h3>Čtení zatím není dostupné</h3><p>Stav zdroje a potřebné doplnění jsou uvedeny výše.${sources.some((entry) => entry.available) ? " Další připojený zdroj můžete vybrat v nabídce zobrazení." : ""}</p>${sharedDirectoryLink(state,item)}</div>` : `<p class="vsm-note">${sourceNote}</p><form class="vsm-filters" data-vsm-id-form><label><span>Přesné zdrojové ID</span><input name="sourceId" inputmode="numeric" autocomplete="off" pattern="[1-9][0-9]*" maxlength="16" value="${escape(state.query.id)}" aria-describedby="vsm-id-help"></label><button type="submit" data-vsm-id-submit${state.status === "loading" ? " disabled" : ""}>${SmartIcon("search")}<span>Načíst ID</span></button>${state.query.id ? `<a href="${escape(state.href(vistosModuleRoute({entity:item.entity,mode})))}" data-link>Celý seznam</a>` : ""}<label><span>Na stránce</span><select data-vsm-page-size${state.status === "loading" ? " disabled" : ""}>${[8,25,50].map((size) => `<option${size === state.query.pageSize ? " selected" : ""}>${size}</option>`).join("")}</select></label></form><p id="vsm-id-help" class="vsm-note">ID hledá jeden záznam. Textový filtr níže prohledává pouze aktuální stránku.</p>
     <label class="vsm-page-filter"><span>Filtr aktuální stránky</span><input type="search" data-vsm-filter autocomplete="off" maxlength="160" value="${escape(state.filter)}" placeholder="Hledat v načtených údajích"></label>`}
     ${note}${state.status === "loading" ? '<p role="status">Obnovuji údaje…</p>' : ""}<div data-vsm-results>${rowsMarkup(state)}</div></section>`;
 }
@@ -240,14 +261,46 @@ function dispose() {
   active.events.abort(); clearTimeout(active.timer); active = null;
 }
 function cancel(state) { if (state) { state.revision++; state.request?.abort(); if (state.status === "loading") state.status = "idle"; } }
+const FOCUS_ATTRIBUTES = ["data-vsm-refresh", "data-vsm-nav", "data-vsm-mode", "data-vsm-page-size", "data-vsm-filter", "data-vsm-id-submit", "data-vsm-key", "data-vsm-page", "name", "href"];
+const FOCUS_REGIONS = [".vsm-tabs", ".vsm-bars", ".vsm-entity-grid", ".vsm-header", ".vsm-source-select", ".vsm-filters", ".vsm-pagination", ".vsm-alert", ".vsm-empty"];
+const focusRegion = (element) => FOCUS_REGIONS.find((selector) => element.closest(selector)) || "";
+function renderFocus(root, pending) {
+  const element = document.activeElement;
+  if (!root.contains(element)) return element === document.body ? pending : null;
+  const attribute = FOCUS_ATTRIBUTES.find((name) => element.hasAttribute(name));
+  return attribute ? { attribute, value: element.getAttribute(attribute), tag: element.tagName, region: focusRegion(element),
+    start: element.selectionStart, end: element.selectionEnd } : null;
+}
+function restoreRenderFocus(root, state) {
+  const focus = state.renderFocus;
+  if (!focus) return;
+  const element = [...root.querySelectorAll(`[${focus.attribute}]`)].find((entry) => entry.tagName === focus.tag
+    && entry.getAttribute(focus.attribute) === focus.value && focusRegion(entry) === focus.region && entry.getClientRects().length > 0);
+  if (!element) { state.renderFocus = null; return; }
+  if (element.disabled) return;
+  element.focus({preventScroll:true});
+  if (Number.isInteger(focus.start) && typeof element.setSelectionRange === "function") element.setSelectionRange(focus.start,focus.end);
+  state.renderFocus = null;
+}
 function paint(state, onlyRows = false) {
   if (!active || active.state !== state || !active.root.isConnected) return;
   const root = active.root;
   root.setAttribute("aria-busy", String(state.status === "loading"));
+  root.dataset.view = state.query.entity ? "entity" : "dashboard";
   if (onlyRows) { root.querySelector("[data-vsm-results]").innerHTML = rowsMarkup(state); return; }
-  root.innerHTML = `<header class="vsm-header"><div><p class="vsm-eyebrow">SMART ODPADY · DATA Z VISTOSU</p><h1>Vistos</h1><p>Datové oblasti, připojené zdroje a jejich aktualizace.</p></div><button type="button" data-vsm-refresh${state.status === "loading" ? " disabled" : ""}>${state.status === "loading" ? "Načítám…" : state.error ? "Zkusit znovu" : "Obnovit přehled"}</button></header>
-    <p class="vsm-timestamp">${state.error && state.payload ? "Dříve načtený přehled" : "Přehled načten"}: ${escape(date(state.loadedAt))}${!state.query.entity ? " · Automatická obnova každou minutu" : ""}</p>
+  state.renderFocus = renderFocus(root,state.renderFocus);
+  const previousTabs = root.querySelector(".vsm-tabs"), tabScroll = previousTabs?.scrollLeft || 0;
+  const hadCurrentTab = !!previousTabs?.querySelector('[aria-current="page"]');
+  root.innerHTML = `<header class="vsm-header"><div class="vsm-header-copy"><p class="vsm-eyebrow">SMART ODPADY / PŘEHLED DAT</p><h1>Vistos</h1><p>Datové oblasti, připojené zdroje a jejich aktualizace.</p></div><div class="vsm-header-art">${artIcon("vistos",state.href)}</div>
+    <div class="vsm-header-footer"><div><span class="vsm-read-only">${SmartIcon("info")}Pouze pro čtení</span><p class="vsm-timestamp">${state.error && state.payload ? "Dříve načtený přehled" : "Přehled načten"}: ${escape(date(state.loadedAt))}${!state.query.entity ? " · Obnova přehledu každou minutu" : ""}</p></div><button type="button" data-vsm-refresh${state.status === "loading" ? " disabled" : ""}>${SmartIcon("refresh")}<span>${state.status === "loading" ? "Načítám…" : state.error ? "Zkusit znovu" : "Obnovit přehled"}</span></button></div></header>
     ${navigation(state)}${bodyMarkup(state)}`;
+  const tabs = root.querySelector(".vsm-tabs"), currentTab = tabs?.querySelector('[aria-current="page"]');
+  if (tabs) tabs.scrollLeft = tabScroll;
+  if (!hadCurrentTab && currentTab && tabs.clientWidth) {
+    const box = tabs.getBoundingClientRect(), selected = currentTab.getBoundingClientRect();
+    if (selected.left < box.left || selected.right > box.right) tabs.scrollLeft += selected.left - box.left - 5;
+  }
+  restoreRenderFocus(root,state);
 }
 function schedule(state) {
   if (!active || active.state !== state || state.query.entity) return;
