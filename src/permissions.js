@@ -46,8 +46,8 @@ export const ROLE_DESCRIPTIONS = {
   kancelar: "Administrativa, zákazníci, reporty a personální agenda, bez správy přístupů.",
   garazmistr: "Vozidla, servis, pneumatiky, hlášení závad a týmové schvalování.",
   dispecer: "Trasy, svozy, řidiči a provozní přehled.",
-  ridic: "Uzamčený Řidičský displej s vlastní svozovou trasou a vlastními servisními hlášeními.",
-  pracovnik: "Vlastní zaměstnanecká karta, dokumenty a žádosti o nepřítomnost.",
+  ridic: "Řidičský displej s vlastní trasou, servisními hlášeními a hlášením problémů aplikace.",
+  pracovnik: "Vlastní zaměstnanecká karta, dokumenty, nepřítomnosti a hlášení problémů aplikace.",
   readonly: "Čtení provozních modulů; v personální agendě pouze vlastní údaje."
 };
 
@@ -152,10 +152,12 @@ export const ROLE_PERMISSIONS = {
   ridic: [
     ...actions("driver-reports", ["view", "create"]),
     ...actions("collection-routes", ["view"]),
-    ...actions("absence", ["view", "create"])
+    ...actions("absence", ["view", "create"]),
+    ...actions("feedback", ["view", "create"])
   ],
   pracovnik: [
-    ...actions("absence", ["view", "create"])
+    ...actions("absence", ["view", "create"]),
+    ...actions("feedback", ["view", "create"])
   ],
   readonly: [
     ...actions("dashboard", ["view"]),
@@ -241,8 +243,8 @@ export function getRoleAccessSummary(role) {
     kancelar: { sees: "Administrativu, zákazníky a personální agendu.", can: "Zpracovávat administrativu a personální údaje.", approves: "Žádosti přímých podřízených." },
     garazmistr: { sees: "Vozidla, servis a pracovní přehled přímých podřízených.", can: "Řešit servis, pneumatiky a hlášení.", approves: "Žádosti přímých podřízených." },
     dispecer: { sees: "Trasy, vozidla a pracovní přehled přímých podřízených.", can: "Plánovat trasy a přidělovat práci.", approves: "Žádosti přímých podřízených." },
-    ridic: { sees: "Vlastní trasu, hlášení, zaměstnaneckou kartu a dokumenty.", can: "Pracovat s přidělenou trasou, zadat vlastní hlášení a nepřítomnost.", approves: "Nic." },
-    pracovnik: { sees: "Vlastní zaměstnaneckou kartu, dokumenty a nepřítomnosti.", can: "Podat vlastní žádost o nepřítomnost.", approves: "Nic." },
+    ridic: { sees: "Vlastní trasu, hlášení, zaměstnaneckou kartu a dokumenty.", can: "Pracovat s trasou, zadat vlastní hlášení, nepřítomnost a problém aplikace.", approves: "Nic." },
+    pracovnik: { sees: "Vlastní zaměstnaneckou kartu, dokumenty, nepřítomnosti a hlášení problémů.", can: "Podat vlastní žádost o nepřítomnost a nahlásit problém aplikace.", approves: "Nic." },
     readonly: { sees: "Povolené provozní přehledy a vlastní personální údaje.", can: "Prohlížet údaje bez úprav.", approves: "Nic." }
   };
   return summaries[normalizeRole(role)] || { sees: "Žádné údaje.", can: "Nic.", approves: "Nic." };

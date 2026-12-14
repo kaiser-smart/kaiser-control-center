@@ -4,7 +4,8 @@ import { FEEDBACK_OPERATIONAL_CONTRACT } from "../src/data/feedbackOperationalCo
 
 assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.sourceOfTruth, "FEEDBACK_MANTRA");
 assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.detailRoute, "/pripominky/:caseId");
-assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.visibility.authenticatedUsersSeeAllCases, true);
+assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.visibility.authenticatedUsersSeeAllCases, false);
+assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.visibility.personalRolesSeeOwnCasesOnly, true);
 assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.visibility.ownCasesFilter, true);
 assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.creation.exactlyOneCase, true);
 assert.equal(FEEDBACK_OPERATIONAL_CONTRACT.creation.codexAutomatic, false);

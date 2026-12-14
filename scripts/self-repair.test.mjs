@@ -121,13 +121,18 @@ const reporter = {
 const manager = {
   id: "user-management-1",
   name: "Testovací management",
-  role: "management"
+  role: "management",
+  permissions: [
+    { moduleId: "self-repair", action: "view", allowed: true },
+    { moduleId: "self-repair", action: "manage", allowed: true }
+  ]
 };
 
 assert.equal(hasPermission({ ...reporter, active: true }, "feedback", "create"), true);
 assert.equal(hasPermission({ ...reporter, active: true }, "self-repair", "view"), false);
 assert.equal(hasPermission({ ...manager, active: true }, "self-repair", "view"), true);
 assert.equal(hasPermission({ ...manager, active: true }, "self-repair", "manage"), true);
+assert.equal(hasPermission({ ...manager, permissions: [], active: true }, "self-repair", "manage"), false);
 assert.equal(canCreateCentralModuleFeedback({ ...manager, active: true }), true);
 assert.equal(canCreateCentralModuleFeedback({ role: "admin", active: true }), true);
 assert.equal(canCreateCentralModuleFeedback({ ...reporter, active: true }), false);
@@ -234,13 +239,10 @@ assert.equal(downloaded.attachment.filename, "doklad-testu.txt");
 assert.equal(Buffer.from(downloaded.body).toString("utf8"), "Testovací příloha k managerské připomínce.");
 assert.equal(downloaded.headers["Cache-Control"], "private, no-store");
 
-const sharedAttachment = await getSelfRepairAttachmentFile(
-  env,
-  { ...reporter, id: "user-driver-2", active: true },
-  created.case.id,
-  created.attachment.id
+await assert.rejects(
+  () => getSelfRepairAttachmentFile(env, { ...reporter, id: "user-driver-2", active: true }, created.case.id, created.attachment.id),
+  (error) => error instanceof SelfRepairStoreError && error.status === 403
 );
-assert.equal(sharedAttachment.attachment.filename, "doklad-testu.txt");
 
 const updated = await updateSelfRepairCase(env, manager, created.case.id, {
   status: "closed",

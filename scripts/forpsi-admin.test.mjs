@@ -216,7 +216,7 @@ test('access administration requires user permissions as well as settings and fa
   env.FORPSI_CONNECTOR.fetch=()=>{calls++;throw new Error();};
   env.DB_CORE={prepare:()=>({all:async()=>{throw new Error('synthetic outage');}})};
   const result=await forwardForpsiAdmin({env,request:signed});assert.equal(result.status,503);
-  assert.equal((await result.json()).code,'DIRECTORY_UNAVAILABLE');assert.equal(calls,0);
+  assert.deepEqual(await result.json(),{error:'Ověření přístupu není dostupné. Zkuste to znovu.'});assert.equal(calls,0);
   await assert.rejects(getUsers({APP_ENV:'production'},{strict:true}),/Databáze uživatelů/);
   await assert.rejects(getUsers({AUTH_USERS_JSON:'not json'},{strict:true}));
 });

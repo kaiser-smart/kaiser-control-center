@@ -22,6 +22,8 @@ export function fixtureDb(){
  CREATE TABLE receivable_payment_matches(id TEXT PRIMARY KEY,invoice_id TEXT,payment_transaction_id TEXT);
  CREATE TABLE receivable_payment_transactions(id TEXT PRIMARY KEY,raw_payload TEXT,bank_transaction_id TEXT,booking_date TEXT,currency TEXT,source TEXT);
  CREATE TABLE receivable_invoices(id TEXT PRIMARY KEY,visto_invoice_id TEXT);`);
+ // Browser-auth fixtures must provide the live directory schema used by strict authorization.
+ for(const file of ['0001_create_users.sql','0002_add_user_manager.sql'])sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
  for(const file of ['archive/0003_vistos_jobs_payments.sql','core/0006_vistos_integration_controls.sql','audit/0005_vistos_jobs_payments_audit.sql'])sqlite.exec(readFileSync(new URL('../migrations/modular/'+file,import.meta.url),'utf8'));
  const db={sqlite,failBatch:false,prepare(sql){let values=[];return {sql,bind(...v){assert.ok(v.length<=100);values=v;return this;},async first(){return sqlite.prepare(sql).get(...values)||null;},async all(){return {results:sqlite.prepare(sql).all(...values),meta:{size_after:1024}};},async run(){const r=sqlite.prepare(sql).run(...values);return {meta:{changes:Number(r.changes)}};}};},async batch(stmts){sqlite.exec('BEGIN');try{const output=[];for(const stmt of stmts){output.push(/^SELECT\b/i.test(stmt.sql)?await stmt.all():await stmt.run());if(db.failBatch&&stmt.sql.includes('vistos_sync_checkpoints SET offset')){db.failBatch=false;throw Error('injected checkpoint crash');}}sqlite.exec('COMMIT');return output;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};return db;
 }

@@ -21,6 +21,10 @@ Na kartě je jedna pracovní role a jeden přímý nadřízený, doplněné souh
 
 Provozní moduly Vedení, Kanceláře, Dispečera, Garážmistra a Readonly zůstávají určeny centrálními rolemi v `src/permissions.js`. Řidič používá vlastní hlášení a přidělené trasy/vozidla; nemá obecné čtení firemního dashboardu, vozového parku, importů či automatizačních logů. Pracovník má vlastní zaměstnaneckou agendu. Zvláštní citlivé granty Vistosu zůstávají explicitní.
 
+Role Pouze čtení dovoluje pouze akci `view`; starší kladný grant nemůže obnovit zápis ani správu. Regrese datových schránek proto oddělují oprávněného vedoucího s konkrétním grantem od Readonly se stejným historickým grantem, který musí zůstat odmítnutý.
+
+Řidič a Pracovník mohou nahlásit problém a sledovat jen vlastní hlášení. Stejné vlastnictví chrání seznam, přímý detail i přílohy; SQL omezuje seznam ještě před limitem a cizí či interní příloha se odmítne před čtením R2. Nevzniká tím přístup k technické správě samooprav. Skutečné HTTP regrese pokrývají také podvrženou identitu reportéra, změnu práv v adresáři a neaktivní účet.
+
 Podřízenost nevyplývá ze stejného textu oddělení. Vedoucí musí mít podporovanou vedoucí roli a skutečnou aktuální vazbu `managerId`. Vlastní žádost nelze schválit. Správce nemůže vypnout ani degradovat vlastní administrátorský účet, ani přes POST/upsert. Cyklus nadřízených, neaktivní či nevedoucí nadřízený jsou odmítnuté.
 
 ## Autorita a rozsah údajů

@@ -241,15 +241,17 @@ test("invalid TTL, origin and sent direction fail before issuing capability", as
   f.sqlite.close();
 });
 
-const manager = { id: "digest-test-manager", email: "manager@example.test", role: "readonly", active: true,
+const manager = { id: "digest-test-manager", email: "manager@example.test", role: "management", active: true,
   permissions: [{ moduleId: "data-box-plus", action: "manage", allowed: true }] };
 const reader = { id: "digest-test-reader", email: "reader@example.test", role: "readonly", active: true,
   permissions: [{ moduleId: "data-box-plus", action: "view", allowed: true }] };
 
+const legacyManager = { ...manager, id: "digest-legacy-manager", email: "legacy@example.test", role: "readonly" };
+
 function managementFixture() {
   const f = fixture();
   Object.assign(f.env, { APP_ENV: "production", AUTH_SESSION_SECRET: "synthetic-session-secret-for-isolated-tests",
-    AUTH_USERS_JSON: JSON.stringify([manager, reader]),
+    AUTH_USERS_JSON: JSON.stringify([manager, reader, legacyManager]),
     DB_CORE: { prepare() { return { async all() { return { results: [] }; } }; } }
   });
   return f;
@@ -272,6 +274,7 @@ test("revoke administration requires actual signed session, manage permission an
   f.sqlCalls.length = 0;
   assert.equal((await send(null)).status, 401);
   assert.equal((await send(reader)).status, 403);
+  assert.equal((await send(legacyManager)).status, 403, "Readonly cannot revoke links through a legacy positive grant");
   f.env.AUTH_USERS_JSON = JSON.stringify([{ ...manager, active: false }]);
   assert.equal((await send(manager)).status, 401);
   f.env.AUTH_USERS_JSON = JSON.stringify([manager]);

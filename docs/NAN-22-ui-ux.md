@@ -63,12 +63,14 @@ Níže jsou výsledky již provedených kontrol v izolovaném cloudovém pracovn
 
 Otisky zdroje pohledávek ve verzi v6 nadále nezávisle připínají celý vstupní i cílový soubor; sladění UI neoslabilo kontrolu výsledku aplikovaného patche.
 
-Browser sada byla doplněna o zachování rozepsaného formuláře po validaci a HTTP 503, opakované uložení, živou změnu role a fokusu, rozbalení katalogu a klávesnicovou navigaci záložek. Aktuální WebKit matice prošla 24/24. Navazující cílené ověření formuláře a délky stránky prošlo u Admina, Vedení a Kanceláře. Oprava prázdných řádků desktopové mřížky odstranila 1 692 px prázdného prostoru pod obsahem; ostatní moduly neovlivňuje. Chromium a přesný publikovaný commit ještě ověří GitHub CI.
+Browser sada byla doplněna o zachování rozepsaného formuláře po validaci a HTTP 503, opakované uložení, živou změnu role a fokusu, rozbalení katalogu a klávesnicovou navigaci záložek. Aktuální WebKit matice prošla 24/24. Navazující cílené ověření formuláře a délky stránky prošlo u Admina, Vedení a Kanceláře. Oprava prázdných řádků desktopové mřížky odstranila 1 692 px prázdného prostoru pod obsahem; ostatní moduly neovlivňuje.
+
+Publikovaný commit `9fe1ef2b8a37217ddf1cb930f6e8f193e57b108d` následně úspěšně prošel celým [GitHub CI NAN-22](https://github.com/kaiser-smart/kaiser-control-center/actions/runs/49278751347), včetně matice 24 kombinací v Chromium i 24 ve WebKit a skutečných handlerů relace. Běh přikládá artefakt `nan-22-access-proof`. Navazující opravy regresních podkladů a vlastního hlášení problémů procházejí novým CI na aktuálním commitu [PR #367](https://github.com/kaiser-smart/kaiser-control-center/pull/367); stav původního běhu není vydáván za výsledek pozdějšího commitu.
 
 ## Kontroly před sloučením a nasazením
 
-1. V CI ověřit stejnou matici na Chromium a znovu na WebKit pro přesný publikovaný commit.
-2. Ověřit přesný finální commit PR a úspěšné GitHub Actions, doplnit odkazy na běhy a artefakt `nan-22-access-proof`.
+1. U každé další změny ověřit stejnou matici na Chromium a WebKit pro přesný publikovaný commit.
+2. Ověřit přesný finální commit PR a úspěšné GitHub Actions; aktuální odkazy na běhy a artefakt `nan-22-access-proof` jsou uvedené v PR.
 3. Po konkrétním schválení sloučení/nasazení ověřit produkční commit, skutečné vazby nadřízených a povolené i zakázané scénáře oprávněných testovacích účtů. Bez produkčního ověření neuzavírat funkční nasazení NAN-22.
 
 Fyzický iPhone, skutečně instalovaná PWA a aktualizace mezi dvěma skutečnými buildy nejsou simulací doložené. Návrat k předchozímu kódu by vrátil také širší původní pravidla přístupu; postup a rizika jsou popsány v implementačním dokumentu.

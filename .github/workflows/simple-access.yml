@@ -53,6 +53,7 @@ jobs:
           node scripts/sarlota-driver-reports-e2e-mock.test.mjs
           node scripts/collection-daily-routes.test.mjs
           node scripts/collection-routes-driver-outputs.test.mjs
+          node scripts/collection-routes-driver-kiosk.test.mjs
           node scripts/collection-routes-sarlota-context.test.mjs
           node scripts/collection-routes-sarlota-voice.test.mjs
           node scripts/collection-routes-admin-tablet-test.test.mjs

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
 import {searchNavigation,matchesSearch} from '../src/data/globalSearch.js';
 import {hasPermission} from '../src/permissions.js';
 import {searchRecords,searchSources} from '../functions/_lib/global-search-store.js';
@@ -46,6 +47,12 @@ assert.equal(result.records.length,1);
 assert.equal(result.records[0].secret,undefined);
 assert.deepEqual(result.unavailable,['Zaměstnanci']);
 const sql=new DatabaseSync(':memory:');
+// Search handlers re-read the authoritative directory before querying records.
+for(const name of ['0001_create_users.sql','0002_add_user_manager.sql'])
+ sql.exec(readFileSync(new URL(`../migrations/${name}`,import.meta.url),'utf8'));
+for(const user of [admin,reader])
+ sql.prepare('INSERT INTO users (id,name,email,role,status,active,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?)')
+  .run(user.id,user.name,user.email,user.role,user.status,'2026-01-01','2026-01-01');
 sql.exec(`CREATE TABLE receivable_customers(id TEXT,company_name TEXT,ico TEXT); CREATE TABLE receivable_invoices(id TEXT,customer_id TEXT,invoice_number TEXT,due_date TEXT);
 INSERT INTO receivable_customers VALUES('c1','Česká firma','12345678'),('c2','100% Úklid','87654321'); INSERT INTO receivable_invoices VALUES('i1','c1','202600042','2026-10-25');`);
 const db={prepare(text){let values=[];return {bind(...params){values=params;return this;},async all(){return {results:sql.prepare(text).all(...values)};},async first(){return sql.prepare(text).get(...values);}};}};

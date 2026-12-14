@@ -1,11 +1,27 @@
 import { getModuleDatabase } from "./databases.js";
 import { runCrossDatabaseBatch } from "./cross-database-workflows.js";
 import { targetForSelfRepairReport } from "./self-repair-targets.js";
-import { hasPermission } from "../../src/permissions.js";
+import { hasPermission, isUserActive, normalizeRole } from "../../src/permissions.js";
 import {
   SELF_REPAIR_MONITOR_PROMPT_VERSION,
   SELF_REPAIR_MONITOR_TARGET_URL
 } from "./self-repair-monitor-config.js";
+
+export function isPersonalFeedbackUser(user) {
+  return ["ridic", "pracovnik"].includes(normalizeRole(user?.role));
+}
+
+export function feedbackReporterIds(user) {
+  return [...new Set([user?.id, user?.email].map(value => cleanText(value, 200).toLowerCase()).filter(Boolean))];
+}
+
+// The same record boundary protects lists, direct details and R2 downloads.
+export function canReadUserFeedbackCase(user, item) {
+  if (!item || !isUserActive(user)) return false;
+  const own = feedbackReporterIds(user).includes(cleanText(item.reporterUserId, 200).toLowerCase());
+  if (isPersonalFeedbackUser(user)) return own;
+  return !item.technicalContext?.repairModule || own || hasPermission(user, "self-repair", "manage");
+}
 
 const ATTACHMENTS_BUCKET_BINDING = "SMART_ODPADY_DOCUMENTS";
 export const SELF_REPAIR_ATTACHMENT_MAX_SIZE_BYTES = 10 * 1024 * 1024;
@@ -1277,14 +1293,13 @@ export async function getSelfRepairAttachmentFile(env, currentUser, caseIdValue,
       .prepare("SELECT reporter_user_id, technical_context_json FROM self_repair_cases WHERE id = ? LIMIT 1")
       .bind(caseId)
       .first();
-    const sameReporter = cleanText(caseRow?.reporter_user_id, 200).toLowerCase()
-      === cleanText(currentUser?.id || currentUser?.email, 200).toLowerCase();
     const publicAttachment = cleanText(row.visibility, 40) !== "internal";
     const canRead = hasPermission(currentUser, "self-repair", "view")
-      || (publicAttachment && hasPermission(currentUser, "feedback", "view"))
-      || (sameReporter && hasPermission(currentUser, "feedback", "view"));
-    const privateRepair = parseJson(caseRow?.technical_context_json, {}).repairModule === true;
-    if (!canRead || (privateRepair && !sameReporter && !hasPermission(currentUser, "self-repair", "manage"))) {
+      || (publicAttachment && hasPermission(currentUser, "feedback", "view"));
+    if (!canRead || !canReadUserFeedbackCase(currentUser, caseRow && {
+      reporterUserId: caseRow.reporter_user_id,
+      technicalContext: parseJson(caseRow.technical_context_json, {})
+    })) {
       throw new SelfRepairStoreError("Nemáte oprávnění zobrazit tuto přílohu.", 403, "self_repair_attachment_forbidden");
     }
 
