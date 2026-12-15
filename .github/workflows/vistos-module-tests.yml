@@ -16,6 +16,8 @@ on:
       - 'scripts/vistos-module-*.mjs'
       - 'scripts/vistos-import-preview.test.mjs'
       - 'scripts/vistos-export-preflight.test.mjs'
+      - 'scripts/vistos-csv-reader.test.mjs'
+      - 'package.json'
       - 'scripts/build.mjs'
       - 'scripts/receivables-ui-source.mjs'
       - 'patches/receivables-current-finance.patch'
