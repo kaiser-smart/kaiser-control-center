@@ -1,0 +1,253 @@
+{
+  "version": "kai-31-cloud-d1-evidence-v1",
+  "issue": "KAI-31",
+  "synthetic": true,
+  "productionVerified": false,
+  "scope": {
+    "businessData": false,
+    "providerVistosRequests": 0,
+    "productionBindingsChanged": false,
+    "productionMigrations": false,
+    "readReplication": "disabled",
+    "sessionMode": "first-primary",
+    "publicWorkerUrl": false
+  },
+  "source": {
+    "runtimeCommit": "c786dbf7f4c8f6dfc9c6a9bd22b18854f6b06e75",
+    "referenceCommit": "e6b742c72f1216513535156a558896b0428e4d14",
+    "files": [
+      {
+        "path": "scripts/cloud/vistos-import-d1-worker.mjs",
+        "gitBlobSha": "3d12ee13e734ed16ea97b77738be6427a40358a0",
+        "sha256": "396a097dbf7c2a1bb61a447ce78b97c943aa127efa3472f6125fe241c47a3456"
+      },
+      {
+        "path": "scripts/lib/vistos-import-cloud-protocol.mjs",
+        "gitBlobSha": "10493a51c1eeca58785342a80070b0bb5f8c02c0",
+        "sha256": "cb5b35403d7c9598e10a81aba2e56c7fed01b59eafa5a04253972e4474f4f297"
+      },
+      {
+        "path": "scripts/lib/vistos-import-page-store.mjs",
+        "gitBlobSha": "e730b44725b57e9fe5901e1e5a7fa666a308e8a2",
+        "sha256": "a63982e0d357744b8a58c0c5a7bc504651cca727d7e08cdda2fd4eaa22c052a3"
+      },
+      {
+        "path": "functions/_lib/vistos-import-plan.js",
+        "gitBlobSha": "99523b1fdbc5f8f8588bb7a3c7470764c6e7efc3",
+        "sha256": "71f76ba0abe4a52e76afd8fad1ba77b2031ca144c6771cc3f5d2417c41bcadf3"
+      },
+      {
+        "path": "functions/_lib/vistos-export-preflight.js",
+        "gitBlobSha": "06c957a5b90a9eb4cac06ff6da11d34dcbfe9e74",
+        "sha256": "72f509042906b2c69bb81959ba9b1acc07ee83871bbd74bfb1268e19109ad8f2"
+      },
+      {
+        "path": "functions/_lib/vistos-values.js",
+        "gitBlobSha": "2b6fa45f1fc1340ae9fbd609c633c62133319d9d",
+        "sha256": "d97918a9bc6da7e75429f88acf24eb0178bdf23d6d8230ea7c01450432c54c68"
+      }
+    ]
+  },
+  "resources": {
+    "databaseId": "ba789a48-26e2-4adf-bc72-bc7d3e231ebd",
+    "databaseName": "codex-kai31-proof-5aa2696b",
+    "createdAt": "2026-12-15T12:27:40.467Z",
+    "workerName": "codex-kai31-proof-5aa2696b",
+    "workerDeploymentId": "02fe2a0c-2840-4cb4-82f9-57b644c3ceec",
+    "workerVersionId": "459a04ea-d1a7-4aed-a4ae-82c0ab8f1678",
+    "workerVersionPercentage": 100,
+    "workerUploadedAt": "2026-12-15T12:28:58.563Z",
+    "bindings": [
+      {
+        "name": "RUN_ID",
+        "type": "plain_text",
+        "text": "kai-31-5aa2696b"
+      },
+      {
+        "name": "SYNTHETIC_D1",
+        "type": "d1",
+        "databaseId": "ba789a48-26e2-4adf-bc72-bc7d3e231ebd"
+      },
+      {
+        "name": "TEST_SCOPE",
+        "type": "plain_text",
+        "text": "kai-31-synthetic-only"
+      }
+    ],
+    "runId": "kai-31-5aa2696b",
+    "temporaryCron": "* * * * *"
+  },
+  "result": {
+    "controlStartedAt": "2026-12-15T12:35:58.928Z",
+    "status": "complete",
+    "version": "vistos-isolated-d1-proof-v1",
+    "backend": "cloudflare-d1-worker-first-primary",
+    "synthetic": true,
+    "productionVerified": false,
+    "startedAt": "2026-12-15T12:35:59.105Z",
+    "finishedAt": "2026-12-15T12:36:39.553Z",
+    "passed": 21,
+    "failed": 0,
+    "sessionBookmarks": 21,
+    "cases": [
+      {
+        "name": "canonical_commit_and_checkpoint",
+        "ok": true,
+        "elapsedMs": 1776
+      },
+      {
+        "name": "rollback_after_statement_1",
+        "ok": true,
+        "elapsedMs": 1795
+      },
+      {
+        "name": "rollback_after_statement_2",
+        "ok": true,
+        "elapsedMs": 1790
+      },
+      {
+        "name": "rollback_after_statement_3",
+        "ok": true,
+        "elapsedMs": 1771
+      },
+      {
+        "name": "rollback_after_statement_4",
+        "ok": true,
+        "elapsedMs": 1768
+      },
+      {
+        "name": "rollback_after_statement_5",
+        "ok": true,
+        "elapsedMs": 1767
+      },
+      {
+        "name": "rollback_after_statement_6",
+        "ok": true,
+        "elapsedMs": 1754
+      },
+      {
+        "name": "rollback_after_statement_7",
+        "ok": true,
+        "elapsedMs": 1753
+      },
+      {
+        "name": "concurrent_api_change_rolls_back_earlier_row",
+        "ok": true,
+        "elapsedMs": 2916
+      },
+      {
+        "name": "concurrent_insert_preserved",
+        "ok": true,
+        "elapsedMs": 1633
+      },
+      {
+        "name": "lease_takeover_fences_old_owner",
+        "ok": true,
+        "elapsedMs": 2571
+      },
+      {
+        "name": "expiry_guard_at_final_checkpoint",
+        "ok": true,
+        "elapsedMs": 1760
+      },
+      {
+        "name": "injected_lost_reply_resolved_by_journal",
+        "ok": true,
+        "elapsedMs": 1467
+      },
+      {
+        "name": "injected_failed_readback_then_replay",
+        "ok": true,
+        "elapsedMs": 1296
+      },
+      {
+        "name": "persistent_cross_page_duplicate",
+        "ok": true,
+        "elapsedMs": 2416
+      },
+      {
+        "name": "old_page_replay_does_not_rewind",
+        "ok": true,
+        "elapsedMs": 2422
+      },
+      {
+        "name": "wrong_cursor_fails_before_rows",
+        "ok": true,
+        "elapsedMs": 1748
+      },
+      {
+        "name": "older_source_preserves_stored_api",
+        "ok": true,
+        "elapsedMs": 2446
+      },
+      {
+        "name": "null_modified_unchanged",
+        "ok": true,
+        "elapsedMs": 2467
+      },
+      {
+        "name": "corrupt_journal_never_replays_write",
+        "ok": true,
+        "elapsedMs": 1474
+      },
+      {
+        "name": "parallel_sessions_commit_one_page",
+        "ok": true,
+        "elapsedMs": 1658
+      }
+    ],
+    "metrics": {
+      "results": 398,
+      "rowsRead": 163,
+      "rowsWritten": 322,
+      "sqlMs": 71.82200000000006,
+      "primaryResults": 398,
+      "batchCalls": 49,
+      "maxParams": 14,
+      "maxBatchStatements": 8
+    },
+    "wallTimeMs": 40448
+  },
+  "restProbe": {
+    "checkedAt": "2026-12-15T12:36:22.812Z",
+    "databaseId": "ba789a48-26e2-4adf-bc72-bc7d3e231ebd",
+    "before": {
+      "rows_total": 2,
+      "positive_rows": 2,
+      "failed_rows": 0
+    },
+    "failingBatchRejected": true,
+    "confirmedConstraintError": true,
+    "readback": {
+      "rows_total": 2,
+      "positive_rows": 2,
+      "failed_rows": 0
+    },
+    "primary": true,
+    "diagnosticVersionFunction": "unavailable_not_required"
+  },
+  "stableReadback": {
+    "checkedAt": "2026-12-15T12:38:05.799Z",
+    "reportUnchanged": true,
+    "status": "complete",
+    "databaseSizeBytes": 65536
+  },
+  "cleanup": {
+    "cleanedAt": "2026-12-15T12:38:33.965Z",
+    "worker": "codex-kai31-proof-5aa2696b",
+    "databaseId": "ba789a48-26e2-4adf-bc72-bc7d3e231ebd",
+    "schedulesRemoved": true,
+    "workerDeleteSuccess": true,
+    "workerAbsent": true,
+    "databaseDeleteSuccess": true,
+    "databaseAbsent": true
+  },
+  "limitations": [
+    "Only synthetic rows on a newly created isolated D1; not production import or a capacity/SLO benchmark.",
+    "Transport reply/readback loss and API competition are injected; no observed platform outage or actual Vistos/API request.",
+    "Final lease guard is forced by a test-only expired-lease statement, not an elapsed long-running transaction.",
+    "Successful result metadata excludes some failed-query/control/cleanup usage; not a billing summary.",
+    "Read replication disabled; does not prove replica failover behavior.",
+    "R2 staging, source completeness/PK/FK/authorization, capacity gates, approved architecture and production acceptance remain open."
+  ]
+}

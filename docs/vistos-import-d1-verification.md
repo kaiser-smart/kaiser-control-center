@@ -76,3 +76,27 @@ Provider contracts:
 - https://developers.cloudflare.com/d1/worker-api/d1-database/#batch
 - https://developers.cloudflare.com/d1/worker-api/d1-database/#withsession
 - https://developers.cloudflare.com/workers/configuration/cron-triggers/
+
+
+## Recorded run — 15 December 2026
+
+[Machine-readable evidence](evidence/vistos-import-d1/kai-31-5aa2696b.json)
+records the exact runtime commit, module hashes, resource identities, all 21 cases,
+metadata and independently checked cleanup.
+
+The actual scheduled Worker ran at 13:35:59–13:36:39 Europe/Prague
+(12:35:59–12:36:39 UTC), using D1DatabaseSession first-primary and batch:
+**21 passed, 0 failed**. All 21 case sessions supplied a bookmark; all 398
+successful result metadata entries reported primary execution. Reported totals:
+163 rows read, 322 rows written, 49 batch calls, at most 14 parameters per
+statement and 8 statements per batch (including injected faults). These are the
+small synthetic workload's observations, not scale limits or complete billing.
+
+The separate REST probe committed two valid rows. A subsequent NOT NULL failure
+rolled back the preceding insert in that same batch; primary readback still
+found only the two valid rows. A sqlite_version diagnostic was unsupported and
+was omitted; it is not needed by the protocol.
+
+At 13:38:05 SEČ the persisted report was unchanged. The temporary cron was removed
+and both the Worker and its D1 were deleted by 13:38:34 SEČ; exact-resource GET
+readbacks independently returned absent. No test service remains active.
