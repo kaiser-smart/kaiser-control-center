@@ -18,6 +18,8 @@
 .fuel-identities code,.fuel-identities output,.fuel-identities dd { overflow-wrap:anywhere; }
 .fuel-identities :is(input,select,button) { min-height:44px;max-width:100%;border:1px solid var(--fia-line);border-radius:var(--ui-v2-control-radius,12px);padding:10px 12px;color:var(--fia-ink);background:var(--fia-white);font:inherit; }
 .fuel-identities :is(input,select) { width:100%;font-size:16px; }
+/* WebKit can propagate a long selected option beyond the native control's box. */
+.fuel-identities select { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .fuel-identities button { cursor:pointer;font-weight:700;line-height:1.4;touch-action:manipulation;white-space:normal; }
 .fuel-identities button:disabled { opacity:.55;cursor:not-allowed; }
 .fuel-identities button:hover:not(:disabled) { border-color:var(--fia-green); }
