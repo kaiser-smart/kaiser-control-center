@@ -28,7 +28,7 @@ function fixture(t) {
  const db={sqlite,calls:[],batchCalls:0,failAt:0,afterCommitError:false,failReads:0,
   prepare(sql) {
    const stmt=(values=[])=>({bind(...v){assert.ok(v.length<=100);return stmt(v);},
-    async first(){db.calls.push({sql,values});if(db.failReads>0){db.failReads--;throw Error('SYNTHETIC_PRIVATE_READ_FAILURE');}return sqlite.prepare(sql).get(...values)||null;},
+    async first(){db.calls.push({sql,values});if(db.failReads>0){db.failReads--;throw Error('SYNTHETIC_PRIVATE_READ_FAILURE');}const result=sqlite.prepare(sql).get(...values)||null;if(db.afterRead)await db.afterRead(sql);return result;},
     async run(){db.calls.push({sql,values});const r=sqlite.prepare(sql).run(...values);return {meta:{changes:Number(r.changes)}};}
    });return stmt();
   },
@@ -193,6 +193,33 @@ test('conditional SQL uses scoped primary-key lookups rather than scanning store
  const db=fixture(t),ctx=await page(db);await commitIsolatedVistosImportPage(db,ctx);
  const plans=db.calls.filter(c=>/INSERT INTO prototype_import_(seen|pages)/.test(c.sql))
   .flatMap(c=>db.sqlite.prepare('EXPLAIN QUERY PLAN '+c.sql).all(...c.values)).map(r=>r.detail).join('\n');
- assert.match(plans,/SEARCH prototype_import_records USING INDEX/);assert.match(plans,/SEARCH prototype_import_batches USING INDEX/);
+ assert.match(plans,/SEARCH prototype_import_records USING (?:COVERING )?INDEX/);assert.match(plans,/SEARCH prototype_import_batches USING INDEX/);
  assert.doesNotMatch(plans,/SCAN prototype_import_(records|batches)/);
+});
+
+test('validated private plans are snapshotted across asynchronous storage reads',async t=>{
+ const db=fixture(t),ctx=await page(db);
+ db.afterRead=sql=>{if(sql.startsWith('SELECT batch_id,plan_hash')){db.afterRead=null;ctx.plan.records[0].fields.Note='MUTATED_AFTER_VALIDATION';}};
+ const r=await commitIsolatedVistosImportPage(db,ctx);
+ assert.equal(r.status,'committed');
+ assert.equal(JSON.parse(stored(db,'101').fields_json).Note,'SYNTHETIC_PRIVATE_TEXT');
+});
+test('all observed provenance fields and tombstones remain guarded until commit',async t=>{
+ for(const [column,value]of [['revision','api-r2'],['content_hash','f'.repeat(64)],['schema_hash','f'.repeat(64)],
+  ['field_set_hash','f'.repeat(64)],['source_modified',null],['tombstone',1]])await t.test(column,async st=>{
+   const db=fixture(st),seed=await page(db);await commitIsolatedVistosImportPage(db,seed);
+   const before=stored(db,'101');
+   const ctx=await page(db,{input:payload(undefined,'2024-01-04T10:00:00Z'),manifest:{...baseManifest,fileSha256:'d'.repeat(64)}});
+   db.beforeBatch=()=>{db.beforeBatch=null;db.sqlite.prepare('UPDATE prototype_import_records SET '+column+'=? WHERE identity=?').run(value,vistosImportIdentity(installation,entity,'102'));};
+   await assert.rejects(commitIsolatedVistosImportPage(db,ctx),e=>e.code==='vistos_import_page_replan_required');
+   assert.deepEqual(stored(db,'101'),before);assert.equal(checkpoint(db,ctx.plan.batchId).row_offset,0);
+  });
+});
+test('null Modified is compared as null for an unchanged record rather than authorizing a blind overwrite',async t=>{
+ const db=fixture(t),input=payload(['101'],'2024-01-03');
+ const seed=await page(db,{input});await commitIsolatedVistosImportPage(db,seed);
+ assert.equal(stored(db,'101').source_modified,null);
+ const ctx=await page(db,{input,manifest:{...baseManifest,fileSha256:'e'.repeat(64)}});
+ assert.equal(ctx.plan.records[0].action,'unchanged');
+ await commitIsolatedVistosImportPage(db,ctx);assert.equal(stored(db,'101').source_modified,null);
 });

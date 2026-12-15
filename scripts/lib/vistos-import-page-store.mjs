@@ -69,6 +69,9 @@ async function readJournal(db,context) {
 }
 
 export async function commitIsolatedVistosImportPage(db,context) {
+ // Snapshot before the first await: callers cannot mutate a validated plan
+ // while hashes, journal lookup or SQL preparation are in flight.
+ try{context=structuredClone(context);}catch{fail('vistos_import_commit_invalid');}
  const summary=await validate(context);
  const {plan,installation,entity,pageIndex,rowOffset,owner,fence}=context;
  // The caller supplies one primary/consistent D1 session. Never split the
