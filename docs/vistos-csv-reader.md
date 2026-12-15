@@ -100,7 +100,8 @@ future work, as does XLSX decoding.
 
 Cloud CI runs scripts/vistos-csv-reader.test.mjs inside test:vistos-module,
 including exhaustive byte-boundary fixtures, Czech legacy encoding, UTF-16,
-malformed/late input, all hard caps, stream cancellation/backpressure, bounded
+malformed/late input, all hard caps (including an actual 20,000,000-byte streamed
+fixture and one-byte overflow), stream cancellation/backpressure, bounded
 pages, duplicate captions and compatibility with the existing preflight.
 Fixtures are synthetic and generated in the cloud. No real exports, source
 records or credentials are checked into this repository.

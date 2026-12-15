@@ -225,3 +225,29 @@ test('default pages stay bounded across 2000 generated rows without collecting t
   }
   assert.equal(rows,2000);assert.equal(pages,4);assert.equal(complete.dataRows,2000);
 });
+
+test('streams exactly 20,000,000 bytes in bounded pages and rejects the next byte without completion', async () => {
+  const full=encode('000001;'+'x'.repeat(7992)+'\n');
+  const tail=encode('000001;'+'x'.repeat(7984)+'\n');
+  assert.equal(8+2499*full.length+tail.length,VISTOS_CSV_LIMITS.maxBytes);
+  const source=extra=>(async function*(){
+    yield encode('Id;Name\n');
+    for(let i=0;i<2499;i++)yield full;
+    yield tail;
+    if(extra)yield Uint8Array.of(0x58);
+  })();
+  let total=0,last,largestPage=0;
+  for await(const event of readVistosCsv(source(false),options)){
+    if(event.type==='page'){
+      total+=event.rows.length;largestPage=Math.max(largestPage,encode(JSON.stringify(event)).length);
+      assert.ok(event.rows.length<=500);
+    }else last=event;
+  }
+  assert.equal(total,2500);assert.equal(last.sourceBytesRead,20000000);
+  assert.equal(last.parseComplete,true);assert.ok(largestPage<=1048576);
+  let completions=0;
+  await assert.rejects(async()=>{
+    for await(const event of readVistosCsv(source(true),options))if(event.type==='complete')completions++;
+  },e=>e.code==='vistos_csv_byte_limit'&&e.sourceBytesRead===20000001);
+  assert.equal(completions,0);
+});
