@@ -78,7 +78,8 @@ staging. A report is not a trusted publish token or a durable checkpoint.
 | Bound | Hard maximum / default |
 | --- | ---: |
 | Source data records / identity keys | 200,000 / 200,000 |
-| Columns / captured cell UTF-16 units | 250 / 100,000 |
+| Source columns / server schema fields | 250 / 250 (independent caps) |
+| Captured cell UTF-16 units | 100,000 |
 | Decoder rows per page / serialized page UTF-8 bytes | 500 / 1,048,576 |
 | Validation batch rows / sum of cell-array JSON bytes | 500 / 1,048,576 |
 | Issue samples | 200 |

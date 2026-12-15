@@ -124,7 +124,7 @@ test('issue samples are bounded while counts remain complete',async()=>{
 });
 for(const [limits,expected] of [
  [{maxRows:1},'file_row_limit'],[{maxIdentities:1},'file_identity_limit'],
- [{maxColumns:1},'file_header_invalid'],[{maxCellChars:3},'file_header_invalid'],
+ [{maxColumns:1},'file_header_invalid'],[{maxSchemaFields:1},'file_schema_invalid'],[{maxCellChars:3},'file_header_invalid'],
  [{maxPageRows:1},'file_page_sequence_invalid'],[{maxPageBytes:100},'file_page_limit'],
  [{maxBatchBytes:1},'file_batch_limit'],[{maxContractBytes:10},'file_schema_invalid'],
  [{maxSourceBytes:1},'file_source_count_invalid'],

@@ -3,7 +3,7 @@ import {numericId} from './vistos-values.js';
 
 // Private read-only protocol validator. A passed report NEVER grants writes.
 export const VISTOS_FILE_LIMITS=Object.freeze({maxRows:200000,maxIdentities:200000,
- maxColumns:250,maxCellChars:100000,maxPageRows:500,maxPageBytes:1048576,
+ maxColumns:250,maxSchemaFields:250,maxCellChars:100000,maxPageRows:500,maxPageBytes:1048576,
  maxBatchRows:500,maxBatchBytes:1048576,maxIssues:200,maxContractBytes:65536,maxSourceBytes:20000000});
 const enc=new TextEncoder(),size=v=>enc.encode(JSON.stringify(v)).length;
 const positive=(v,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(v)&&v>0&&v<=max;
@@ -159,7 +159,7 @@ export async function validateVistosFile(source,options,runtimeSchema) {
   cfg={entity:options.entity,format:options.format,headerRow,sheetName:options.sheetName};
   if(!runtimeSchema||size(runtimeSchema)>limits.maxContractBytes)fail('file_schema_invalid');
   schema=structuredClone(runtimeSchema);
-  if(schema.verified!==true||schema.entity!==cfg.entity||!Array.isArray(schema.fields)||schema.fields.length>limits.maxColumns)fail('file_schema_invalid');
+  if(schema.verified!==true||schema.entity!==cfg.entity||!Array.isArray(schema.fields)||schema.fields.length>limits.maxSchemaFields)fail('file_schema_invalid');
   if(!source||typeof source[Symbol.asyncIterator]!=='function')fail('file_source_invalid');
   for await(const received of source){
    if(!received||typeof received!=='object'||size(received)>limits.maxPageBytes)fail('file_page_limit');
