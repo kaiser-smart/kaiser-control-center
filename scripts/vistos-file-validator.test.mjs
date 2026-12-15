@@ -221,3 +221,12 @@ test('a narrow source column cap permits a wider trusted optional schema',async(
  const r=await run(csvEvents([['1'],['2']],{columns:['Id'],pageRows:1}),{limits:{maxColumns:1}});
  assert.equal(r.validationPassed,true);assert.equal(r.summary.uniqueSourceIds,2);
 });
+
+test('an error-only XLSX row is invalid data, never an empty row',async()=>{
+ const rows=[{rowNumber:1,cells:[str('A1','Id'),str('B1','Name'),str('C1','Modified')]},
+  {rowNumber:2,cells:[{address:'A2',type:'error',value:'PRIVATE',raw:'PRIVATE'}]}];
+ const r=await xrun(xlsxEvents(rows));assert.equal(r.validationPassed,false);
+ assert.equal(r.summary.dataRows,1);assert.equal(r.summary.emptyRows,0);
+ assert.equal(r.issueCounts.byCode.xlsx_error_cell,1);assert.equal(r.issueCounts.byCode.export_has_no_data_rows,undefined);
+ assert.ok(!JSON.stringify(r).includes('PRIVATE'));
+});

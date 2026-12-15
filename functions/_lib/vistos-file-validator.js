@@ -133,7 +133,7 @@ export async function validateVistosFile(source,options,runtimeSchema) {
     else if(cell.type!=='number'&&['excel1900','excel1904'].includes(field.encoding))
      add('error','xlsx_date_cell_encoding_mismatch',{rowNumber:row.rowNumber,columnNumber:i+1});
    }
-   values.push(cell.type==='error'?null:value);
+   values.push(value);
   }
   return values;
  }
