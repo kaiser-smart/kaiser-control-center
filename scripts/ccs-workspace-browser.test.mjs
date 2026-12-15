@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const playwright = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright');
 const engine = process.env.CCS_TEST_BROWSER || 'chromium';
 assert.ok(['chromium', 'webkit'].includes(engine));
+const outputDir = resolve(process.env.CCS_TEST_OUTPUT || join(process.env.FUEL_IDENTITIES_TEST_OUTPUT || join(tmpdir(), 'fuel-ui-proof', engine), 'ccs'));
 const files = new Map([
   ['/component.js', new URL('../src/components/CcsFuel.js', import.meta.url)],
   ['/component.css', new URL('../src/ccs-fuel.css', import.meta.url)]
@@ -150,6 +153,30 @@ try {
   assert.ok(!(await page.locator('body').textContent()).includes('SyntheticPrivate'), 'CSV permission loss must also clear the prior projection');
   assert.deepEqual(scriptErrors, []);
   console.log(`PASS CCS ${engine}: 4 widths, separate person confirmation, correction comparison, revision baseline, safe read refresh, preserved draft, stale-data notice and timer/manual/export permission-loss clearing`);
+} catch (error) {
+  try {
+    const geometry = await page.evaluate(() => {
+      const describe = element => element.tagName.toLowerCase() + (element.id ? '#' + element.id : '') + [...element.classList].map(name => '.' + name).join('') + (element.getAttribute('name') ? `[name=${element.getAttribute('name')}]` : '');
+      return {
+        viewport: { width: innerWidth, height: innerHeight }, documentWidth: document.documentElement.scrollWidth,
+        overflowing: [...document.querySelectorAll('body *')].filter(element => {
+          const box = element.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && (box.right > innerWidth + 1 || box.left < -1 || element.scrollWidth > element.clientWidth + 1);
+        }).slice(0, 80).map(element => {
+          const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+          return { element: describe(element), parent: describe(element.parentElement), text: element.textContent.trim().slice(0, 120),
+            left: box.left, right: box.right, width: box.width, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+            display: style.display, minWidth: style.minWidth, maxWidth: style.maxWidth, flexWrap: style.flexWrap, gridTemplateColumns: style.gridTemplateColumns, overflowX: style.overflowX };
+        })
+      };
+    });
+    console.error('CCS failure geometry:', JSON.stringify(geometry));
+    await mkdir(outputDir, { recursive: true });
+    await writeFile(join(outputDir, 'failure.json'), JSON.stringify({ engine, error: error.stack || error.message, scriptErrors, ...geometry }, null, 2));
+    await page.screenshot({ path: join(outputDir, 'failure.png'), fullPage: true, animations: 'disabled', timeout: 5000 });
+    console.error(`CCS failure artifacts: ${outputDir}`);
+  } catch (diagnosticError) { console.error('CCS failure diagnostics could not be completed:', diagnosticError.message); }
+  throw error;
 } finally {
   await context.close(); await browser.close(); await new Promise(resolve => server.close(resolve));
 }

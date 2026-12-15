@@ -34,8 +34,39 @@ await page.clock.install();
 const fuelSelector = '#fleet-fuel:not([hidden])';
 const fuel = page.locator(fuelSelector);
 const waitForFuelText = (selector, text) => page.waitForFunction(({ scope, selector, text }) => document.querySelector(scope)?.querySelector(selector)?.textContent.includes(text), { scope: fuelSelector, selector, text });
+const fuelLayoutGeometry = scope => {
+  const analytics = document.querySelector(scope)?.querySelector('.fuel-analytics');
+  if (!analytics) return null;
+  const describe = element => {
+    const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+    return {
+      element: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${[...element.classList].map(name => `.${name}`).join('')}`,
+      rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+      clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+      computed: { display: style.display, width: style.width, minWidth: style.minWidth, maxWidth: style.maxWidth, boxSizing: style.boxSizing,
+        gridTemplateColumns: style.gridTemplateColumns, flexBasis: style.flexBasis, overflowX: style.overflowX, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap }
+    };
+  };
+  const bounds = analytics.getBoundingClientRect(), left = bounds.left + analytics.clientLeft, right = left + analytics.clientWidth;
+  const overflow = [...analytics.querySelectorAll('*')].filter(element => {
+    if (!element.getClientRects().length) return false;
+    const scroller = element.closest('.fuel-table-wrap');
+    // Wide table contents belong to their own scrollport. Still record the
+    // wrapper's bounds and its scroll dimensions below, without hiding overflow.
+    if (scroller && scroller !== element) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.left < left - 1 || rect.right > right + 1 || (!scroller && element.scrollWidth > element.clientWidth + 1);
+  });
+  return {
+    root: describe(analytics),
+    children: [...analytics.children].map(describe),
+    overflowingCount: overflow.length, overflowing: overflow.slice(0, 30).map(describe),
+    tableScrollports: [...analytics.querySelectorAll('.fuel-table-wrap')].map(describe)
+  };
+};
 const scriptErrors = [], requests = [], requestFailures = [];
 let phase = 'open fuel overview';
+let mobileGeometry = null;
 let fail = false, delayNextAnalytics = false, releaseAnalytics = null;
 page.on("pageerror", error => scriptErrors.push(error.message));
 page.on("requestfailed", request => requestFailures.push({ url: request.url(), method: request.method(), error: request.failure()?.errorText }));
@@ -114,7 +145,10 @@ try {
   await fuel.locator(".fuel-data-state--error").waitFor({ state: "detached" });
   phase = 'mobile overview';
   await page.setViewportSize({ width: 390, height: 844 });
-  assert.equal(await fuel.locator(".fuel-analytics").evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+  mobileGeometry = await page.evaluate(fuelLayoutGeometry, fuelSelector);
+  assert.ok(mobileGeometry, 'The active ORWII analytics must remain mounted at 390px');
+  assert.equal(mobileGeometry.root.scrollWidth <= mobileGeometry.root.clientWidth + 1, true,
+    `ORWII analytics overflow at 390px:\n${JSON.stringify(mobileGeometry, null, 2)}`);
   // Resolve a previously started overview request while an assignment draft is
   // open. Global render must retain the actual mounted host and draft values.
   phase = 'assignment draft during delayed overview response';
@@ -156,7 +190,7 @@ try {
   try {
     await mkdir(output, { recursive: true });
     const screenshot = path.join(output, "fuel-workspace-failure.png");
-    const [image, state] = await Promise.allSettled([
+    const [image, state, geometry] = await Promise.allSettled([
       page.screenshot({ path: screenshot, fullPage: true, animations: "disabled", timeout: 5000 }),
       page.evaluate(scope => ({
         title: document.title,
@@ -167,13 +201,16 @@ try {
         })),
         fuelText: document.querySelector(scope)?.textContent.slice(0, 12000) || null,
         sessionMessage: document.querySelector('[data-session-message]')?.textContent || null
-      }), fuelSelector)
+      }), fuelSelector),
+      page.evaluate(fuelLayoutGeometry, fuelSelector)
     ]);
     await writeFile(path.join(output, "fuel-workspace-failure.json"), JSON.stringify({
       test: "fuel-workspace", browserEngine, phase, url: page.url(), viewport: page.viewportSize(),
       error: { name: error.name, message: error.message, stack: error.stack }, scriptErrors, requestFailures, requests,
       screenshot: image.status === "fulfilled" ? screenshot : { error: String(image.reason) },
-      state: state.status === "fulfilled" ? state.value : { error: String(state.reason) }
+      state: state.status === "fulfilled" ? state.value : { error: String(state.reason) },
+      geometry: geometry.status === "fulfilled" ? geometry.value : { error: String(geometry.reason) },
+      mobileGeometry
     }, null, 2));
     console.error(`Failure evidence: ${output}/fuel-workspace-failure.{png,json}`);
   } catch (artifactError) { console.error(`Could not save failure evidence: ${artifactError.message}`); }

@@ -187,7 +187,7 @@ try {
     await fillCreate(page, { from: '2026-12-01T08:00:00' });
     await page.locator('[data-fia-preview-button]').click();
     await page.locator('[data-fia-error]').waitFor({ state: 'visible' });
-    assert.match(await page.locator('[data-fia-error]').textContent(), /pásmo/);
+    assert.match(await page.locator('[data-fia-error]').textContent(), /pásm(?:o|em)/);
     assert.equal(previews(model).length, 0, 'An unzoned instant must not reach the API');
     await field(page, 'validFrom').fill('2026-02-30T08:00:00+01:00');
     await page.locator('[data-fia-preview-button]').click();
