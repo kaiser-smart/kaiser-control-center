@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:vistos-module": "node --test scripts/vistos-module-api.test.mjs scripts/vistos-module-existing.test.mjs scripts/vistos-module-existing-contracts.test.mjs scripts/vistos-module-ui.test.mjs scripts/vistos-export-preflight.test.mjs scripts/vistos-import-preview.test.mjs",
+    "test:vistos-module": "node --test scripts/vistos-module-api.test.mjs scripts/vistos-module-existing.test.mjs scripts/vistos-module-existing-contracts.test.mjs scripts/vistos-module-ui.test.mjs scripts/vistos-export-preflight.test.mjs scripts/vistos-import-preview.test.mjs scripts/vistos-xlsx-reader.test.mjs",
     "test:data-box-daily-digest": "node --test scripts/data-box-digest-links.test.mjs scripts/data-box-daily-digest.test.mjs scripts/data-box-digest-forward.test.mjs scripts/data-box-digest-resend.test.mjs scripts/data-box-digest-resend-ui.test.mjs",
     "test:driver-ratings": "node --test scripts/driver-ratings/engine.test.mjs scripts/driver-ratings/store.test.mjs",
     "test:driver-ratings:browser": "node scripts/driver-ratings/browser.test.mjs",
