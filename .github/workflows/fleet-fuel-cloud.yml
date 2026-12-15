@@ -3,9 +3,25 @@ on:
   pull_request:
     paths:
       - "functions/_lib/orwii-fuel-store.js"
+      - "functions/_lib/orwii-fuel-read-model.js"
+      - "functions/_lib/orwii-history-review.js"
+      - "functions/_lib/fuel-calendar.js"
+      - "functions/_lib/fleet-fuel-identities.js"
+      - "functions/_lib/fuel-identity-vehicle-directory.js"
+      - "functions/api/fleet/orwii-fuel/**"
+      - "functions/api/fleet/fuel-assignments.js"
+      - "migrations/modular/**/*fuel*.sql"
+      - "migrations/modular/**/*orwii*.sql"
+      - "src/components/FuelIdentityAssignments.js"
+      - "src/fuel-identities.css"
+      - "src/data/orwiiFuelAnalytics.js"
+      - "src/app.js"
       - "workers/orwii-fuel-sync-runner.js"
       - "functions/_lib/fleet-vehicle-aliases.js"
       - "scripts/*fuel*.test.mjs"
+      - "scripts/ccs-workspace-browser.test.mjs"
+      - "src/components/CcsFuel.js"
+      - "src/ccs-fuel.css"
       - ".github/workflows/fleet-fuel-cloud.yml"
   push:
     branches: ["codex/cloud-fuel-recovery-20261022", "codex/cloud-fuel-backfill-20261022"]
@@ -21,7 +37,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
       - name: Check patch whitespace
         run: git diff --check origin/main...HEAD
       - name: Check JavaScript syntax
@@ -30,8 +46,37 @@ jobs:
         run: npm run test:orwii-fuel
       - name: Interrupted write and recovery schedule regressions
         run: node scripts/orwii-fuel-recovery-runner.test.mjs
+      - name: Read model and confirmed identity regressions
+        run: node --test scripts/orwii-fuel-read-model.test.mjs scripts/fleet-fuel-identities.test.mjs scripts/fuel-assignments-api.test.mjs scripts/fuel-identity-vehicle-directory.test.mjs scripts/orwii-history-review.test.mjs
       - name: Build application
         run: npm run build
+      - name: Install browser for isolated UI checks
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          npx playwright install --with-deps chromium webkit
+      - name: Fuel workspace and assignment browser regressions in Chromium
+        env:
+          BROWSER_ENGINE: chromium
+          FUEL_IDENTITIES_TEST_OUTPUT: ${{ runner.temp }}/fuel-ui-proof/chromium
+        run: |
+          node scripts/fuel-workspace-browser.test.mjs
+          node scripts/fuel-identities-browser.test.mjs
+          CCS_TEST_BROWSER="$BROWSER_ENGINE" node scripts/ccs-workspace-browser.test.mjs
+      - name: Fuel workspace and assignment browser regressions in WebKit
+        env:
+          BROWSER_ENGINE: webkit
+          FUEL_IDENTITIES_TEST_OUTPUT: ${{ runner.temp }}/fuel-ui-proof/webkit
+        run: |
+          node scripts/fuel-workspace-browser.test.mjs
+          node scripts/fuel-identities-browser.test.mjs
+          CCS_TEST_BROWSER="$BROWSER_ENGINE" node scripts/ccs-workspace-browser.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuel-ui-proof
+          path: ${{ runner.temp }}/fuel-ui-proof
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Bundle ORWII Worker in cloud
         run: |
           npx --yes esbuild@0.25.12 workers/orwii-fuel-sync-runner.js --bundle --format=esm --platform=browser --target=es2022 --minify --outfile=/tmp/orwii-fuel-cloud.mjs

@@ -21,6 +21,11 @@ const analytics = {
 assert.equal(orwiiFuelSummary(analytics).liters, 70);
 assert.equal(orwiiFuelVehicleSummary(analytics, "vehicle-1").totalCost, 1520);
 assert.equal(orwiiFuelVehicleSummary(analytics, "vehicle-2"), null);
+const confirmedAnalytics = { dataRules: { vehicleTotals: "confirmed_temporal_identity_only" }, byVehicle: [{ key: "vistos-fixture-1", liters: 10, totalCost: 300 }] };
+const confirmedVehicle = orwiiFuelVehicleSummary(confirmedAnalytics, { id: "tcars-fixture-1", vistosVehicleId: "fixture-1" });
+assert.equal(confirmedVehicle.totalCost, 300);
+assert.equal(confirmedVehicle.identityScope, "confirmed_temporal_identity");
+assert.equal(confirmedVehicle.historicalIdentityVerified, true);
 
 const transactions = [
   { externalId: "a", vehicleName: "Lis 101", licensePlate: "1AB 2345", fuelType: "Nafta", matchStatus: "matched" },

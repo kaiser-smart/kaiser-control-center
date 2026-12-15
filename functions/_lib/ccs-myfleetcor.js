@@ -1,9 +1,11 @@
 import { CCS_HEADERS, decimalUnits, normalizeCcsMatrix } from './ccs-import.js';
 import { readCcsXlsx } from './ccs-xlsx.js';
+import { CCS_EXPORT_MAX_BYTES, CCS_EXPORT_MAX_ROWS } from './ccs-limits.js';
+import { ccsSanitizedError } from './ccs-diagnostics.js';
+export { CCS_EXPORT_MAX_BYTES } from './ccs-limits.js';
 
 const ORIGIN = 'https://ccs.myfleetcor.com';
-export const CCS_EXPORT_MAX_BYTES = 4 * 1024 * 1024;
-const MAX_ROWS = 750;
+const MAX_ROWS = CCS_EXPORT_MAX_ROWS;
 const PAGE_SIZE = 25;
 const safeError = code => Object.assign(new Error(code), { code });
 const normalizedText = value => String(value || '').replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -255,7 +257,7 @@ export function createMyFleetcorAcquirer(launch) {
     if (!getMyFleetcorSourceConfiguration(env).configured) throw safeError('ccs_source_not_configured');
     if (account !== env.CCS_ACCOUNT_ID) throw safeError('account_mismatch');
     if (signal?.aborted) throw safeError('ccs_source_timeout');
-    let browser, closePromise, rejectAbort;
+    let browser, closePromise, rejectAbort, phase = 'source_launch';
     const close = () => browser ? closePromise ||= Promise.resolve().then(() => browser.close()).catch(() => {}) : Promise.resolve();
     const aborted = new Promise((_, reject) => { rejectAbort = reject; });
     const onAbort = () => { rejectAbort(safeError('ccs_source_timeout')); void close(); };
@@ -269,6 +271,7 @@ export function createMyFleetcorAcquirer(launch) {
         const context = await browser.newContext({ locale: 'cs-CZ', timezoneId: 'UTC', acceptDownloads: false });
         const page = await context.newPage();
         page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(30000);
+        phase = 'source_login';
         await page.goto(`${ORIGIN}/cs/ucx/login/`, { waitUntil: 'domcontentloaded' });
         await dismissKnownNotices(page);
         await checkSourcePage(page);
@@ -279,33 +282,41 @@ export function createMyFleetcorAcquirer(launch) {
         try { await page.getByRole('heading', { name: 'Domovská stránka', exact: true }).waitFor({ state: 'visible', timeout: 30000 }); }
         catch { const failed = await checkSourcePage(page); if (!failed.homeVisible) throw safeError('ccs_auth_required'); }
         await checkSourcePage(page); await dismissKnownNotices(page);
+        phase = 'source_account';
         await page.goto(`${ORIGIN}/cs/ucx/my-account/account-details/`, { waitUntil: 'domcontentloaded' });
         await waitForSourceElement(page, page.getByText('Číslo účtu', { exact: true }));
         const accountSnapshot = await checkSourcePage(page);
         const accounts = [...new Set(accountSnapshot.text.match(/\bD\d{6}\b/g) || [])];
         if (accounts.length !== 1 || accounts[0] !== account) throw safeError('account_mismatch');
+        phase = 'source_period';
         const first = await readTransactionPage(page, request, 1);
         const last = first.pages > 1 ? await readTransactionPage(page, request, first.pages, first) : first;
         if (last.grossMinor !== first.grossMinor || last.rowCount === null) throw safeError('ccs_incomplete_export');
         // Export from page 1 and require unchanged visible totals/page count.
         const ready = first.pages > 1 ? await readTransactionPage(page, request, 1) : first;
         if (ready.grossMinor !== first.grossMinor || ready.pages !== first.pages || ready.visibleRows !== first.visibleRows || ready.fingerprint !== first.fingerprint) throw safeError('ccs_incomplete_export');
+        phase = 'source_export';
         const bytes = await readExportBlob(page);
         const evidence = { account, from, to, rowCount: last.rowCount, grossMinor: first.grossMinor, currency: 'CZK' };
+        phase = 'source_validate';
         verifyMyFleetcorMatrix(await readCcsXlsx(bytes), { account, from, to, evidence });
         await checkSourcePage(page);
         return { bytes, format: 'xlsx', from, to, complete: true, evidence };
       };
       return await Promise.race([operation(), aborted]);
     } catch (error) {
-      if (signal?.aborted) throw safeError('ccs_source_timeout');
-      throw safeError(SAFE_ERRORS.has(error?.code) ? error.code : 'ccs_source_unavailable');
+      if (signal?.aborted) throw ccsSanitizedError(safeError('ccs_source_timeout'), phase);
+      throw ccsSanitizedError(safeError(SAFE_ERRORS.has(error?.code) ? error.code : 'ccs_source_unavailable'), phase);
     } finally { signal?.removeEventListener('abort', onAbort); await close(); }
   };
 }
 
 export async function acquireMyFleetcorExport(request, env) {
   if (!getMyFleetcorSourceConfiguration(env).configured) throw safeError('ccs_source_not_configured');
-  const { launch } = await import('@cloudflare/playwright');
-  return createMyFleetcorAcquirer(launch)(request, env);
+  try {
+    const { launch } = await import('@cloudflare/playwright');
+    return await createMyFleetcorAcquirer(launch)(request, env);
+  } catch (error) {
+    throw ccsSanitizedError(SAFE_ERRORS.has(error?.code) ? error : safeError('ccs_source_unavailable'), 'source_launch');
+  }
 }

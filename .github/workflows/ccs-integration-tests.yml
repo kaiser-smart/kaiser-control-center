@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'functions/_lib/ccs-*.js'
+      - 'functions/_lib/fleet-fuel-identities.js'
+      - 'migrations/modular/core/*fuel*identity*.sql'
       - 'functions/api/ccs/**'
       - 'scripts/ccs-*'
       - 'src/components/CcsFuel.js'

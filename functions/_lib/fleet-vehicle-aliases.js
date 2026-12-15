@@ -119,7 +119,7 @@ export async function loadFleetVehiclesFromAliases(db) {
     SELECT vehicle_id, external_system, external_key, normalized_license_plate
     FROM fleet_vehicle_external_aliases
     WHERE status = 'active'
-      AND external_system IN ('tcars', 'orwii_vehicle_id', 'orwii_fuel_chip')
+      AND external_system IN ('tcars', 'vistos', 'orwii_vehicle_id', 'orwii_fuel_chip')
     ORDER BY vehicle_id, external_system, external_key
   `).all();
   const vehicles = new Map();
@@ -128,7 +128,11 @@ export async function loadFleetVehiclesFromAliases(db) {
     if (!vehicleId) continue;
     vehicles.set(vehicleId, aliasVehicle(row, vehicles.get(vehicleId) || {}));
   }
-  return [...vehicles.values()].filter((vehicle) => vehicle.id && vehicle.tcarsVehicleId);
+  return [...vehicles.values()].filter((vehicle) => vehicle.id).map(vehicle => ({
+    ...vehicle,
+    // Eligibility is independent of GPS. Historical confirmation is separate.
+    candidateOnly: !vehicle.tcarsVehicleId
+  }));
 }
 
 function orwiiAliasStatement(db, { vehicleId, system, externalKey, plateKey, learnedBy, updatedAt }) {
@@ -164,6 +168,9 @@ export async function persistMatchedOrwiiAliases(db, transactions = [], options 
   for (const transaction of Array.isArray(transactions) ? transactions : []) {
     const vehicleId = cleanString(transaction?.match?.vehicleId);
     if (!vehicleId || cleanString(transaction?.match?.status) !== "matched") continue;
+    // Never stretch a documented interval or a manual transaction decision into
+    // an unbounded legacy alias learned from this single fuel observation.
+    if (["manual_confirmed", "documented_temporal", "fuel_identity_assignment"].includes(cleanString(transaction?.match?.method))) continue;
     const plateKey = licensePlateKey(normalizeLicensePlate(transaction?.licensePlate));
     const learnedBy = cleanString(transaction?.match?.method) || "verified_match";
     const vehicleExternalId = cleanString(transaction?.vehicleExternalId);

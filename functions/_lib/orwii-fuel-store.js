@@ -1,10 +1,13 @@
 import { getModuleDatabase } from "./databases.js";
+import { fuelLocalDay } from "./fuel-calendar.js";
+import { readOrwiiFuelReport, readOrwiiFuelTransactions } from "./orwii-fuel-read-model.js";
 import { loadFleetVehiclesWithAssignments } from "./fleet-vehicles-store.js";
 import {
   loadFleetVehiclesFromAliases,
   persistMatchedOrwiiAliases
 } from "./fleet-vehicle-aliases.js";
 import { licensePlateKey, normalizeLicensePlate, vehicleLicensePlateValue } from "../../src/data/licensePlate.js";
+import { normalizeOrwiiPerson } from "./fleet-fuel-identities.js";
 
 const ORWII_API_BASE_URL = "https://api007.orwii.com:7080";
 const SOURCE_WINDOW_LIMIT = 2_000;
@@ -76,7 +79,7 @@ export function normalizeOrwiiFuelTransaction(row = {}, index = 0) {
   const odometerKm = row.vehicle?.counterType === "OdometerInMeters" && rawOdometer !== null ? rawOdometer / 1000 : rawOdometer;
   const unitPrice = numberValue(row.pricePerUnit?.value ?? pick(row, ["unitPrice", "unit_price", "pricePerLiter", "price_per_liter"]));
   const totalPrice = numberValue(row.price?.value ?? pick(row, ["totalPrice", "total_price", "amount", "total"]));
-  return { externalId, timestamp, liters, fuelType, licensePlate, vehicleExternalId, chipId, odometerKm, unitPrice, totalPrice, raw: row };
+  return { externalId, timestamp, liters, fuelType, licensePlate, vehicleExternalId, chipId, ...normalizeOrwiiPerson(row), odometerKm, unitPrice, totalPrice, raw: row };
 }
 function vehicleId(vehicle = {}) { return cleanString(vehicle.id || vehicle.vehicleId || vehicle.tcarsVehicleId); }
 function normalizedChip(value) { return cleanString(value).toLowerCase().replace(/[^a-z0-9]/g, ""); }
@@ -110,6 +113,12 @@ export function matchFuelTransactionToVehicle(transaction, vehicles = []) {
     return { status: candidates.length || anyAmbiguousSignal ? "ambiguous" : "unmatched", method: "", vehicleId: "", candidates };
   }
   const matchedVehicleId = candidates[0];
+  // Current Vistos/ORWII candidates without historical confirmation must not
+  // acquire a permanent match solely from today's plate or chip holder.
+  const selected = vehicles.filter(item => vehicleId(item) === matchedVehicleId);
+  if (selected.length && selected.every(item => item.candidateOnly === true)) {
+    return { status: "unmatched", method: "", vehicleId: "", candidates, reason: "historical_identity_evidence_required" };
+  }
   if (byExternalId.some((vehicle) => vehicleId(vehicle) === matchedVehicleId)) {
     return { status: "matched", method: "orwii_vehicle_id", vehicleId: matchedVehicleId };
   }
@@ -123,15 +132,47 @@ function asUnixMilliseconds(date, endOfDay = false) {
   if (!Number.isFinite(value)) throw new OrwiiFuelStoreError("Datum se nepodařilo převést pro ORWII.", 400, "orwii_date_invalid");
   return String(value);
 }
-async function fetchOrwiiBearerToken(config) {
+async function sourceFetch(url, init, budget) {
+  if (!budget) return fetch(url, init);
+  const remaining = budget.deadline - Date.now();
+  if (remaining <= 0 || ++budget.requests > 14) throw new OrwiiFuelStoreError('Kontrola staršího okna překročila bezpečný čas nebo počet požadavků.', 503, 'orwii_history_review_budget_exceeded');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(8000, remaining));
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    const reader = response.body?.getReader(), parts = [];
+    let bytes = 0;
+    if (reader) {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength; budget.bytes += value.byteLength;
+        if (bytes > 2 * 1024 * 1024 || budget.bytes > 8 * 1024 * 1024 || Date.now() >= budget.deadline) {
+          await reader.cancel();
+          throw new OrwiiFuelStoreError('Zdrojové okno překročilo bezpečný objem nebo čas kontroly.', 503, 'orwii_history_review_budget_exceeded');
+        }
+        parts.push(value);
+      }
+    }
+    const body = new Uint8Array(bytes); let offset = 0;
+    for (const part of parts) { body.set(part, offset); offset += part.byteLength; }
+    return new Response(bytes ? body : null, { status: response.status, headers: response.headers });
+  } catch (error) {
+    if (controller.signal.aborted) throw new OrwiiFuelStoreError('Zdroj ORWII překročil čas pro kontrolu staršího okna.', 503, 'orwii_history_review_source_timeout');
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+async function fetchOrwiiBearerToken(config, budget) {
   let response;
   try {
-    response = await fetch(`${config.baseUrl}/getShortLivedToken`, {
+    response = await sourceFetch(`${config.baseUrl}/getShortLivedToken`, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ email: config.username, password: config.password }).toString()
-    });
+    }, budget);
   } catch (error) {
+    if (budget && error instanceof OrwiiFuelStoreError) throw error;
+    if (budget) throw new OrwiiFuelStoreError('ORWII token API není dostupné.', 502, 'orwii_token_unreachable');
     throw new OrwiiFuelStoreError(`ORWII token API není dostupné: ${cleanString(error?.message) || "chyba sítě"}.`, 502, "orwii_token_unreachable");
   }
   if (!response.ok) throw new OrwiiFuelStoreError(`ORWII token API vrátilo HTTP ${response.status}.`, 502, "orwii_token_http_error");
@@ -141,26 +182,41 @@ async function fetchOrwiiBearerToken(config) {
   if (!token) throw new OrwiiFuelStoreError("ORWII token API nevrátilo přístupový token.", 502, "orwii_token_missing");
   return token;
 }
-async function fetchOrwiiJson(config, token, path, params = {}) {
+async function fetchOrwiiJson(config, token, path, params = {}, budget) {
   const url = new URL(`${config.baseUrl}${path}`);
   Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
   let response;
-  try { response = await fetch(url, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } }); } catch (error) { throw new OrwiiFuelStoreError(`ORWII API není dostupné: ${cleanString(error?.message) || "chyba sítě"}.`, 502, "orwii_unreachable"); }
+  try { response = await sourceFetch(url, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } }, budget); }
+  catch (error) {
+    if (budget && error instanceof OrwiiFuelStoreError) throw error;
+    throw new OrwiiFuelStoreError(budget ? 'ORWII API není dostupné.' : `ORWII API není dostupné: ${cleanString(error?.message) || "chyba sítě"}.`, 502, "orwii_unreachable");
+  }
   if (!response.ok) throw new OrwiiFuelStoreError(`ORWII API vrátilo HTTP ${response.status}.`, 502, "orwii_http_error");
-  try { return await response.json(); } catch { throw new OrwiiFuelStoreError("ORWII API nevrátilo platný JSON.", 502, "orwii_json_invalid"); }
+  let payload;
+  try { payload = await response.json(); } catch { throw new OrwiiFuelStoreError("ORWII API nevrátilo platný JSON.", 502, "orwii_json_invalid"); }
+  if (budget && !Array.isArray(payload) && payload && (payload.success === false || payload.ok === false || payload.error
+    || (Array.isArray(payload.errors) && payload.errors.length) || ['error', 'failed', 'failure'].includes(cleanString(payload.status).toLowerCase()))) {
+    throw new OrwiiFuelStoreError('ORWII v odpovědi oznámilo chybu zdroje.', 502, 'orwii_source_error');
+  }
+  return payload;
 }
-async function fetchTransactions(env, { from = "", to = "" } = {}) {
+async function fetchTransactions(env, { from = "", to = "", historyBudget } = {}) {
   const config = apiConfig(env);
   if (!config.configured) throw new OrwiiFuelStoreError(orwiiFuelStatus(env).message, 503, "orwii_not_configured");
   if (!from || !to) throw new OrwiiFuelStoreError("Pro ORWII vyplňte datum od i do.", 400, "orwii_date_range_required");
-  const token = await fetchOrwiiBearerToken(config);
-  const stations = transactionRows(await fetchOrwiiJson(config, token, "/getFillingStations"));
+  const token = await fetchOrwiiBearerToken(config, historyBudget);
+  const stationPayload = await fetchOrwiiJson(config, token, "/getFillingStations", {}, historyBudget);
+  const stations = transactionRows(stationPayload);
   if (!stations.length) throw new OrwiiFuelStoreError("ORWII nevrátilo žádnou čerpací stanici. Úplnost nelze potvrdit.", 422, "orwii_stations_empty");
+  const stationCount = Number(stationPayload?.totalCount ?? stationPayload?.recordsTotal ?? stationPayload?.total);
+  if (historyBudget && (stationPayload?.hasMore === true || (Number.isFinite(stationCount) && stationCount > stations.length))) {
+    throw new OrwiiFuelStoreError('ORWII nevrátilo úplný seznam stanic pro historickou kontrolu.', 422, 'orwii_stations_incomplete');
+  }
   const collected = new Map();
   let requests = 0;
   async function readWindow(stationId, start, end) {
-    if (++requests > MAX_SOURCE_REQUESTS) throw new OrwiiFuelStoreError("Dávka ORWII překročila bezpečný počet dotazů. Období nebylo potvrzeno.", 503, "orwii_window_budget_exceeded");
-    const payload = await fetchOrwiiJson(config, token, "/getRefuellings", { fillingStationId: stationId, from: String(start), to: String(end) });
+    if (++requests > (historyBudget ? 12 : MAX_SOURCE_REQUESTS)) throw new OrwiiFuelStoreError("Dávka ORWII překročila bezpečný počet dotazů. Období nebylo potvrzeno.", 503, "orwii_window_budget_exceeded");
+    const payload = await fetchOrwiiJson(config, token, "/getRefuellings", { fillingStationId: stationId, from: String(start), to: String(end) }, historyBudget);
     const rows = transactionRows(payload);
     const declaredTotal = Number(payload?.totalCount ?? payload?.recordsTotal ?? payload?.total);
     const incomplete = rows.length >= SOURCE_WINDOW_LIMIT || payload?.hasMore === true || (Number.isFinite(declaredTotal) && declaredTotal > rows.length);
@@ -179,6 +235,7 @@ async function fetchTransactions(env, { from = "", to = "" } = {}) {
       const fingerprint = JSON.stringify({ ...normalized, raw: undefined });
       if (existing && existing.fingerprint !== fingerprint) throw new OrwiiFuelStoreError("Stejné ORWII ID má v jedné dávce rozdílné hodnoty.", 422, "orwii_transaction_id_conflict");
       collected.set(normalized.externalId, { row, fingerprint });
+      if (historyBudget && collected.size > 2000) throw new OrwiiFuelStoreError('Starší okno obsahuje příliš mnoho řádků pro omezenou kontrolu.', 422, 'orwii_history_review_row_limit');
     }
   }
   const start = Number(asUnixMilliseconds(from));
@@ -189,6 +246,12 @@ async function fetchTransactions(env, { from = "", to = "" } = {}) {
   }
   return [...collected.values()].map(({ row }) => row);
 }
+export async function fetchOrwiiFuelHistoryWindow(env, { day, deadline } = {}) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day || '') || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) throw new OrwiiFuelStoreError('Neplatný den historické kontroly.', 400, 'orwii_history_review_date_invalid');
+  const bound = Number(deadline);
+  if (!Number.isFinite(bound) || bound <= Date.now()) throw new OrwiiFuelStoreError('Na kontrolu staršího okna nezbývá čas.', 503, 'orwii_history_review_budget_exceeded');
+  return fetchTransactions(env, { from: day, to: day, historyBudget: { deadline: Math.min(bound, Date.now() + 30000), requests: 0, bytes: 0 } });
+}
 export async function previewOrwiiFuelTransactions(env, user, input = {}) {
   const from = dateValue(input.from, "Datum od"); const to = dateValue(input.to, "Datum do");
   if (from && to && from > to) throw new OrwiiFuelStoreError("Datum od nesmí být po datu do.", 400, "orwii_date_range_invalid");
@@ -197,10 +260,8 @@ export async function previewOrwiiFuelTransactions(env, user, input = {}) {
   const summary = transactions.reduce((result, item) => { result.total += 1; result[item.match.status] = (result[item.match.status] || 0) + 1; return result; }, { total: 0, matched: 0, unmatched: 0, ambiguous: 0 });
   return { apiStatus: "ready", mode: "manual-read-only-preview", from, to, summary, transactions };
 }
-export async function listOrwiiFuelTransactions(env, limit = 100) {
-  const db = database(env, true); const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
-  const result = await db.prepare(`SELECT * FROM fleet_orwii_fuel_transactions ORDER BY occurred_at DESC, updated_at DESC LIMIT ?`).bind(safeLimit).all();
-  return { apiStatus: "ready", mode: "cloud-scheduled-sync", transactions: result.results || [] };
+export async function listOrwiiFuelTransactions(env, options = {}) {
+  return readOrwiiFuelTransactions(env, options);
 }
 
 const ORWII_FUEL_ANALYTICS_PERIODS = new Set(["today", "7d", "30d", "12m", "all"]);
@@ -303,7 +364,7 @@ export function buildOrwiiFuelAnalytics(rows = [], options = {}) {
   ).sort((left, right) => Number(right.totalCost || 0) - Number(left.totalCost || 0) || right.liters - left.liters);
   const byDay = groupFuelRows(
     transactions,
-    (row) => cleanString(row.occurred_at).slice(0, 10)
+    (row) => fuelLocalDay(row.occurred_at)
   ).sort((left, right) => left.key.localeCompare(right.key));
   const byFuelType = groupFuelRows(
     transactions,
@@ -347,17 +408,7 @@ export function buildOrwiiFuelAnalytics(rows = [], options = {}) {
 }
 
 export async function getOrwiiFuelAnalytics(env, options = {}) {
-  const db = database(env, true);
-  const period = analyticsPeriod(options.period);
-  const range = analyticsRange(period, options.now instanceof Date ? options.now : new Date());
-  const columns = `external_id, occurred_at, fuel_type, liters, unit_price, total_price, odometer_km,
-    license_plate, json_extract(source_payload_json, '$.vehicle.name') AS vehicle_name,
-    orwii_vehicle_id, fuel_chip_id, matched_vehicle_id, match_status, match_method`;
-  const statement = range.from
-    ? db.prepare(`SELECT ${columns} FROM fleet_orwii_fuel_transactions WHERE occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at DESC, updated_at DESC`).bind(`${range.from}T00:00:00.000Z`, `${utcDateDaysAgo(-1, new Date(`${range.to}T00:00:00.000Z`))}T00:00:00.000Z`)
-    : db.prepare(`SELECT ${columns} FROM fleet_orwii_fuel_transactions ORDER BY occurred_at DESC, updated_at DESC`);
-  const result = await statement.all();
-  return buildOrwiiFuelAnalytics(result.results || [], { period, range });
+  return readOrwiiFuelReport(env, options);
 }
 
 function randomId(prefix) {
@@ -441,9 +492,9 @@ function transactionStatements(db, transaction) {
       license_plate = excluded.license_plate,
       orwii_vehicle_id = excluded.orwii_vehicle_id,
       fuel_chip_id = excluded.fuel_chip_id,
-      matched_vehicle_id = excluded.matched_vehicle_id,
-      match_status = excluded.match_status,
-      match_method = excluded.match_method,
+      matched_vehicle_id = CASE WHEN fleet_orwii_fuel_transactions.match_method IN ('manual_confirmed','documented_temporal','fuel_identity_assignment') THEN fleet_orwii_fuel_transactions.matched_vehicle_id ELSE excluded.matched_vehicle_id END,
+      match_status = CASE WHEN fleet_orwii_fuel_transactions.match_method IN ('manual_confirmed','documented_temporal','fuel_identity_assignment') THEN fleet_orwii_fuel_transactions.match_status ELSE excluded.match_status END,
+      match_method = CASE WHEN fleet_orwii_fuel_transactions.match_method IN ('manual_confirmed','documented_temporal','fuel_identity_assignment') THEN fleet_orwii_fuel_transactions.match_method ELSE excluded.match_method END,
       source_payload_json = excluded.source_payload_json,
       updated_at = CURRENT_TIMESTAMP
   `).bind(
@@ -473,6 +524,7 @@ function storedTransaction(row = {}) {
     licensePlate: normalizeLicensePlate(row.license_plate),
     vehicleExternalId: cleanString(row.orwii_vehicle_id),
     chipId: cleanString(row.fuel_chip_id),
+    ...normalizeOrwiiPerson({ driver: { id: row.orwii_person_id, name: row.orwii_person_name }, driverIdentifierValue: row.orwii_person_chip }),
     previousMatch: {
       vehicleId: cleanString(row.matched_vehicle_id),
       status: cleanString(row.match_status || "unmatched"),
@@ -485,7 +537,10 @@ function storedTransaction(row = {}) {
 async function loadStoredTransactions(db) {
   const result = await db.prepare(`
     SELECT external_id, occurred_at, fuel_type, liters, unit_price, total_price, odometer_km,
-           license_plate, orwii_vehicle_id, fuel_chip_id, matched_vehicle_id, match_status, match_method
+           license_plate, orwii_vehicle_id, fuel_chip_id, matched_vehicle_id, match_status, match_method,
+           COALESCE(json_extract(source_payload_json,'$.driver.id'),json_extract(source_payload_json,'$.driverId'),json_extract(source_payload_json,'$.driver_id')) AS orwii_person_id,
+           COALESCE(json_extract(source_payload_json,'$.driverIdentifierValue'),json_extract(source_payload_json,'$.driverChipId'),json_extract(source_payload_json,'$.driver_chip_id')) AS orwii_person_chip,
+           COALESCE(json_extract(source_payload_json,'$.driver.name'),json_extract(source_payload_json,'$.driver.fullName'),json_extract(source_payload_json,'$.driverName'),json_extract(source_payload_json,'$.driver_name')) AS orwii_person_name
     FROM fleet_orwii_fuel_transactions
     ORDER BY occurred_at DESC, external_id
   `).all();
@@ -495,7 +550,9 @@ async function loadStoredTransactions(db) {
 function matchTransactions(transactions, vehicles) {
   return transactions.map((transaction) => ({
     ...transaction,
-    match: matchFuelTransactionToVehicle(transaction, vehicles)
+    match: ["manual_confirmed", "documented_temporal", "fuel_identity_assignment"].includes(transaction.previousMatch?.method)
+      ? { ...transaction.previousMatch }
+      : matchFuelTransactionToVehicle(transaction, vehicles)
   }));
 }
 
@@ -505,6 +562,7 @@ function reconciliationStatement(db, transaction, updatedAt) {
     UPDATE fleet_orwii_fuel_transactions
     SET matched_vehicle_id = ?, match_status = ?, match_method = ?, updated_at = ?
     WHERE external_id = ?
+      AND COALESCE(match_method, '') NOT IN ('manual_confirmed','documented_temporal','fuel_identity_assignment')
       AND (
         COALESCE(matched_vehicle_id, '') <> ?
         OR COALESCE(match_status, '') <> ?
