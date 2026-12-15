@@ -223,3 +223,10 @@ test('null Modified is compared as null for an unchanged record rather than auth
  assert.equal(ctx.plan.records[0].action,'unchanged');
  await commitIsolatedVistosImportPage(db,ctx);assert.equal(stored(db,'101').source_modified,null);
 });
+
+test('corrupt journal summaries fail safely without exposing private JSON or starting another write',async t=>{
+ const db=fixture(t),ctx=await page(db);await commitIsolatedVistosImportPage(db,ctx);
+ db.sqlite.prepare("UPDATE prototype_import_pages SET summary_json='SYNTHETIC_PRIVATE_CORRUPT_JSON'").run();
+ await assert.rejects(commitIsolatedVistosImportPage(db,ctx),e=>e.code==='vistos_import_journal_conflict'&&!e.message.includes('PRIVATE'));
+ assert.equal(db.batchCalls,1);assert.equal(count(db,'prototype_import_records'),2);
+});

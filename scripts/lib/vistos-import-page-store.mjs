@@ -57,10 +57,11 @@ const journalSql='SELECT batch_id,plan_hash,page_index,row_offset,next_offset,su
 function resultFromJournal(saved,context,replayed) {
  const {plan,pageIndex,rowOffset}=context;
  if(saved.batch_id!==plan.batchId||saved.plan_hash!==plan.planHash||saved.page_index!==pageIndex
-  ||saved.row_offset!==rowOffset||saved.next_offset!==rowOffset+plan.records.length||saved.committed!==1)
+  ||saved.row_offset!==rowOffset||saved.next_offset!==rowOffset+plan.records.length||saved.committed!==1
+  ||saved.summary_json!==JSON.stringify(plan.summary))
   fail('vistos_import_journal_conflict');
  return {status:replayed?'already_committed':'committed',pageId:plan.pageId,batchId:plan.batchId,
-  nextOffset:saved.next_offset,summary:JSON.parse(saved.summary_json),
+  nextOffset:saved.next_offset,summary:{...plan.summary},
   checkpointIsCurrent:false,productionWrite:false};
 }
 async function readJournal(db,context) {
