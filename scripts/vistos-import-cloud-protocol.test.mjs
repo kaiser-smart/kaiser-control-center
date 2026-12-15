@@ -9,7 +9,7 @@ globalThis.crypto ||= webcrypto;
 function fixture(t) {
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec(readFileSync(new URL('./fixtures/vistos-import-page-store.sql',import.meta.url),'utf8'));
- sqlite.exec("CREATE TABLE isolated_protocol_control(id TEXT PRIMARY KEY,scope TEXT NOT NULL,status TEXT NOT NULL,started_at TEXT,finished_at TEXT,report_json TEXT);");
+ sqlite.exec(readFileSync(new URL('./fixtures/vistos-import-d1-control.sql',import.meta.url),'utf8'));
  const native={batchCalls:0,prepare(sql){
   const stmt=(values=[])=>({sql,values,bind(...v){return stmt(v);},
    async all(){const rows=sqlite.prepare(sql).all(...values);return {results:rows,meta:{rows_read:rows.length,rows_written:0,duration:0}};},
