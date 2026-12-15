@@ -1,4 +1,5 @@
 @import url("./ccs-fuel.css");
+@import url("./fuel-identities.css");
 :root {
   color-scheme: light;
   --kaiser-green: #75bd25;
@@ -4137,6 +4138,18 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
   background: var(--surface-strong);
   color: var(--kaiser-green-dark);
 }
+
+.fuel-pagination, .fuel-workspace-tabs, .fuel-source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.fuel-pagination > span { margin-right: auto; font-size: .85rem; }
+.fuel-pagination a { text-decoration: none; }
+.fuel-pagination button:disabled, .fuel-period:disabled { opacity: .5; cursor: default; }
+.fuel-workspace-tabs { margin: 0 0 16px; }
+.fuel-source-tabs { margin: 0 0 12px; }
 
 .fuel-kpis {
   display: grid;

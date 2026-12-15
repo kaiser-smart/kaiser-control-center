@@ -1,4 +1,5 @@
 import { ccsFuelMarkup, mountCcsFuel } from "./components/CcsFuel.js";
+import { fuelIdentityAssignmentsMarkup, mountFuelIdentityAssignments } from "./components/FuelIdentityAssignments.js";
 import { RepairModule } from "./components/RepairModule.js";
 import { isMobileViewport } from "./mobileViewport.js";
 import { fleetCalendarDate } from "./data/fleetDate.js";
@@ -2189,6 +2190,13 @@ const fleetUiState = {
 const fleetFuelState = {
   loading: false,
   loadedPeriod: "",
+  loadedKey: "",
+  loadedAt: 0,
+  requestId: 0,
+  cursor: "",
+  previousCursors: [],
+  view: "overview",
+  source: "orwii",
   period: "30d",
   analytics: null,
   error: "",
@@ -12977,6 +12985,7 @@ function fuelPeriodControls() {
           aria-pressed="${period.id === fleetFuelState.period ? "true" : "false"}"
         >${escapeHtml(period.label)}</button>
       `).join("")}
+      <button class="fuel-period" type="button" data-fuel-refresh ${fleetFuelState.loading ? "disabled" : ""}>Obnovit přehled</button>
     </div>
   `;
 }
@@ -12988,7 +12997,13 @@ function fuelStatusMarkup() {
   if (fleetFuelState.error) {
     return `<div class="fuel-data-state fuel-data-state--error" role="alert"><strong>Statistiky PHM nejsou dostupné.</strong><span>${escapeHtml(fleetFuelState.error)}</span></div>`;
   }
-  return "";
+  const freshness = fleetFuelState.analytics?.freshness;
+  if (!freshness) return "";
+  const format = value => value ? new Date(value).toLocaleString("cs-CZ", { timeZone: "Europe/Prague" }) : "zatím nedoložen";
+  const note = freshness.lastErrorCode ? `Poslední synchronizace selhala (${freshness.lastErrorCode}).` : freshness.syncInProgress ? "Synchronizace právě probíhá." : freshness.stale ? "Import nemá čerstvé potvrzení; zobrazená data mohou být starší." : "";
+  const unknown = Number(fleetFuelState.analytics?.dataQuality?.unknownDateCount || 0);
+  const identityNote = fleetFuelState.analytics?.identityAvailability?.available === false ? " Evidence potvrzených vazeb není připravená; přiřazení vozidlům zatím nelze ověřit." : "";
+  return `<div class="fuel-data-state ${note ? "fuel-data-state--error" : ""}" role="status"><strong>Poslední úspěšný import: ${escapeHtml(format(freshness.lastSuccessAt))}</strong><span>Poslední výdej: ${escapeHtml(format(freshness.lastTransactionAt))}. ${freshness.coveredFrom ? `Zkontrolované období ${escapeHtml(freshness.coveredFrom)} – ${escapeHtml(freshness.coveredTo)}.` : ""} ${escapeHtml(note)}${escapeHtml(identityNote)}${unknown ? ` ${unknown} záznamů nemá platný čas; najdete je v období Vše.` : ""}</span></div>`;
 }
 
 function fuelKpis() {
@@ -13063,7 +13078,7 @@ function currentFuelFilters() {
 }
 
 function fuelFilters() {
-  const fuelTypes = [...new Set((fleetFuelState.analytics?.recentTransactions || []).map((item) => item.fuelType || "Neuvedeno"))].sort();
+  const fuelTypes = fleetFuelState.analytics?.fuelTypes || [...new Set((fleetFuelState.analytics?.byFuelType || []).map(item => item.key))].sort();
   return `
     <div class="fuel-filters">
       <label><span>Hledat</span><input type="search" value="${escapeHtml(currentFuelFilters().search)}" placeholder="Název vozidla, SPZ, čip nebo ID" data-fuel-filter="search"></label>
@@ -13076,12 +13091,13 @@ function fuelFilters() {
 }
 
 function fuelTransactionsTable() {
-  const rows = filterOrwiiFuelTransactions(fleetFuelState.analytics?.recentTransactions || [], currentFuelFilters());
+  const rows = fleetFuelState.analytics?.recentTransactions || [];
+  const personal = hasPermission(currentUser(), "*", "*");
   if (!rows.length) return `<div class="fuel-data-state"><strong>Žádné tankování neodpovídá filtru.</strong><span>Změň období nebo filtr.</span></div>`;
   return `
     <div class="fuel-table-wrap">
       <table class="fuel-table fuel-table--transactions">
-        <thead><tr><th>Datum</th><th>SPZ</th><th>Název vozidla</th><th>Palivo</th><th>Litry</th><th>ORWII Kč/l</th><th>Hodnota ORWII</th><th>Stav</th></tr></thead>
+        <thead><tr><th>Datum</th><th>SPZ</th><th>Název vozidla</th><th>Palivo</th><th>Litry</th><th>ORWII Kč/l</th><th>Hodnota ORWII</th><th>Uložená shoda</th><th>Potvrzení vozidla</th>${personal ? "<th>Osoba / potvrzení</th>" : ""}</tr></thead>
         <tbody>${rows.map((row) => `
           <tr>
             <td>${escapeHtml(formatDateTime(row.occurredAt) || row.occurredAt || "—")}</td>
@@ -13091,11 +13107,29 @@ function fuelTransactionsTable() {
             <td>${escapeHtml(fuelLiters(row.liters))}</td>
             <td>${escapeHtml(row.unitPrice === null ? "—" : `${fuelNumber(row.unitPrice, { maximumFractionDigits: 2 })} Kč`)}</td>
             <td>${escapeHtml(fuelMoney(row.totalPrice))}</td>
-            <td><span class="fuel-match fuel-match--${escapeHtml(row.matchStatus || "unmatched")}">${escapeHtml(fuelMatchLabel(row.matchStatus))}</span></td>
+            <td><span class="fuel-match fuel-match--${escapeHtml(row.legacyMatch?.status || "unmatched")}">${escapeHtml(fuelMatchLabel(row.legacyMatch?.status))}</span></td>
+            <td>${escapeHtml(fuelIdentityStatusLabel(row.vehicleIdentity))}</td>
+            ${personal ? `<td>${escapeHtml(row.sourcePerson?.name || row.sourcePerson?.externalId || "Zdroj osobu neuvádí")}<small>${escapeHtml(fuelIdentityStatusLabel(row.personIdentity))}</small></td>` : ""}
           </tr>`).join("")}</tbody>
       </table>
     </div>
+    ${fuelPaginationMarkup()}
   `;
+}
+
+function fuelIdentityStatusLabel(identity) {
+  if (identity?.status === "matched") return `Potvrzeno: ${identity.targetId}`;
+  if (identity?.status === "ambiguous") return "Konflikt vazeb";
+  if (identity?.status === "unavailable") return "Evidence vazeb není připravená";
+  return "Čeká na potvrzení";
+}
+
+function fuelPaginationMarkup() {
+  const page = fleetFuelState.analytics?.pagination;
+  if (!page) return "";
+  const count = fleetFuelState.analytics?.recentTransactions?.length || 0;
+  const params = new URLSearchParams({ period: fleetFuelState.period, ...currentFuelFilters(), snapshot: page.snapshot || "" });
+  return `<nav class="fuel-pagination" aria-label="Stránky tankování"><span>${page.total ? page.offset + 1 : 0}–${page.offset + count} z ${page.total}</span><button type="button" class="fuel-period" data-fuel-page="previous" ${fleetFuelState.loading || !fleetFuelState.previousCursors.length ? "disabled" : ""}>Předchozí</button><button type="button" class="fuel-period" data-fuel-page="next" ${fleetFuelState.loading || !page.hasMore ? "disabled" : ""}>Další</button>${hasPermission(currentUser(), "fleet", "export") ? `<a class="fuel-period" href="/api/fleet/orwii-fuel/export?${escapeHtml(params.toString())}">Export celého výběru</a>` : ""}</nav>`;
 }
 
 function fuelAnalyticsPanel(options = {}) {
@@ -13107,7 +13141,7 @@ function fuelAnalyticsPanel(options = {}) {
         ${options.showPeriods === false ? "" : fuelPeriodControls()}
       </header>
       ${fuelStatusMarkup()}
-      ${hasData ? `<p>Souhrny za celé vybrané období; filtry níže omezují seznam tankování.</p>${fuelKpis()}${fuelCoverageNotice()}${options.showTrend ? fuelTrend() : ""}${options.showVehicles ? fuelVehicleTable() : ""}${options.showFilters || options.showTransactions ? fuelFilters() : ""}${options.showTransactions ? fuelTransactionsTable() : ""}` : ""}
+      ${hasData ? `<p>Souhrny, seznam i export používají stejné období, filtry a potvrzené časové vazby. Dny se počítají podle času v Česku. Původní uložená shoda zůstává uvedena samostatně.</p>${fuelKpis()}${fuelCoverageNotice()}${options.showTrend ? fuelTrend() : ""}${options.showVehicles ? fuelVehicleTable() : ""}${options.showFilters || options.showTransactions ? fuelFilters() : ""}${options.showTransactions ? fuelTransactionsTable() : ""}` : ""}
       <footer class="fuel-source-note">Zdroj se synchronizuje v Cloudflare každou hodinu. Otevření stránky synchronizaci nespouští. Cena je transakční hodnota CZK z ORWII, nikoli automaticky ověřený účetní pořizovací náklad PHM.</footer>
     </div>
   `;
@@ -14834,7 +14868,41 @@ function fleetTermsSection(activeId) {
   `;
 }
 
+function fuelIdentityUserScope(user) {
+  return JSON.stringify([user?.id || "", user?.role || "", user?.accessScopeVersion || ""]);
+}
+
+function mountFleetFuelWorkspace(user) {
+  const ccs = app.querySelector("[data-ccs-root]");
+  if (ccs && hasPermission(user, "ccs-fuel", "view")) void mountCcsFuel(ccs, { canManage: hasPermission(user, "*", "*"), canExport: hasPermission(user, "ccs-fuel", "export") });
+  const identities = app.querySelector("[data-fuel-identities-root]");
+  if (identities && hasPermission(user, "*", "*")) {
+    identities.dataset.fiaUserScope = fuelIdentityUserScope(user);
+    mountFuelIdentityAssignments(identities);
+  }
+}
+
+function renderFleetFuelWorkspace(markup, user) {
+  const previous = app.querySelector("[data-fuel-identities-root]");
+  const previousController = previous ? mountFuelIdentityAssignments(previous) : null;
+  app.innerHTML = markup;
+  const next = app.querySelector("[data-fuel-identities-root]");
+  // Reuse the actual mounted element on same-view background renders. Its
+  // draft, preview and uncertain-write request ID must remain in memory.
+  if (previous && next && hasPermission(user, "*", "*")
+    && previous.dataset.fiaUserScope === fuelIdentityUserScope(user)
+    && previous.dataset.fiaView === next.dataset.fiaView) next.replaceWith(previous);
+  else previousController?.destroy();
+  mountFleetFuelWorkspace(user);
+}
+
 function fleetFuelSection(activeId) {
+  const canManage = hasPermission(currentUser(), "*", "*");
+  const view = fleetFuelState.view;
+  const source = fleetFuelState.source === "ccs" && hasPermission(currentUser(), "ccs-fuel", "view") ? "ccs" : "orwii";
+  const content = view === "review" || view === "imports"
+    ? `${view === "imports" ? fuelStatusMarkup() : ""}${canManage ? fuelIdentityAssignmentsMarkup({ view: view === "review" ? "review" : "assignments" }) : '<div class="fuel-data-state"><strong>Potvrzování vazeb spravuje oprávněný správce.</strong><span>Pro přehled tankování použijte záložku Přehled.</span></div>'}`
+    : source === "ccs" ? ccsFuelMarkup() : fuelAnalyticsPanel({ title: "Seznam tankování", detail: "Přehled uložených výdejů, jejich přiřazení a čerstvosti dat.", showTrend: true, showFilters: true, showTransactions: true });
   return `
     <section class="fleet-section fleet-section--wide" id="fleet-fuel" aria-labelledby="fleet-fuel-title" ${fleetPanelAttributes("fuel", activeId)}>
       ${fleetSectionHeader(
@@ -14843,13 +14911,9 @@ function fleetFuelSection(activeId) {
         "Automatický seznam a statistiky tankování z vnitrofiremní čerpací stanice.",
         { badge: false }
       )}
-      ${fuelAnalyticsPanel({
-        title: "Seznam tankování",
-        detail: "Přehled se aktualizuje z cloudového zrcadla ORWII bez závislosti na otevření modulu.",
-        showTrend: true,
-        showFilters: true,
-        showTransactions: true
-      })}
+      <nav class="fuel-workspace-tabs" aria-label="Tankování"><button type="button" class="fuel-period ${view === "overview" ? "fuel-period--active" : ""}" data-fuel-view="overview" aria-pressed="${view === "overview"}">Přehled</button><button type="button" class="fuel-period ${view === "review" ? "fuel-period--active" : ""}" data-fuel-view="review" aria-pressed="${view === "review"}">K přiřazení</button><button type="button" class="fuel-period ${view === "imports" ? "fuel-period--active" : ""}" data-fuel-view="imports" aria-pressed="${view === "imports"}">Importy a vazby</button></nav>
+      ${view === "overview" ? `<div class="fuel-source-tabs" role="group" aria-label="Zdroj tankování"><button type="button" class="fuel-period ${source === "orwii" ? "fuel-period--active" : ""}" data-fuel-source="orwii" aria-pressed="${source === "orwii"}">Vlastní stanice · ORWII</button>${hasPermission(currentUser(), "ccs-fuel", "view") ? `<button type="button" class="fuel-period ${source === "ccs" ? "fuel-period--active" : ""}" data-fuel-source="ccs" aria-pressed="${source === "ccs"}">Čerpací stanice · CCS</button>` : ""}</div>` : ""}
+      ${content}
     </section>
   `;
 }
@@ -51837,30 +51901,73 @@ async function loadFleetTcarsDetail(vehicleId, options = {}) {
   if (renderAfter) render();
 }
 
+let fleetFuelRefreshTimer = null;
+let fleetFuelSearchTimer = null;
+function resetFuelPaging() {
+  fleetFuelState.cursor = "";
+  fleetFuelState.previousCursors = [];
+}
+function hasVisibleFuelAnalytics() {
+  return [...document.querySelectorAll(".fuel-analytics")].some(element => element.getClientRects().length > 0 && !element.closest("[hidden]"));
+}
+function scheduleFleetFuelRefresh() {
+  if (fleetFuelRefreshTimer) window.clearTimeout(fleetFuelRefreshTimer);
+  fleetFuelRefreshTimer = null;
+  if (document.visibilityState === "hidden" || !hasVisibleFuelAnalytics()) return;
+  fleetFuelRefreshTimer = window.setTimeout(() => {
+    fleetFuelRefreshTimer = null;
+    if (document.visibilityState !== "hidden" && hasVisibleFuelAnalytics()) {
+      resetFuelPaging();
+      void loadFleetFuelAnalytics({ force: true });
+    }
+  }, 60000);
+}
 async function loadFleetFuelAnalytics(options = {}) {
   const period = orwiiFuelPeriod(options.period || fleetFuelState.period).id;
   const force = Boolean(options.force);
   const renderAfter = options.renderAfter !== false;
-  if (fleetFuelState.loading) return;
   if (!hasPermission(currentUser(), "fleet", "view")) return;
-  if (!force && fleetFuelState.loadedPeriod === period && fleetFuelState.analytics) return;
+  if (period !== fleetFuelState.period) resetFuelPaging();
+  const filters = { ...currentFuelFilters() };
+  // Dashboard and vehicle cards keep their period-wide summary; table filters
+  // belong only to the visible table in the current module.
+  const tableVisible = !routeFleetVehicleId(window.location.pathname) && ["fleet", "reports", "costs"].includes(uiSystemV2ActiveModuleId(window.location.pathname));
+  const pagingScope = JSON.stringify([currentUser()?.id || "", period, uiSystemV2ActiveModuleId(window.location.pathname), tableVisible ? filters : null]);
+  if (fleetFuelState.pagingScope !== pagingScope) resetFuelPaging();
+  fleetFuelState.pagingScope = pagingScope;
+  const query = new URLSearchParams({ period, ...(tableVisible ? filters : {}), limit: "100", cursor: fleetFuelState.cursor });
+  const key = `${currentUser()?.id || ""}:${query}`;
+  if (fleetFuelState.loading && fleetFuelState.loadingKey === key) return;
+  if (!force && fleetFuelState.loadedKey === key && Date.now() - fleetFuelState.loadedAt < 60000) { scheduleFleetFuelRefresh(); return; }
+  const requestId = ++fleetFuelState.requestId;
 
   fleetFuelState.loading = true;
+  fleetFuelState.loadingKey = key;
   fleetFuelState.period = period;
   fleetFuelState.error = "";
-  if (fleetFuelState.loadedPeriod !== period) fleetFuelState.analytics = null;
+  if (fleetFuelState.loadedKey !== key) fleetFuelState.analytics = null;
   try {
-    const result = await apiJson(`/api/fleet/orwii-fuel/analytics?period=${encodeURIComponent(period)}`);
+    const result = await apiJson(`/api/fleet/orwii-fuel/analytics?${query}`, { cache: "no-store" });
+    if (requestId !== fleetFuelState.requestId) return;
     fleetFuelState.analytics = result;
     fleetFuelState.loadedPeriod = period;
   } catch (error) {
-    fleetFuelState.analytics = null;
-    fleetFuelState.loadedPeriod = "";
+    if (requestId !== fleetFuelState.requestId) return;
+    if (["orwii_snapshot_changed", "orwii_cursor_filter_changed"].includes(error?.payload?.code) && fleetFuelState.cursor) {
+      resetFuelPaging();
+      return loadFleetFuelAnalytics({ ...options, force: true });
+    }
     fleetFuelState.error = error?.payload?.error || error?.message || "Statistiky tankování se teď nepodařilo načíst.";
   } finally {
-    fleetFuelState.loading = false;
+    if (requestId === fleetFuelState.requestId) {
+      fleetFuelState.loading = false;
+      fleetFuelState.loadingKey = "";
+      fleetFuelState.loadedKey = key;
+      fleetFuelState.loadedAt = Date.now();
+      scheduleFleetFuelRefresh();
+    }
   }
-  if (renderAfter) render();
+  if (renderAfter && requestId === fleetFuelState.requestId) render();
 }
 
 async function loadVehicleTrackingAnalytics(options = {}) {
@@ -55425,7 +55532,7 @@ function renderAuthenticatedApp(user) {
     }
 
     const moduleItem = orderedModules.find((item) => item.id === "fleet");
-    app.innerHTML = fleetModulePage(moduleItem, user, { vehicleId: fleetVehicleId });
+    renderFleetFuelWorkspace(fleetModulePage(moduleItem, user, { vehicleId: fleetVehicleId }), user);
     document.title = `Detail vozidla | ${APP_NAME}`;
     void (async () => {
       await loadFleetVehicles({ renderAfter: false });
@@ -55474,8 +55581,8 @@ function renderAuthenticatedApp(user) {
 
   if (userPrimaryRoutes.has(path)) {
     const moduleItem = userPrimaryRoutes.get(path);
-    app.innerHTML = modulePage(moduleItem, user);
-    if (moduleItem.id === "ccs-fuel") void mountCcsFuel(app.querySelector("[data-ccs-root]"), { canManage: hasPermission(user, "*", "*"), canExport: hasPermission(user, "ccs-fuel", "export") });
+    if (moduleItem.id === "ccs-fuel" || moduleItem.id === "fleet") renderFleetFuelWorkspace(modulePage(moduleItem, user), user);
+    else app.innerHTML = modulePage(moduleItem, user);
     document.title = `${moduleItem.title} | ${APP_NAME}`;
 
     if (moduleItem.id === "users" && hasPermission(user, "users", "view")) {
@@ -55565,7 +55672,8 @@ function renderAuthenticatedApp(user) {
 
   if (userDashboardRoutes.has(path)) {
     const moduleItem = userDashboardRoutes.get(path);
-    app.innerHTML = modulePage(moduleItem, user, true);
+    if (moduleItem.id === "fleet") renderFleetFuelWorkspace(modulePage(moduleItem, user, true), user);
+    else app.innerHTML = modulePage(moduleItem, user, true);
     document.title = `${moduleItem.pageTitle} | ${APP_NAME}`;
     if (moduleItem.id === "absence") {
       loadEmployeeList();
@@ -59373,17 +59481,17 @@ document.addEventListener("input", (event) => {
 
   const fuelSearch = event.target.closest("[data-fuel-filter='search']");
   if (fuelSearch) {
-    const start = fuelSearch.selectionStart;
-    const end = fuelSearch.selectionEnd;
     currentFuelFilters().search = fuelSearch.value || "";
-    render();
-    requestAnimationFrame(() => {
-      const input = document.querySelector("[data-fuel-filter='search']");
-      if (input) {
-        input.focus();
-        if (start !== null && end !== null) input.setSelectionRange(start, end);
-      }
-    });
+    resetFuelPaging();
+    if (fleetFuelSearchTimer) window.clearTimeout(fleetFuelSearchTimer);
+    fleetFuelSearchTimer = window.setTimeout(() => {
+      fleetFuelSearchTimer = null;
+      const start = fuelSearch.selectionStart, end = fuelSearch.selectionEnd;
+      void loadFleetFuelAnalytics({ force: true }).then(() => {
+        const input = document.querySelector("[data-fuel-filter='search']");
+        if (input) { input.focus(); if (start !== null && end !== null) input.setSelectionRange(start, end); }
+      });
+    }, 350);
     return;
   }
 
@@ -59775,6 +59883,8 @@ document.addEventListener("change", async (event) => {
     const key = fuelFilter.dataset.fuelFilter;
     if (key === "status") currentFuelFilters().status = fuelFilter.value || "all";
     if (key === "fuelType") currentFuelFilters().fuelType = fuelFilter.value || "all";
+    resetFuelPaging();
+    void loadFleetFuelAnalytics({ force: true });
     render();
     return;
   }
@@ -60019,13 +60129,23 @@ document.addEventListener("change", async (event) => {
   }
 });
 
+document.addEventListener("fuel-identities-changed", () => {
+  // The component keeps its confirmation/readback visible. The next overview
+  // read must recompute current temporal assignments instead of reusing cache.
+  resetFuelPaging();
+  fleetFuelState.loadedAt = 0;
+});
+
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
+    if (hasVisibleFuelAnalytics()) { resetFuelPaging(); void loadFleetFuelAnalytics({ force: true }); }
     syncAiVoiceWakeLock({ renderAfter: true });
     if (vehicleTrackingAutoRefreshActive()) {
       void refreshVehicleTrackingOperationalData({ preserveCamera: true }).finally(scheduleVehicleTrackingAutoRefresh);
     }
   } else {
+    if (fleetFuelRefreshTimer) window.clearTimeout(fleetFuelRefreshTimer);
+    fleetFuelRefreshTimer = null;
     resetVehicleTrackingAutoRefreshTimer();
   }
 });
@@ -60352,6 +60472,39 @@ document.addEventListener("click", async (event) => {
     const fuelLoading = loadFleetFuelAnalytics({ period: fuelPeriodButton.dataset.fuelPeriod || "30d" });
     render();
     await fuelLoading;
+    return;
+  }
+
+  const fuelRefreshButton = event.target.closest("[data-fuel-refresh]");
+  if (fuelRefreshButton) {
+    event.preventDefault(); resetFuelPaging();
+    await loadFleetFuelAnalytics({ force: true });
+    return;
+  }
+  const fuelViewButton = event.target.closest("[data-fuel-view]");
+  if (fuelViewButton) {
+    event.preventDefault();
+    if (["overview", "review", "imports"].includes(fuelViewButton.dataset.fuelView)) fleetFuelState.view = fuelViewButton.dataset.fuelView;
+    render(); return;
+  }
+  const fuelSourceButton = event.target.closest("[data-fuel-source]");
+  if (fuelSourceButton) {
+    event.preventDefault();
+    if (["orwii", "ccs"].includes(fuelSourceButton.dataset.fuelSource)) fleetFuelState.source = fuelSourceButton.dataset.fuelSource;
+    fleetFuelState.view = "overview";
+    render(); return;
+  }
+  const fuelPageButton = event.target.closest("[data-fuel-page]");
+  if (fuelPageButton) {
+    event.preventDefault();
+    if (fleetFuelState.loading) return;
+    if (fuelPageButton.dataset.fuelPage === "next" && fleetFuelState.analytics?.pagination?.nextCursor) {
+      fleetFuelState.previousCursors.push(fleetFuelState.cursor);
+      fleetFuelState.cursor = fleetFuelState.analytics.pagination.nextCursor;
+    } else if (fuelPageButton.dataset.fuelPage === "previous" && fleetFuelState.previousCursors.length) {
+      fleetFuelState.cursor = fleetFuelState.previousCursors.pop();
+    } else return;
+    const loading = loadFleetFuelAnalytics({ force: true }); render(); await loading;
     return;
   }
 
