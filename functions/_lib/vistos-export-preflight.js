@@ -48,6 +48,7 @@ function issueCollector(maxIssues) {
   const issues = [], counts = { error: 0, warning: 0 }, codes = Object.create(null);
   return {
     issues, counts, codes,
+    clear() { issues.length = 0; counts.error = 0; counts.warning = 0; for (const key of Object.keys(codes)) delete codes[key]; },
     add(severity, code, location = {}) {
       counts[severity] += 1;
       codes[code] = (codes[code] || 0) + 1;
@@ -350,6 +351,10 @@ async function exportAuditHash(payload, contract) {
       timeZoneVerified: contract?.timeZoneVerified === true } });
 }
 
+export function isVistosExportFooter(cells) {
+  return Array.isArray(cells) && typeof cells[0] === 'string' && FOOTER.test(cells[0].trim()) && cells.slice(1).every(isBlank);
+}
+
 export async function preflightVistosExport(payload, contract, options = {}) {
   const limits = safeLimits(options), collector = issueCollector(limits.maxIssues);
   const entity = typeof payload?.entity === 'string' ? payload.entity : '';
@@ -420,6 +425,10 @@ export async function preflightVistosExport(payload, contract, options = {}) {
   if (!modifiedField || !mappedKeys.has(modifiedField.key)) collector.add('warning', 'source_modified_column_missing');
   if (collector.counts.error) return finish();
 
+  // Internal file-validator phases. Legacy callers keep complete-slice behavior.
+  if (options.phase === 'header') return { ...finish(), headerValid: true };
+  if (options.phase === 'rows') collector.clear();
+
   const identities = new Map(), duplicateRows = new Set(), rowStates = new Map(), ranges = new Map(), currencyCounts = new Map();
   let lastNonempty = -1;
   for (let index = payload.rows.length - 1; index >= 0; index -= 1) {
@@ -434,7 +443,7 @@ export async function preflightVistosExport(payload, contract, options = {}) {
     const cells = rowCells(payload.rows[index], payload.columns, collector, rowNumber);
     if (!cells) { result.summary.dataRows += 1; rowStates.set(rowNumber, { invalid: true }); continue; }
     if (cells.every(isBlank)) { result.summary.emptyRowsSkipped += 1; continue; }
-    if (index === lastNonempty && typeof cells[0] === 'string' && FOOTER.test(cells[0].trim()) && cells.slice(1).every(isBlank)) {
+    if (options.recognizeFooter !== false && index === lastNonempty && isVistosExportFooter(cells)) {
       result.summary.footerRowsSkipped += 1;
       continue;
     }
@@ -503,7 +512,7 @@ export async function preflightVistosExport(payload, contract, options = {}) {
     completeSnapshotVerified: false, shortCreatedWindow,
     basis: createdRange ? { field: created.key, min: createdRange.min, max: createdRange.max, spanDays: createdRange.spanDays } : null,
   };
-  if (shortCreatedWindow) collector.add('warning', 'short_created_window_completeness_unverified');
+  if (options.phase !== 'rows' && shortCreatedWindow) collector.add('warning', 'short_created_window_completeness_unverified');
   if (declared === 'full') collector.add('warning', 'full_scope_requires_api_reconciliation');
   if (payload.exportedAt !== undefined) {
     const exported = parseVistosExportDate(payload.exportedAt, { type: 'datetime' }, contract);

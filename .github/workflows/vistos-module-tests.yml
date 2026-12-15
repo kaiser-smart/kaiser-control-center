@@ -16,6 +16,8 @@ on:
       - 'scripts/vistos-module-*.mjs'
       - 'scripts/vistos-import-preview.test.mjs'
       - 'scripts/vistos-export-preflight.test.mjs'
+      - 'scripts/vistos-file-validator*.test.mjs'
+      - 'package.json'
       - 'scripts/build.mjs'
       - 'scripts/receivables-ui-source.mjs'
       - 'patches/receivables-current-finance.patch'
@@ -59,6 +61,31 @@ jobs:
         env:
           VISTOS_MODULE_TEST_OUTPUT: ${{ runner.temp }}/vistos-module-ui-proof
         run: node scripts/vistos-module-browser.test.mjs
+      - name: Pinned CSV reader fixture
+        uses: actions/checkout@v4
+        with:
+          ref: b6b0de6e7f92bba0b86bd429b9d8978943e68a7f
+          path: ci-reader-fixtures/csv
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /functions/_lib/vistos-csv-reader.js
+      - name: Pinned XLSX reader fixture
+        uses: actions/checkout@v4
+        with:
+          ref: 0dc5efde89cf9d99f61da2e12e045399092faa36
+          path: ci-reader-fixtures/xlsx
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /functions/_lib/vistos-xlsx-reader.js
+            /functions/_lib/vistos-xlsx-xml.js
+            /functions/_lib/vistos-xlsx-zip.js
+      - name: Whole-file validation with immutable prepared decoders
+        env:
+          VISTOS_CSV_FIXTURE_ROOT: ${{ github.workspace }}/ci-reader-fixtures/csv
+          VISTOS_XLSX_FIXTURE_ROOT: ${{ github.workspace }}/ci-reader-fixtures/xlsx
+        run: node --test scripts/vistos-file-validator-integration.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
