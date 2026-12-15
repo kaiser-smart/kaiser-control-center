@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "branch": "codex/kai-35-style-source-transport",
+  "baseCommit": "8ab1227bc51566c26f11ae8ca27cf3152c113ccc",
+  "commitMessagePrefix": "KAI-35: transport verified sources",
+  "patchSha256": "36b6a59566528c73dc82718f977e5c65cf7a8c274ea7ef6b00ee76fbc334d5fa",
+  "files": [
+    {
+      "path": "src/styles.css",
+      "baseSha256": "112427c4b3a22ccf45be8990571d25afba6e1bdf6621aed95bef35d531a3a56e",
+      "baseBytes": 1214040,
+      "targetSha256": "6f65db90f46379002195780b8958f40e028701abe565eabd6ec12c88a5a1153f",
+      "targetBytes": 1214452
+    }
+  ],
+  "patchFormat": "git-binary-delta"
+}
