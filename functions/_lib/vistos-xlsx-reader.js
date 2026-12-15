@@ -140,8 +140,9 @@ function* worksheet(bytes,shared,cellStyles,limits,fail,location){
    if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw.trim()))fail('cell_number_invalid');
    kind='number';value=raw;
   }
+  const effectiveStyleIndex=cell.styleIndex??(cellStyles.length?0:null);
   return {address:cell.address,type:kind,sourceType:type||'n',raw:cell.hasValue?raw:null,value,
-   styleIndex:cell.styleIndex,...(cell.styleIndex!==null?cellStyles[cell.styleIndex]:{})};
+   styleIndex:cell.styleIndex,effectiveStyleIndex,...(effectiveStyleIndex!==null?cellStyles[effectiveStyleIndex]:{})};
  };
  for(const e of events(bytes,'worksheet',MAIN,limits,fail)){
   if(e.type==='start'){
@@ -155,8 +156,8 @@ function* worksheet(bytes,shared,cellStyles,limits,fail,location){
    if(e.name==='row'){
     if(e.path!=='worksheet/sheetData/row'||row)fail('row_structure_invalid');
     const number=integer(attr(e,'r'),1048576,fail);if(number<=lastRow)fail('row_order_invalid');
-    if(++rows>limits.maxRows)fail('row_limit');
     location.rowNumber=number;delete location.cellAddress;
+    if(++rows>limits.maxRows)fail('row_limit');
     row={rowNumber:number,hidden:boolean(attr(e,'hidden'),fail),cells:[]};rowChars=0;lastColumn=0;lastRow=number;
     if(attr(e,'s')!==undefined)fail('row_style_unsupported');
    }
@@ -164,6 +165,7 @@ function* worksheet(bytes,shared,cellStyles,limits,fail,location){
     if(e.path!=='worksheet/sheetData/row/c'||!row||cell)fail('cell_structure_invalid');
     const address=attr(e,'r'),match=/^([A-Z]{1,3})([1-9]\d*)$/.exec(address||'');
     if(!match||Number(match[2])!==row.rowNumber)fail('cell_address_invalid');
+    location.cellAddress=address;
     let column=0;for(const c of match[1])column=column*26+c.charCodeAt(0)-64;
     if(column<=lastColumn||column>limits.maxColumns)fail('cell_column_invalid');lastColumn=column;
     const sourceType=attr(e,'t')||'n';if(!['n','s','inlineStr','str','b','e','d'].includes(sourceType))fail('cell_type_unsupported');

@@ -41,7 +41,7 @@ export function* xlsxXml(bytes,limits,fail){
    const event=text(s);if(event)yield event;at=stop;continue;
   }
   if(xml.startsWith('<!--',at)){
-   const end=xml.indexOf('-->',at+4);if(end<0||xml.slice(at+4,end).includes('--'))error();at=end+3;continue;
+   const end=xml.indexOf('-->',at+4);if(end<0||xml.slice(at+4,end).includes('--')||xml.slice(at+4,end).endsWith('-'))error();at=end+3;continue;
   }
   if(xml.startsWith('<![CDATA[',at)){
    const end=xml.indexOf(']]>',at+9);if(end<0||!stack.length)error();
@@ -50,7 +50,7 @@ export function* xlsxXml(bytes,limits,fail){
   if(xml.startsWith('<?',at)){
    const end=xml.indexOf('?>',at+2);if(at!==0||end<0||!/^<\?xml[ \t\n]/.test(xml.slice(at,end)))fail('xml_instruction_unsupported');
    const a=attributes(xml.slice(at+5,end)),m=Object.fromEntries(a);
-   if(m.version!=='1.0'||m.encoding&&m.encoding.toLowerCase()!=='utf-8'||m.standalone&&!['yes','no'].includes(m.standalone)
+   if(a[0]?.[0]!=='version'||a.findIndex(([k])=>k==='standalone')!==-1&&a.at(-1)[0]!=='standalone'||m.version!=='1.0'||m.encoding&&m.encoding.toLowerCase()!=='utf-8'||m.standalone&&!['yes','no'].includes(m.standalone)
     ||a.some(([k])=>!['version','encoding','standalone'].includes(k)))fail('xml_encoding_unsupported');
    at=end+2;continue;
   }
@@ -69,7 +69,7 @@ export function* xlsxXml(bytes,limits,fail){
   const q=m[1],a=attributes(inside.slice(q.length)),ns={...(stack.at(-1)?.ns||{xml:XML_NS})};
   for(const [key,value] of a)if(key==='xmlns'||key.startsWith('xmlns:')){
    const prefix=key==='xmlns'?'':key.slice(6);
-   if(prefix==='xmlns'||prefix==='xml'&&value!==XML_NS||prefix!==''&&!value)error();ns[prefix]=value;
+   if(prefix==='xmlns'||prefix==='xml'&&value!==XML_NS||prefix!=='xml'&&value===XML_NS||value==='http://www.w3.org/2000/xmlns/'||prefix!==''&&!value)error();ns[prefix]=value;
   }
   const expand=(qname,isAttribute=false)=>{
    const parts=qname.split(':'),prefix=parts.length===2?parts[0]:'',local=parts.at(-1);

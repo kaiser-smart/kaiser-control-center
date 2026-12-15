@@ -248,3 +248,34 @@ test('unindexed prelude/padding cannot hide extra ZIP payload',async()=>{
  }
  await reject(b,'zip_overlap_or_gap');
 });
+
+for(const malformed of [
+ '<worksheet xmlns="'+M+'"><sheetData/><!--bad---></worksheet>',
+ '<?xml encoding="UTF-8" version="1.0"?><worksheet xmlns="'+M+'"><sheetData/></worksheet>',
+ '<worksheet xmlns="'+M+'" xmlns:p="http://www.w3.org/XML/1998/namespace"><sheetData/></worksheet>',
+ '<worksheet xmlns="'+M+'"><sheetData/><x:foo xmlns:x="http://www.w3.org/2000/xmlns/"/></worksheet>',
+ '<worksheet xmlns="'+M+'"><sheetData\u00a0/></worksheet>'
+])test('malformed comment, declaration, reserved namespace or markup whitespace is rejected',async()=>{
+ await reject(zip(parts({sheetBody:malformed})));
+});
+test('omitted style uses effective default zero while preserving the original absence',async()=>{
+ const p=parts({sheetBody:sheet(row(1,number('A1','60.25'))),
+  styles:xml('styleSheet','<cellXfs count="1"><xf numFmtId="14"/></cellXfs>')});
+ const r=await collect(zip(p)),cell=r.rows[0].cells[0];
+ assert.equal(cell.styleIndex,null);assert.equal(cell.effectiveStyleIndex,0);
+ assert.equal(cell.numberFormatId,14);assert.equal(cell.value,'60.25');
+});
+test('row limit diagnostics identify the offending actual Excel row',async()=>{
+ await assert.rejects(collect(zip(parts({sheetBody:sheet(row(2,'')+row(99,''))})),{limits:{maxRows:1}}),
+  e=>e.code==='vistos_xlsx_row_limit'&&e.rowNumber===99);
+});
+test('exact 8 MiB selected XML part parses and one-byte oversize is rejected explicitly',async()=>{
+ const prefix='<worksheet xmlns="'+M+'"><sheetData>'+row(1,number('A1','123.4500'))+'</sheetData><!--';
+ const suffix='--></worksheet>',target=VISTOS_XLSX_LIMITS.maxPartBytes;
+ const padding='X'.repeat(target-enc(prefix).length-enc(suffix).length);
+ const sheetBody=prefix+padding+suffix;
+ assert.equal(enc(sheetBody).length,8388608);
+ const r=await collect(zip(parts({sheetBody})));
+ assert.equal(r.rows[0].cells[0].value,'123.4500');assert.equal(r.complete.parseComplete,true);
+ await reject(zip(parts({sheetBody:prefix+padding+'X'+suffix})),'zip_expansion_limit');
+});

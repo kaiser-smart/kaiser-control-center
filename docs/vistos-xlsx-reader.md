@@ -80,7 +80,9 @@ leading zeroes; they never pass through JavaScript Number. Date serial 60 is
 preserved, and no host time zone or date conversion is applied.
 
 Each cell retains address, sourceType, logical type, raw value text, decoded value
-and explicit style information. Shared-string raw text remains its source index.
+and explicit style information, plus effective style zero when the source omits a
+cell style and a style table is present. Styled rows/columns are unsupported,
+so that default cannot hide row/column inheritance. Shared-string raw text remains its source index.
 Boolean values have a Boolean decoded value and original 0/1 raw text. Explicit
 date strings and Excel error cells are typed and retained, not certified as
 business-valid dates/amounts. No formatted display value is generated.
@@ -132,3 +134,7 @@ References consulted:
 - https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
 - https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/how-to-retrieve-the-values-of-cells-in-a-spreadsheet
 - https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/working-with-the-shared-string-table
+
+The synthetic CI suite also exercises an actual selected XML part of exactly
+8,388,608 bytes and rejects a one-byte-larger part. This validates the declared
+part boundary, not production throughput or a Workers memory benchmark.
