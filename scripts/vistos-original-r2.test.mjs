@@ -15,7 +15,7 @@ function memoryBucket() {
    if(options.onlyIf?.etagDoesNotMatch==='*'&&old)return null;
    if(options.onlyIf?.etagMatches&&old?.etag!==options.onlyIf.etagMatches)return null;
    const o={key,bytes,etag:hash,size:bytes.byteLength,customMetadata:structuredClone(options.customMetadata||{}),
-    checksums:{sha256:await crypto.subtle.digest('SHA-256',bytes)}};
+    checksums:{sha256:Uint8Array.from(hash.match(/../g),v=>parseInt(v,16)).buffer}};
    objects.set(key,o);return{...o};
   },
   async get(key) {

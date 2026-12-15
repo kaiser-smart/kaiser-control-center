@@ -1,0 +1,46 @@
+{
+  "version": "vistos-original-r2-proof-v1",
+  "date": "2026-12-15",
+  "sourceCommit": "c38965b837b04cbb24a6b73b51fbefbf9a2d6d46",
+  "synthetic": true,
+  "productionVerified": false,
+  "ci": {
+    "moduleTests": 133,
+    "passed": 133,
+    "failed": 0,
+    "portableCases": 17,
+    "backend": "memory-ci",
+    "largeSyntheticBytes": 17901556,
+    "workflowRuns": [
+      49545971987,
+      49545971910,
+      49545971883,
+      49545971884,
+      49545971915,
+      49545971914
+    ],
+    "conclusion": "success"
+  },
+  "provider": {
+    "status": "blocked_before_worker_upload",
+    "casesExecuted": 0,
+    "reason": "Automatic approval review requires explicit authorization to upload internal code to the specified Cloudflare account",
+    "accountId": "3b25838c1e15dbfe5f3ac0c273826576"
+  },
+  "cleanup": {
+    "bucket": "codex-kai32-proof-df80f0be",
+    "bucketEmptyBeforeDelete": true,
+    "bucketDeleted": true,
+    "bucketGetAfterDelete": 404,
+    "worker": "codex-kai32-r2-f431accb",
+    "workerGet": 404,
+    "cronAdded": false
+  },
+  "limitations": {
+    "fileLimitBytes": 20000000,
+    "bufferedUpload": true,
+    "formatVerified": false,
+    "coverageVerified": false,
+    "importReady": false
+  }
+}

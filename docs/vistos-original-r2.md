@@ -47,7 +47,10 @@ source-count confirmation, API checkpoint advance or business writes are added.
 
 ## Cloud verification boundary
 
-The portable 17-case suite is run in CI and in a new private R2 bucket bound to
+The portable 17-case suite passes in GitHub Actions CI using a memory R2 adapter.
+The real R2 run is pending explicit approval after automatic approval review
+rejected the temporary Worker upload. No R2 test cases have run yet.
+The intended provider check runs the same suite in a new private R2 bucket bound to
 a temporary, non-public scheduled Worker. A uniquely scoped control object uses
 an ETag-conditional claim; completed/running states cannot replay the suite.
 The only bindings are that new R2 bucket and non-secret scope/run identifiers.
@@ -62,3 +65,17 @@ Never apply fixture corruption or cleanup to an existing application bucket.
 
 Provider reference:
 https://developers.cloudflare.com/r2/api/workers/workers-api-reference/
+
+## Current evidence (2026-12-15)
+
+Source commit c38965b837b04cbb24a6b73b51fbefbf9a2d6d46 passed all six
+PR workflows, including 133 module tests and the portable 17-case suite in CI.
+The CI adapter was subsequently tightened to keep its conditional check and
+write synchronous after hashing; the new head must pass CI again.
+
+The upload to Cloudflare account 3b25838c1e15dbfe5f3ac0c273826576 was rejected
+before Worker creation. The prepared temporary EU bucket
+codex-kai32-proof-df80f0be was confirmed empty, deleted, then GET returned 404.
+Worker codex-kai32-r2-f431accb was also confirmed absent (404). No cron was added.
+KAI-32 remains open until the real provider verification passes; KAI-21 remains
+open for the remaining import work and Radim's production decision.
