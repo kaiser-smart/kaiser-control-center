@@ -13,6 +13,8 @@ import { decodeSourceFields, normalizeSourceRecord, discloseFields, fieldValues 
 import { numericId, sourceTime, referenceIds } from './vistos-values.js';
 import { getVistosPage, getVistosById, loginVistosExecute } from './vistos-execute-client.js';
 
+export const VISTOS_DETAIL_PAGE_LIMIT=20;
+
 export function integrationDb(env) { return createVistosIntegrationDatabase(env); }
 export function integrationError(code,status=409) { return Object.assign(new Error(code),{code,status}); }
 export async function loadIntegrationContract(db, installation) {
@@ -82,7 +84,7 @@ export async function syncVistosBatch(env,{installation,entity,mode='initial_bac
   }
   if(mode==='delta'&&!rules.modifiedFilterVerified) throw integrationError('vistos_delta_filter_unverified',503);
   if(rules.detailOnImport&&!rules.detailVerified)throw integrationError('vistos_detail_contract_unverified',503);
-  pageSize=Math.max(1,Math.min(rules.detailOnImport?20:100,Math.trunc(pageSize)||100));
+  pageSize=Math.max(1,Math.min(rules.detailOnImport?VISTOS_DETAIL_PAGE_LIMIT:100,Math.trunc(pageSize)||100));
   const resource=`${installation}:${entity}`,owner=crypto.randomUUID(),expires=new Date(Date.parse(now)+120000).toISOString();
   const claim=await db.prepare(`INSERT INTO vistos_sync_entity_locks(resource,owner,expires_at) VALUES(?,?,?)
     ON CONFLICT(resource) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at WHERE expires_at<?`).bind(resource,owner,expires,now).run();
