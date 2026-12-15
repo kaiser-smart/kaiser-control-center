@@ -172,48 +172,6 @@ async function confirm(page) {
   await page.locator('[data-fia-success]').waitFor({ state: 'visible' });
   assert.match(await page.locator('[data-fia-success]').textContent(), /ověřené|novější změnu/);
 }
-async function probeSelectOverflow(page) {
-  return page.evaluate(async () => {
-    const select = document.querySelector('[data-fia-form] [name="targetId"]'), label = select.closest('label');
-    const originalFocus = document.activeElement, originals = [label, select].map(node => node.getAttribute('style'));
-    const box = node => {
-      const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
-      return { width: rect.width, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
-        clientWidth: node.clientWidth, scrollWidth: node.scrollWidth, display: style.display, columns: style.gridTemplateColumns,
-        overflowX: style.overflowX, appearance: style.appearance };
-    };
-    const settled = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const results = [];
-    for (const variant of ['unchanged', 'block-label', 'flex-label', 'appearance-none', 'padded-select-wrapper', 'paint-contained-label']) {
-      let wrapper = null;
-      try {
-        if (variant === 'block-label') label.style.display = 'block';
-        if (variant === 'flex-label') Object.assign(label.style, { display: 'flex', flexDirection: 'column', alignItems: 'stretch' });
-        if (variant === 'appearance-none') { select.style.appearance = 'none'; select.style.webkitAppearance = 'none'; }
-        if (variant === 'padded-select-wrapper') {
-          wrapper = document.createElement('span');
-          wrapper.style.cssText = 'display:block;overflow:hidden;padding:6px;margin:-6px';
-          select.replaceWith(wrapper); wrapper.append(select);
-        }
-        if (variant === 'paint-contained-label') label.style.contain = 'paint';
-        await settled();
-        const beforeFocus = { documentWidth: document.documentElement.scrollWidth, label: box(label), select: box(select), wrapper: wrapper && box(wrapper) };
-        select.focus({ preventScroll: true }); await settled();
-        const style = getComputedStyle(select), rect = select.getBoundingClientRect();
-        const outline = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-        const clip = wrapper || (variant === 'paint-contained-label' ? label : null), clipRect = clip?.getBoundingClientRect();
-        results.push({ variant, beforeFocus, documentWidth: document.documentElement.scrollWidth, label: box(label), select: box(select), wrapper: wrapper && box(wrapper),
-          focus: { active: document.activeElement === select, visible: select.matches(':focus-visible'), outlineWidth: style.outlineWidth, outlineOffset: style.outlineOffset,
-            outlineInsideClip: clipRect ? rect.left - outline >= clipRect.left && rect.right + outline <= clipRect.right && rect.top - outline >= clipRect.top && rect.bottom + outline <= clipRect.bottom : null } });
-      } finally {
-        if (wrapper) { wrapper.replaceWith(select); }
-        [label, select].forEach((node, index) => originals[index] == null ? node.removeAttribute('style') : node.setAttribute('style', originals[index]));
-        originalFocus?.focus({ preventScroll: true }); await settled();
-      }
-    }
-    return results;
-  });
-}
 async function assertFitsViewport(page, width, phase) {
   const geometry = await page.evaluate(() => {
     const viewport = innerWidth;
@@ -233,9 +191,6 @@ async function assertFitsViewport(page, width, phase) {
     const name = `${phase.toLowerCase()}-${width}-overflow`;
     await writeFile(path.join(output, `${name}.json`), JSON.stringify(geometry, null, 2));
     await page.screenshot({ path: path.join(output, `${name}.png`), fullPage: true });
-    const probes = await probeSelectOverflow(page);
-    await writeFile(path.join(output, `${name}-probes.json`), JSON.stringify(probes, null, 2));
-    console.error(`Identity overflow probes: ${JSON.stringify(probes)}`);
   }
   assert.equal(fits, true, `${phase} must fit ${width}px: ${JSON.stringify(geometry)}`);
 }

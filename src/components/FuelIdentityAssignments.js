@@ -75,7 +75,7 @@ export function fuelIdentityAssignmentsMarkup({ view = 'assignments' } = {}) {
           <label>Zdrojový identifikátor<select name="system"></select></label>
           <label><span data-fia-key-label>Hodnota identifikátoru</span><input name="externalKey" type="text" maxlength="160" required spellcheck="false" placeholder="Přesné ID nebo číslo čipu"></label>
           <label>Najít cílový záznam<input name="targetSearch" type="search" maxlength="160" placeholder="SPZ, název, jméno nebo ID"></label>
-          <label><span data-fia-target-label>Vozidlo z evidence Vistos</span><select name="targetId" required><option value="">Vyberte záznam</option></select></label>
+          <label class="fia-target-field"><span data-fia-target-label>Vozidlo z evidence Vistos</span><select name="targetId" required><option value="">Vyberte záznam</option></select></label>
           <p class="fia-account fia-full">Účet zdroje: <output data-fia-account>—</output><small>Účet se přebírá z ověřeného nastavení zdroje.</small></p>
         </div>
         <div class="fia-edit-summary" data-fia-edit-summary hidden></div>
