@@ -210,3 +210,14 @@ test('a footer-looking XLSX date cell cannot be silently reclassified as a strin
   {rowNumber:3,cells:[{address:'A3',type:'date',value:footer[0],raw:footer[0]}]}];
  const r=await xrun(xlsxEvents(rows));assert.equal(r.validationPassed,false);assert.equal(r.summary.footerRows,0);
 });
+
+test('equivalent position metadata with reordered keys does not masquerade as a changed header',async()=>{
+ const e=csvEvents([data(1),data(2)],{pageRows:1});
+ e[1].header={endLine:1,startLine:1,recordNumber:1};
+ e.at(-1).header={startLine:1,recordNumber:1,endLine:1};
+ const r=await run(e);assert.equal(r.validationPassed,true);
+});
+test('a narrow source column cap permits a wider trusted optional schema',async()=>{
+ const r=await run(csvEvents([['1'],['2']],{columns:['Id'],pageRows:1}),{limits:{maxColumns:1}});
+ assert.equal(r.validationPassed,true);assert.equal(r.summary.uniqueSourceIds,2);
+});

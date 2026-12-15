@@ -69,8 +69,8 @@ export async function validateVistosFile(source,options,runtimeSchema) {
  }
  async function header(cells,p){
   if(!Array.isArray(cells)||!cells.length||cells.length>limits.maxColumns||cells.some(c=>typeof c!=='string'||c.length>limits.maxCellChars))fail('file_header_invalid');
-  if(columns!==null){if(!same(cells,columns)||!same(p,headerPosition))fail('file_header_changed');return;}
-  columns=[...cells];headerPosition={...p};
+  if(columns!==null){if(!same(cells,columns)||!same(position(p),headerPosition))fail('file_header_changed');return;}
+  columns=[...cells];headerPosition=position(p);
   const checked=await preflightVistosExport({entity:cfg.entity,columns,rows:[]},schema,{phase:'header',maxIssues:1024,maxColumns:limits.maxColumns});
   merge(checked);
   if(checked.headerValid!==true)fail('file_header_invalid');
