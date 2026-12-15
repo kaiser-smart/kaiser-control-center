@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +10,7 @@ const browserEngine = process.env.BROWSER_ENGINE || "chromium";
 if (!["chromium", "webkit"].includes(browserEngine)) throw new Error("Unsupported BROWSER_ENGINE");
 const engine = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright")[browserEngine];
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
+const output = process.env.FUEL_IDENTITIES_TEST_OUTPUT || `/tmp/fuel-ui-proof-${browserEngine}`;
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webp": "image/webp", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".webmanifest": "application/manifest+json" };
 const server = createServer(async (request, response) => {
   if (request.method !== "GET") { response.writeHead(405); response.end(); return; }
@@ -28,9 +29,16 @@ const browser = await engine.launch({ headless: true, ...(browserEngine === "chr
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: "block" });
 const page = await context.newPage(); page.setDefaultTimeout(12000);
 await page.clock.install();
-const scriptErrors = [], requests = [];
+// Costs keeps its own hidden fuel summary mounted. Every fuel action/assertion
+// belongs to this exact active panel, not the first matching page-wide control.
+const fuelSelector = '#fleet-fuel:not([hidden])';
+const fuel = page.locator(fuelSelector);
+const waitForFuelText = (selector, text) => page.waitForFunction(({ scope, selector, text }) => document.querySelector(scope)?.querySelector(selector)?.textContent.includes(text), { scope: fuelSelector, selector, text });
+const scriptErrors = [], requests = [], requestFailures = [];
+let phase = 'open fuel overview';
 let fail = false, delayNextAnalytics = false, releaseAnalytics = null;
 page.on("pageerror", error => scriptErrors.push(error.message));
+page.on("requestfailed", request => requestFailures.push({ url: request.url(), method: request.method(), error: request.failure()?.errorText }));
 await page.route("**/*", route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
 await page.route("**/api/**", route => route.fulfill({ json: new URL(route.request().url()).pathname === "/api/me"
   ? { user: { id: "synthetic-fuel-browser-admin", name: "Syntetický správce", email: "synthetic@example.test", role: "admin", active: true, status: "active", accessScopeVersion: "synthetic-fuel-scope-v1" }, sessionExpiresAt: Date.now() + 3600000 }
@@ -71,69 +79,106 @@ await page.route("**/api/ccs*", route => {
 
 try {
   await page.goto(url + "/vozovy-park");
-  await page.waitForSelector(".app-shell");
-  await page.locator('[data-fleet-tab="fuel"]').click();
-  await page.waitForSelector(".fuel-table--transactions tbody tr");
-  assert.equal(await page.locator(".fuel-table--transactions tbody tr").count(), 100);
-  assert.match(await page.locator(".fuel-pagination").innerText(), /1–100 z 203/);
-  assert.match(await page.locator("#fleet-fuel").innerText(), /Poslední úspěšný import/);
-  await page.locator('[data-fuel-page="next"]').click();
-  await page.waitForFunction(() => document.querySelector(".fuel-pagination")?.textContent.includes("101–200"));
-  await page.locator('[data-fuel-page="previous"]').click();
-  await page.waitForFunction(() => document.querySelector(".fuel-pagination")?.textContent.includes("1–100"));
+  await page.locator(".app-shell.fleet-page").waitFor({ state: "visible" });
+  await page.locator('.fleet-tabs [data-fleet-tab="fuel"]').click();
+  await fuel.waitFor({ state: "visible" });
+  await fuel.locator(".fuel-table--transactions").waitFor({ state: "visible" });
+  assert.equal(await fuel.locator(".fuel-table--transactions tbody tr").count(), 100);
+  assert.match(await fuel.locator(".fuel-pagination").innerText(), /1–100 z 203/);
+  assert.match(await fuel.innerText(), /Poslední úspěšný import/);
+  phase = 'pagination';
+  await fuel.locator('[data-fuel-page="next"]').click();
+  await waitForFuelText(".fuel-pagination", "101–200");
+  await fuel.locator('[data-fuel-page="previous"]').click();
+  await waitForFuelText(".fuel-pagination", "1–100");
+  phase = 'refresh, filter and export link';
   const before = requests.length;
-  await page.locator('[data-fuel-refresh]').click();
-  await page.waitForFunction(() => document.querySelector(".fuel-table--transactions tbody tr"));
+  const refreshed = page.waitForResponse(response => response.url().includes("/api/fleet/orwii-fuel/analytics?"));
+  await fuel.locator('[data-fuel-refresh]').click();
+  await refreshed;
+  await fuel.locator(".fuel-table--transactions").waitFor({ state: "visible" });
   assert.ok(requests.length > before);
-  await page.locator('[data-fuel-filter="search"]').fill("Žlutý test");
-  await page.waitForFunction(() => document.querySelector(".fuel-pagination")?.textContent.includes("1–1 z 1"));
+  await fuel.locator('[data-fuel-filter="search"]').fill("Žlutý test");
+  await waitForFuelText(".fuel-pagination", "1–1 z 1");
   assert.equal(requests.at(-1).search, "Žlutý test");
-  assert.match(await page.locator('.fuel-pagination a').getAttribute("href"), /search=%C5%BDlut%C3%BD/);
-  assert.match(await page.locator('.fuel-pagination a').getAttribute("href"), /snapshot=a{64}/);
+  assert.match(await fuel.locator('.fuel-pagination a').getAttribute("href"), /search=%C5%BDlut%C3%BD/);
+  assert.match(await fuel.locator('.fuel-pagination a').getAttribute("href"), /snapshot=a{64}/);
+  phase = 'failed refresh and recovery';
   fail = true;
-  await page.locator('[data-fuel-refresh]').click();
-  await page.waitForSelector(".fuel-data-state--error");
-  assert.match(await page.locator(".fuel-data-state--error").innerText(), /Syntetický výpadek/);
-  assert.equal(await page.locator(".fuel-table--transactions tbody tr").count(), 1);
+  await fuel.locator('[data-fuel-refresh]').click();
+  await fuel.locator(".fuel-data-state--error").waitFor({ state: "visible" });
+  assert.match(await fuel.locator(".fuel-data-state--error").innerText(), /Syntetický výpadek/);
+  assert.equal(await fuel.locator(".fuel-table--transactions tbody tr").count(), 1);
   fail = false;
-  await page.locator('[data-fuel-refresh]').click();
-  await page.waitForFunction(() => !document.querySelector(".fuel-data-state--error"));
+  await fuel.locator('[data-fuel-refresh]').click();
+  await fuel.locator(".fuel-data-state--error").waitFor({ state: "detached" });
+  phase = 'mobile overview';
   await page.setViewportSize({ width: 390, height: 844 });
-  assert.equal(await page.locator(".fuel-analytics").evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+  assert.equal(await fuel.locator(".fuel-analytics").evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
   // Resolve a previously started overview request while an assignment draft is
   // open. Global render must retain the actual mounted host and draft values.
+  phase = 'assignment draft during delayed overview response';
   delayNextAnalytics = true;
-  await page.locator('[data-fuel-refresh]').click();
+  await fuel.locator('[data-fuel-refresh]').click();
   const pendingDeadline = Date.now() + 12000;
   while (!releaseAnalytics) { assert.ok(Date.now() < pendingDeadline); await new Promise(resolve => setTimeout(resolve, 10)); }
-  await page.locator('[data-fuel-view="imports"]').click();
-  await page.waitForSelector("[data-fuel-identities-root]");
-  await page.locator('[data-fia-form] input[name="externalKey"]').fill("synthetic-draft-key");
-  await page.locator('[data-fia-form] input[name="validFrom"]').fill("2026-01-01T00:00:00+01:00");
-  await page.locator('[data-fia-form] input[name="evidenceId"]').fill("Syntetický rozepsaný podklad");
-  await page.evaluate(() => { window.syntheticFuelDraftHost = document.querySelector("[data-fuel-identities-root]"); });
+  await fuel.locator('[data-fuel-view="imports"]').click();
+  await fuel.locator("[data-fuel-identities-root]").waitFor({ state: "visible" });
+  await fuel.locator('[data-fia-form] input[name="externalKey"]').fill("synthetic-draft-key");
+  await fuel.locator('[data-fia-form] input[name="validFrom"]').fill("2026-01-01T00:00:00+01:00");
+  await fuel.locator('[data-fia-form] input[name="evidenceId"]').fill("Syntetický rozepsaný podklad");
+  await page.evaluate(scope => { window.syntheticFuelDraftHost = document.querySelector(scope)?.querySelector("[data-fuel-identities-root]"); }, fuelSelector);
   const resolved = page.waitForResponse(response => response.url().includes("/api/fleet/orwii-fuel/analytics?"));
   releaseAnalytics(); releaseAnalytics = null;
   await resolved;
-  await page.waitForFunction(() => document.querySelector("[data-fia-status]")?.textContent.includes("Načtena aktuální historie"));
+  await waitForFuelText("[data-fia-status]", "Načtena aktuální historie");
+  phase = 'assignment draft during automatic session and refresh checks';
   await page.clock.fastForward(61000);
   const draftRequestCount = requests.length;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.clock.fastForward(61000);
   assert.equal(requests.length, draftRequestCount, "Hidden fuel analytics must not poll while assigning identities");
-  assert.equal(await page.evaluate(() => window.syntheticFuelDraftHost === document.querySelector("[data-fuel-identities-root]")), true);
-  assert.equal(await page.locator('[data-fia-form] input[name="externalKey"]').inputValue(), "synthetic-draft-key");
-  assert.equal(await page.locator('[data-fia-form] input[name="validFrom"]').inputValue(), "2026-01-01T00:00:00+01:00");
-  assert.equal(await page.locator('[data-fia-form] input[name="evidenceId"]').inputValue(), "Syntetický rozepsaný podklad");
-  await page.locator('[data-fuel-view="review"]').click();
-  await page.waitForSelector("[data-fuel-identities-root]");
-  await page.locator('[data-fuel-view="overview"]').click();
-  await page.locator('[data-fuel-source="ccs"]').click();
-  await page.waitForSelector("[data-ccs-root][data-mounted]");
-  await page.waitForFunction(() => document.querySelector("[data-ccs-status]")?.textContent.includes("Import CCS"));
-  assert.match(await page.locator("[data-ccs-status]").innerText(), /Poslední úspěšný import/);
+  assert.equal(await page.evaluate(scope => window.syntheticFuelDraftHost === document.querySelector(scope)?.querySelector("[data-fuel-identities-root]"), fuelSelector), true);
+  assert.equal(await fuel.locator('[data-fia-form] input[name="externalKey"]').inputValue(), "synthetic-draft-key");
+  assert.equal(await fuel.locator('[data-fia-form] input[name="validFrom"]').inputValue(), "2026-01-01T00:00:00+01:00");
+  assert.equal(await fuel.locator('[data-fia-form] input[name="evidenceId"]').inputValue(), "Syntetický rozepsaný podklad");
+  phase = 'review tab and CCS source';
+  await fuel.locator('[data-fuel-view="review"]').click();
+  await fuel.locator("[data-fuel-identities-root]").waitFor({ state: "visible" });
+  await fuel.locator('[data-fuel-view="overview"]').click();
+  await fuel.locator('[data-fuel-source="ccs"]').click();
+  await fuel.locator("[data-ccs-root][data-mounted]").waitFor({ state: "visible" });
+  await waitForFuelText("[data-ccs-status]", "Import CCS");
+  assert.match(await fuel.locator("[data-ccs-status]").innerText(), /Poslední úspěšný import/);
   assert.deepEqual(scriptErrors, []);
   console.log(`PASS ${browserEngine} full app: pagination, snapshot export link, refresh, preserved stale data and assignment draft, mobile layout, assignment tabs and CCS source`);
+} catch (error) {
+  try {
+    await mkdir(output, { recursive: true });
+    const screenshot = path.join(output, "fuel-workspace-failure.png");
+    const [image, state] = await Promise.allSettled([
+      page.screenshot({ path: screenshot, fullPage: true, animations: "disabled", timeout: 5000 }),
+      page.evaluate(scope => ({
+        title: document.title,
+        panels: [...document.querySelectorAll('[data-fleet-panel]')].map(element => ({ id: element.id, hidden: element.hidden, visible: Boolean(element.getClientRects().length) })),
+        activeFuelCount: document.querySelectorAll(scope).length,
+        controls: ['[data-fuel-refresh]', '.fuel-pagination', '.fuel-analytics', '.fuel-data-state--error', '[data-fuel-identities-root]', '[data-ccs-status]'].map(selector => ({
+          selector, total: document.querySelectorAll(selector).length, activeFuel: document.querySelector(scope)?.querySelectorAll(selector).length || 0
+        })),
+        fuelText: document.querySelector(scope)?.textContent.slice(0, 12000) || null,
+        sessionMessage: document.querySelector('[data-session-message]')?.textContent || null
+      }), fuelSelector)
+    ]);
+    await writeFile(path.join(output, "fuel-workspace-failure.json"), JSON.stringify({
+      test: "fuel-workspace", browserEngine, phase, url: page.url(), viewport: page.viewportSize(),
+      error: { name: error.name, message: error.message, stack: error.stack }, scriptErrors, requestFailures, requests,
+      screenshot: image.status === "fulfilled" ? screenshot : { error: String(image.reason) },
+      state: state.status === "fulfilled" ? state.value : { error: String(state.reason) }
+    }, null, 2));
+    console.error(`Failure evidence: ${output}/fuel-workspace-failure.{png,json}`);
+  } catch (artifactError) { console.error(`Could not save failure evidence: ${artifactError.message}`); }
+  throw error;
 } finally {
+  releaseAnalytics?.();
   await browser.close(); await new Promise(resolve => server.close(resolve));
 }

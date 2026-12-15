@@ -54,22 +54,17 @@ jobs:
         run: |
           npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
           npx playwright install --with-deps chromium webkit
-      - name: Fuel workspace and assignment browser regressions in Chromium
-        env:
-          BROWSER_ENGINE: chromium
-          FUEL_IDENTITIES_TEST_OUTPUT: ${{ runner.temp }}/fuel-ui-proof/chromium
+      - name: Fuel browser regressions in Chromium and WebKit
         run: |
-          node scripts/fuel-workspace-browser.test.mjs
-          node scripts/fuel-identities-browser.test.mjs
-          CCS_TEST_BROWSER="$BROWSER_ENGINE" node scripts/ccs-workspace-browser.test.mjs
-      - name: Fuel workspace and assignment browser regressions in WebKit
-        env:
-          BROWSER_ENGINE: webkit
-          FUEL_IDENTITIES_TEST_OUTPUT: ${{ runner.temp }}/fuel-ui-proof/webkit
-        run: |
-          node scripts/fuel-workspace-browser.test.mjs
-          node scripts/fuel-identities-browser.test.mjs
-          CCS_TEST_BROWSER="$BROWSER_ENGINE" node scripts/ccs-workspace-browser.test.mjs
+          fuel_browser_failures=0
+          for fuel_browser in chromium webkit; do
+            export BROWSER_ENGINE="$fuel_browser"
+            export FUEL_IDENTITIES_TEST_OUTPUT="$RUNNER_TEMP/fuel-ui-proof/$fuel_browser"
+            node scripts/fuel-workspace-browser.test.mjs || fuel_browser_failures=1
+            node scripts/fuel-identities-browser.test.mjs || fuel_browser_failures=1
+            CCS_TEST_BROWSER="$fuel_browser" node scripts/ccs-workspace-browser.test.mjs || fuel_browser_failures=1
+          done
+          exit "$fuel_browser_failures"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
