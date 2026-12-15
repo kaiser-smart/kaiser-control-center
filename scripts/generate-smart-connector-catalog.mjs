@@ -9,6 +9,7 @@ const METHOD_NAMES = { Get: 'GET', Post: 'POST', Put: 'PUT', Patch: 'PATCH', Del
 // onRequest handlers need an explicit method contract; new generic handlers fail
 // generation until someone reviews their dispatch and authentication.
 const GENERIC_METHODS = {
+  '/api/home/employee-events': ['GET'],
   '/api/data-box-plus/internal-daily-digest': ['POST'],
   '/api/data-box-plus/daily-digest-resend': ['GET', 'POST'],
   '/api/data-box-plus/digest-links/revoke': ['POST'],
@@ -117,6 +118,7 @@ const REVIEW_PERMISSION_HINTS = {
   'PATCH /api/notifications/{id}/review': [{ module: 'reports', action: 'view' }, { module: 'reports', action: 'edit' }]
 };
 const REVIEW_CONTRACT_NOTES = {
+  'GET /api/home/employee-events': 'Read-only home events for the current Europe/Prague day. Own/direct-report/HR visibility uses the live directory; anniversaries require private-personnel permission. Only approved vacations and verified active personnel appear. Optional signed cursor pages at most 200 employees, with incomplete/source-unavailable states and no notes, private dates or request history. No notification, persistence or schema write.',
   'POST /api/users': 'Admin-only account creation/upsert. Validates the fixed role and active supervisor, rejects self/cyclic supervision, derives managerName from the directory and prevents disabling or demoting the acting Admin through upsert. No notification is sent. Personnel-only cards never create login accounts implicitly.',
   'PATCH /api/users/{id}': 'Admin-only access administration, including ordinary account fields, roles, legacy grants and the direct supervisor. Clearing managerId is also an access change. Self-disable/demotion and supervisory cycles are rejected. Directory role and supervisor are authoritative for linked personnel cards.',
   'PATCH /api/users/{id}/disable': 'Admin-only account deactivation. The acting Admin cannot deactivate their own account. Existing browser and connector sessions re-read the live directory and lose access immediately on their next request.',
@@ -292,6 +294,7 @@ async function importedHelperHints(root, source, text, section, cache) {
 }
 
 function operationModule(path, permissions) {
+  if (path === '/api/home/employee-events') return 'absence';
   const first = path.split('/')[2];
   const aliases = { employees: 'absence', 'employee-medical-exams': 'absence', 'absence-requests': 'absence', 'absence-settings': 'absence', vehicles: 'fleet', customers: 'vistos', ccs: 'ccs-fuel', ds: 'data-box', 'feedback-cases': 'feedback', 'feedback-case-notifications': 'feedback', 'module-feedback': 'feedback', repair: 'self-repair', 'theme-settings': 'settings', 'system-check': 'settings', 'version-news': 'settings', me: 'users', rcs: 'rcs-sms-autopilot', 'sarlota-promo': 'ai' };
   if (first === 'ai' || first === 'forpsi' || first === 'modules') return first;

@@ -8,6 +8,7 @@ on:
       - 'scripts/*access*.mjs'
       - 'scripts/auth-session.test.mjs'
       - 'scripts/employee*.mjs'
+      - 'migrations/modular/core/*employee_events*'
       - 'scripts/absence-*.mjs'
       - 'scripts/driver-*.mjs'
       - 'scripts/collection-*.mjs'
@@ -41,6 +42,8 @@ jobs:
           node-version: 24
       - name: Role boundaries, identity, documents and approvals
         run: npm run test:simple-access
+      - name: KAI-25 employee events, scope and bounded D1 reads
+        run: npm run test:employee-events
       - name: Existing employee, absence and session regressions
         run: |
           node scripts/employees-module.test.mjs
@@ -74,11 +77,31 @@ jobs:
           BROWSER_ENGINE: webkit
           PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/employees-webkit
         run: node scripts/employees-module-browser.test.mjs
+      - name: KAI-25 employee events on mobile and desktop in WebKit
+        env:
+          BROWSER_ENGINE: webkit
+          KAI25_PROOF_OUTPUT: ${{ runner.temp }}/nan-22-proof/employee-events-webkit
+        run: npm run test:employee-events:browser
       - name: Employee access on mobile and desktop in Chromium
         env:
           BROWSER_ENGINE: chromium
           PWA_TEST_OUTPUT: ${{ runner.temp }}/nan-22-proof/employees-chromium
         run: node scripts/employees-module-browser.test.mjs
+      - name: KAI-25 employee events on mobile and desktop in Chromium
+        env:
+          BROWSER_ENGINE: chromium
+          KAI25_PROOF_OUTPUT: ${{ runner.temp }}/nan-22-proof/employee-events-chromium
+        run: npm run test:employee-events:browser
+      - name: KAI-25 actual homepage in Chromium
+        env:
+          BROWSER_ENGINE: chromium
+          KAI25_PROOF_OUTPUT: ${{ runner.temp }}/nan-22-proof/employee-events-app-chromium
+        run: npm run test:employee-events:app-browser
+      - name: KAI-25 actual homepage in WebKit
+        env:
+          BROWSER_ENGINE: webkit
+          KAI25_PROOF_OUTPUT: ${{ runner.temp }}/nan-22-proof/employee-events-app-webkit
+        run: npm run test:employee-events:app-browser
       - name: Real session handlers, offline lock and revoked access in WebKit
         if: github.event_name != 'pull_request'
         env:
