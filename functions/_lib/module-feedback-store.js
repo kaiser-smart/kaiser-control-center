@@ -1,5 +1,6 @@
 import { getModuleDatabase } from "./databases.js";
 import { hasPermission } from "../../src/permissions.js";
+import { feedbackReporterIds, isPersonalFeedbackUser } from "./self-repair-store.js";
 
 const PRIORITIES = new Set(["Nízká", "Běžná", "Důležitá", "Kritická"]);
 const STATUSES = new Set(["Nová", "Převzato", "V řešení", "Hotovo", "Zamítnuto", "Archiv"]);
@@ -133,6 +134,7 @@ export function canCreateCentralModuleFeedback(user) {
 
 export async function listModuleFeedback(env, currentUser) {
   const db = feedbackDatabase(env, true);
+  const reporterIds = isPersonalFeedbackUser(currentUser) ? feedbackReporterIds(currentUser) : null;
   const result = await db.prepare(`
       SELECT
         id,
@@ -149,9 +151,11 @@ export async function listModuleFeedback(env, currentUser) {
         resolved_by_user_id,
         internal_note
       FROM module_feedback
+      ${reporterIds ? `WHERE LOWER(TRIM(user_id)) IN (${reporterIds.map(() => "?").join(",") || "NULL"})` : ""}
       ORDER BY created_at DESC
       LIMIT 500
     `)
+    .bind(...(reporterIds || []))
     .all();
   const feedbackIds = (result.results || []).map((row) => cleanString(row.id)).filter(Boolean);
   const attachmentResult = feedbackIds.length
@@ -159,6 +163,7 @@ export async function listModuleFeedback(env, currentUser) {
         SELECT id, case_id, feedback_id, file_name, content_type, size_bytes, created_at
         FROM self_repair_case_attachments
         WHERE feedback_id IN (${feedbackIds.map(() => "?").join(", ")})
+          ${reporterIds ? "AND (visibility IS NULL OR visibility <> 'internal')" : ""}
         ORDER BY created_at ASC
       `).bind(...feedbackIds).all()
     : { results: [] };
@@ -179,7 +184,10 @@ export async function listModuleFeedback(env, currentUser) {
     return items;
   }
 
-  return items.filter((item) => sameUser(item.userId, currentUser?.id));
+  const ownItems = items.filter(item => reporterIds
+    ? reporterIds.includes(cleanString(item.userId).toLowerCase())
+    : sameUser(item.userId, currentUser?.id));
+  return reporterIds ? ownItems.map(({ internalNote, ...item }) => item) : ownItems;
 }
 
 export async function createCentralModuleFeedbackRecord(env, currentUser, input = {}) {

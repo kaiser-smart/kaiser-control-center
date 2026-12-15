@@ -181,9 +181,20 @@ function fleetVehicleLicensePlateSummary(vehicle = {}) {
 }
 
 export async function validateFleetLicensePlate(env = {}, value = "", user = null) {
+  if (user && !hasPermission(user, "fleet", "view") && !canViewDriverAssignedVehicles(user)) {
+    throw new FleetVehiclesStoreError("Nemáte oprávnění ověřovat vozidla.", 403, "fleet_vehicle_forbidden");
+  }
   const normalized = normalizeLicensePlate(value);
   const payload = await loadFleetVehiclesWithAssignments(env, user);
-  const vehicles = Array.isArray(payload?.vehicles) ? payload.vehicles : [];
+  const allVehicles = Array.isArray(payload?.vehicles) ? payload.vehicles : [];
+  // A driver can validate and receive suggestions only from their assigned fleet.
+  // Guessing a plate must not disclose another driver's VIN or contact details.
+  const vehicles = user && !hasPermission(user, "fleet", "view")
+    ? driverVehicleCandidateMatches(allVehicles.filter(isActiveFleetVehicleForDriverReports), {
+        strictDriverAssignment: true,
+        driverIds: [user.id]
+      }, user).matches
+    : allVehicles;
   const format = validateLicensePlateFormat(normalized, vehicles);
   const vehicle = findVehicleByLicensePlate(normalized, vehicles);
   const suggestions = findSimilarLicensePlates(normalized, vehicles, 5)
@@ -1159,9 +1170,15 @@ function selectDriverVehicleFromCandidates(candidates = [], payload = {}) {
   return scored[0].vehicle;
 }
 
+export function canViewDriverAssignedVehicles(user) {
+  return isUserActive(user)
+    && hasPermission(user, "driver-reports", "view")
+    && hasPermission(user, "driver-reports", "create");
+}
+
 function canUseFleetForVoice(user) {
   return isUserActive(user)
-    && hasPermission(user, "fleet", "view");
+    && (hasPermission(user, "fleet", "view") || canViewDriverAssignedVehicles(user));
 }
 
 export async function resolveFleetVehiclesForDriver(env, user, payload = {}) {
@@ -1170,10 +1187,18 @@ export async function resolveFleetVehiclesForDriver(env, user, payload = {}) {
   }
 
   try {
-    const fleet = await loadFleetVehiclesWithAssignments(env);
+    const fleet = await loadFleetVehiclesWithAssignments(env, user);
     const dataSource = cleanString(fleet.provider || fleet.source);
     const mockData = fleetPayloadUsesMockData(fleet);
-    const identity = driverLookupIdentity(payload, user, Array.isArray(fleet.driverCandidates) ? fleet.driverCandidates : []);
+    const selfOnly = !hasPermission(user, "fleet", "view");
+    const driverCandidates = Array.isArray(fleet.driverCandidates) ? fleet.driverCandidates : [];
+    // User-supplied driver IDs, names and phones never widen an own-data scope.
+    const lookupPayload = selfOnly
+      ? { strictDriverAssignment: true, driverIds: [user.id] }
+      : payload;
+    const identity = driverLookupIdentity(lookupPayload, user, selfOnly
+      ? driverCandidates.filter(candidate => driverCandidateMatchesUserId(candidate, user))
+      : driverCandidates);
     const vehicles = (Array.isArray(fleet.vehicles) ? fleet.vehicles : []).filter(isActiveFleetVehicleForDriverReports);
 
     if (shouldBlockFleetPayloadForDriverReports(env, fleet)) {
@@ -1196,7 +1221,7 @@ export async function resolveFleetVehiclesForDriver(env, user, payload = {}) {
     }
 
     const { matches, confidence, fallbackUsed, lookupReason } = driverVehicleCandidateMatches(vehicles, {
-      ...payload,
+      ...lookupPayload,
       driverIds: identity.ids
     }, user);
     const candidates = matches.map((vehicle) => withDriverVehicleMeta(vehicle, confidence, {

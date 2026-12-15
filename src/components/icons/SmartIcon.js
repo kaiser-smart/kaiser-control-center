@@ -13,7 +13,7 @@ export function SmartIcon(name) {
 }
 
 export const moduleIconNames = Object.freeze({
-  dashboard: "dashboard", fleet: "fleet", jobs: "jobs", "vehicle-tracking": "tracking",
+  dashboard: "dashboard", fleet: "fleet", "ccs-fuel": "fleet", jobs: "jobs", "vehicle-tracking": "tracking",
   "data-box-plus": "mail", "driver-reports": "jobs", "service-maintenance": "service",
   tyres: "tyres", "collection-routes": "routes", "sampling-routes": "sampling",
   vistos: "customers", costs: "costs", receivables: "invoice", reports: "reports",

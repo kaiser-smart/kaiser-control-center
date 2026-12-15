@@ -1,0 +1,117 @@
+{
+  "projectId": "OmWG2D4lP0fTZSB6JwhF",
+  "projectName": "SMART ODPADY | Vistos",
+  "createdDate": "2026-12-14",
+  "icons": [
+    {
+      "name": "access-approve",
+      "historyId": "32l1pxpa0DD0xMELaieN",
+      "resourceId": "Ttd18x3oxAPFYvznDBH3",
+      "sourceUrl": "https://cdn.openart.ai/openart-ai/production/2026-12/create-image/4Uq2ErddY1F6nBa82NGF/image_1797243109000_a0b9d37a_1797243109055_d0e7b27f.svg",
+      "model": "recraft-v4-1-pro",
+      "mode": "text2image",
+      "prompt": "Create exactly ONE production-ready SVG UI icon for the Smart Odpady web application. Flat 2D minimal monoline style, restrained and precise, matching a modern administrative interface. Design on a 24 by 24 unit square canvas; all visible geometry fits within a centered 20 by 20 unit safe area, leaving at least 2 units of transparent padding on every edge. Thin consistent strokes with the apparent weight of 1 pixel at 24 pixel display size; softly rounded line caps and joins. Main outline color graphite #243128, one small brand-green accent #75BD25. Pure flat vector paths, sharp at 20–32 px, very low visual complexity. Transparent background with absolutely no background rectangle or tile. No 3D, perspective, gradients, shadows, glow, texture, lettering, numerals, captions, logos, extra objects, surrounding badges, or border frame. No decorative embellishment. The result must be a single reusable vector icon, not an icon sheet or a mockup. SUBJECT: APPROVE / CONFIRM. A single upright document sheet drawn as a thin graphite outline with softly rounded corners and one small folded upper-right corner. Sheet silhouette about 14 units wide and 19 units high, visually centered on the 24 by 24 canvas. Inside the lower-central area, one clean medium-sized brand-green #75BD25 checkmark with rounded line ends, optically balanced and easy to recognize at 20 px. Keep the interior transparent. No text lines, letterforms, pen, stamp, circle, badge, extra pages, shadow, or outside decoration. Only the graphite document outline and its folded corner plus the green checkmark. The icon must communicate authority to approve requests.",
+      "sourceFile": "docs/icon-reference/nan22/access-approve.svg",
+      "userApprovedExact": false,
+      "sourceSha256": "02bd52f33042ca3fcff50e530fc6a621fef1a3ccc2ccb0beb0ecb19fda9abb31",
+      "integration": {
+        "status": "integrated",
+        "svgFile": "public/icons/ui/access-approve.svg",
+        "bounds": [
+          516.4451904296875,
+          377.2635803222656,
+          1019.63818359375,
+          1351.060791015625
+        ],
+        "outline": [
+          1,
+          2,
+          4
+        ],
+        "accent": [
+          3
+        ],
+        "removed": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "access-action",
+      "historyId": "Dq0mtJrXkV1HqvrM9tpL",
+      "resourceId": "Ld6SxqO7bzCj4UhIVabo",
+      "sourceUrl": "https://cdn.openart.ai/openart-ai/production/2026-12/create-image/4Uq2ErddY1F6nBa82NGF/image_1797243109474_ded8496d_1797243109500_f0fdfabb.svg",
+      "model": "recraft-v4-1-pro",
+      "mode": "text2image",
+      "prompt": "Create exactly ONE production-ready SVG UI icon for the Smart Odpady web application. Flat 2D minimal monoline style, restrained and precise, matching a modern administrative interface. Design on a 24 by 24 unit square canvas; all visible geometry fits within a centered 20 by 20 unit safe area, leaving at least 2 units of transparent padding on every edge. Thin consistent strokes with the apparent weight of 1 pixel at 24 pixel display size; softly rounded line caps and joins. Main outline color graphite #243128, one small brand-green accent #75BD25. Pure flat vector paths, sharp at 20–32 px, very low visual complexity. Transparent background with absolutely no background rectangle or tile. No 3D, perspective, gradients, shadows, glow, texture, lettering, numerals, captions, logos, extra objects, surrounding badges, or border frame. No decorative embellishment. The result must be a single reusable vector icon, not an icon sheet or a mockup. SUBJECT: ACTION / ACCESS. A single familiar door-key icon angled from upper left to lower right. A simple hollow circular head with thin graphite outline, a clean straight diagonal graphite shaft, and only two small square-ended teeth near the lower-right tip, all joined into one coherent key silhouette. Rounded joins, visually clean and balanced within the centered 20 by 20 unit safe area. Include exactly one short brand-green #75BD25 accent segment on the shaft near the key head; all other visible strokes graphite. Keep the head hollow and all internal space transparent. No lock, hand, sparkle, text, duplicated keys, keychain, decorative holes, or border. It must remain instantly recognizable at 20 px and convey permission to perform an action.",
+      "sourceFile": "docs/icon-reference/nan22/access-action.svg",
+      "userApprovedExact": false,
+      "sourceSha256": "ee5d27004aecde234467d724720f6cb6bca26b600f71addc7e8cce4e0e75f1e2",
+      "integration": {
+        "status": "integrated",
+        "svgFile": "public/icons/ui/access-action.svg",
+        "bounds": [
+          563.3367309570312,
+          548.8697509765625,
+          946.7990112304688,
+          926.1202392578125
+        ],
+        "outline": [
+          3,
+          4,
+          5,
+          6
+        ],
+        "accent": [
+          7,
+          8
+        ],
+        "removed": [
+          0,
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "access-view",
+      "historyId": "RaoTfYmma29Wbw1IrJpZ",
+      "resourceId": "XhApcBtF3Fo6Bfks20wD",
+      "sourceUrl": "https://cdn.openart.ai/openart-ai/production/2026-12/create-image/4Uq2ErddY1F6nBa82NGF/image_1797243106443_84afc093_1797243106456_8f2a4569.svg",
+      "model": "recraft-v4-1-pro",
+      "mode": "text2image",
+      "prompt": "Create exactly ONE production-ready SVG UI icon for the Smart Odpady web application. Flat 2D minimal monoline style, restrained and precise, matching a modern administrative interface. Design on a 24 by 24 unit square canvas; all visible geometry fits within a centered 20 by 20 unit safe area, leaving at least 2 units of transparent padding on every edge. Thin consistent strokes with the apparent weight of 1 pixel at 24 pixel display size; softly rounded line caps and joins. Main outline color graphite #243128, one small brand-green accent #75BD25. Pure flat vector paths, sharp at 20–32 px, very low visual complexity. Transparent background with absolutely no background rectangle or tile. No 3D, perspective, gradients, shadows, glow, texture, lettering, numerals, captions, logos, extra objects, surrounding badges, or border frame. No decorative embellishment. The result must be a single reusable vector icon, not an icon sheet or a mockup. SUBJECT: VIEW / VISIBILITY. A single horizontally symmetric eye: one slender graphite almond-shaped contour, approximately 19 units wide and 10 units high, centered at (12,12). Inside it, exactly one small circular iris in solid brand green #75BD25, centered at (12,12), about 4 units across. Keep the rest of the eye transparent. No eyelashes, eyebrows, highlights, pupils, concentric rings, or facial features. The eye must read clearly as permission to view information.",
+      "sourceFile": "docs/icon-reference/nan22/access-view.svg",
+      "userApprovedExact": false,
+      "sourceSha256": "67a0ebc66ef2fc4cd8f9d7729c86dd95cd0a7f4342f2bc2fd363b54b73a7baba",
+      "integration": {
+        "status": "integrated",
+        "svgFile": "public/icons/ui/access-view.svg",
+        "bounds": [
+          229.76136779785156,
+          632.2117919921875,
+          1590.269775390625,
+          784.6368408203125
+        ],
+        "outline": [
+          1,
+          2,
+          3
+        ],
+        "accent": [
+          4
+        ],
+        "removed": [
+          0
+        ]
+      }
+    }
+  ],
+  "delivery": {
+    "type": "user-attachment",
+    "archiveName": "openart-download-8(1).zip",
+    "archiveSha256": "55171dfec2deb807946f0d1a0b27a862a091224f619061fb50ed3469a31126c2",
+    "selectedFiles": 3,
+    "archiveFiles": 8
+  }
+}

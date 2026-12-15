@@ -1,3 +1,4 @@
+import { companyCollectionRouteReadResponse } from "../../../../_lib/collection-route-access.js";
 import { json, requireUserPermission } from "../../../../_lib/auth.js";
 import {
   CollectionRoutesStoreError,
@@ -14,11 +15,13 @@ function collectionRoutesError(error) {
 }
 
 export async function onRequestGet({ request, env, params }) {
-  const { response } = await requireUserPermission(env, request, "collection-routes", "view");
+  const { user, response } = await requireUserPermission(env, request, "collection-routes", "view");
 
   if (response) {
     return response;
   }
+  const scopeResponse = companyCollectionRouteReadResponse(user);
+  if (scopeResponse) return scopeResponse;
 
   try {
     const url = new URL(request.url);

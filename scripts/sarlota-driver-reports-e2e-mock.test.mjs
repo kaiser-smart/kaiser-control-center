@@ -415,8 +415,10 @@ async function testFleetSpzValidationAndPermissions() {
   const noFleetUser = userWithoutPermission("fleet", "view");
   const noFleetEnv = envFor({ user: noFleetUser, vehicles: [vehicle()] });
   const noFleetContext = await contextPayload(noFleetEnv, noFleetUser);
-  assert.equal(noFleetContext.status, 403);
-  assert.equal(noFleetContext.payload.message, "K tomu nemáš oprávnění.");
+  assert.equal(noFleetContext.status, 200);
+  assert.equal(noFleetContext.payload.permissions.canViewFleet, false);
+  assert.equal(noFleetContext.payload.vehiclesVerified, true);
+  assert.deepEqual(noFleetContext.payload.vehicles.map(item => item.id), ["vehicle-1"]);
 
   const noCreateUser = userWithoutPermission("driver-reports", "create");
   const noCreateEnv = envFor({ user: noCreateUser, vehicles: [vehicle()] });
@@ -425,8 +427,8 @@ async function testFleetSpzValidationAndPermissions() {
   assert.equal(noCreateContext.payload.message, "K tomu nemáš oprávnění.");
 
   const noFleetMatch = await resolveFleetVehiclesForDriver(noFleetEnv, noFleetUser, { strictDriverAssignment: true });
-  assert.equal(noFleetMatch.status, "unavailable");
-  assert.deepEqual(noFleetMatch.candidates, []);
+  assert.equal(noFleetMatch.status, "single");
+  assert.deepEqual(noFleetMatch.candidates.map(item => item.id), ["vehicle-1"]);
 }
 
 async function testVoiceCreateConfirmationGuards() {

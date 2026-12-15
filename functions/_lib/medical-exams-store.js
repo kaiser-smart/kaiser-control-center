@@ -1,4 +1,4 @@
-import { isFullAccessRole } from "../../src/permissions.js";
+import { hasPermission, normalizeRole } from "../../src/permissions.js";
 import {
   MEDICAL_EXAM_RULES,
   calculateMedicalExamState,
@@ -73,12 +73,16 @@ function employeeName(employee) {
     "Zaměstnanec";
 }
 
-export function canViewMedicalExam(currentUser) {
-  return isFullAccessRole(currentUser);
+export function canViewMedicalExam(currentUser, employee = null) {
+  const own = Boolean(currentUser?.id && employee) &&
+    cleanString(currentUser.id).toLowerCase() === cleanString(employee.userId || employee.id).toLowerCase();
+  return hasPermission(currentUser, "absence", "view") &&
+    (own || ["admin", "management"].includes(normalizeRole(currentUser?.role)));
 }
 
 export function canEditMedicalExam(currentUser) {
-  return isFullAccessRole(currentUser);
+  return hasPermission(currentUser, "absence", "view") && hasPermission(currentUser, "absence", "edit") &&
+    ["admin", "management"].includes(normalizeRole(currentUser?.role));
 }
 
 function baseMedicalExam(employee, row = null) {
@@ -162,7 +166,7 @@ export function medicalExamApiStatus(env) {
 }
 
 export async function getEmployeeMedicalExam(env, employee, currentUser) {
-  if (!canViewMedicalExam(currentUser)) {
+  if (!canViewMedicalExam(currentUser, employee)) {
     throw new MedicalExamStoreError("Nemáte oprávnění zobrazit lékařské prohlídky.", 403, "medical_exam_forbidden");
   }
 

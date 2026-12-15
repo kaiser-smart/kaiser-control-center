@@ -214,7 +214,7 @@ export const modules = [
     route: "/uzivatele",
     dashboardRoute: "/uzivatele/dashboard",
     icon: () => ModuleIcon("users"),
-    status: "V přípravě",
+    status: "správa",
     ctaLabel: "Spravovat uživatele",
     active: true,
     disabled: false,

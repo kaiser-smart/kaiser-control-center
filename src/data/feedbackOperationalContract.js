@@ -10,7 +10,8 @@ export const FEEDBACK_OPERATIONAL_CONTRACT = Object.freeze({
     browserStorageAuthoritative: false
   }),
   visibility: Object.freeze({
-    authenticatedUsersSeeAllCases: true,
+    authenticatedUsersSeeAllCases: false,
+    personalRolesSeeOwnCasesOnly: true,
     ownCasesFilter: true,
     internalNotesForManagersOnly: true,
     technicalAuditForManagersOnly: true

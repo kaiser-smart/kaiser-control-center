@@ -99,6 +99,8 @@ const DELEGATED_QUERY_HINTS = {
 // contracts explicit so discovery includes required concurrency fields as well
 // as optional business fields, without widening the original authorization.
 const REVIEW_BODY_HINTS = {
+  'POST /api/users': ['id', 'name', 'email', 'phone', 'role', 'status', 'active', 'department', 'position', 'managerId', 'permissions', 'modules', 'allowedModules', 'deniedModules'],
+  'PATCH /api/users/{id}': ['name', 'email', 'phone', 'role', 'status', 'active', 'department', 'position', 'managerId', 'permissions', 'modules', 'allowedModules', 'deniedModules'],
   'POST /api/vistos/import-preview': ['entity', 'columns', 'rows', 'exportedAt', 'scope'],
   'PATCH /api/communication/unmatched-replies/{id}': ['expectedUpdatedAt', 'assignedToUserId', 'status', 'note'],
   'PATCH /api/notifications/{id}/review': ['expectedRevision', 'reviewed', 'note']
@@ -115,6 +117,17 @@ const REVIEW_PERMISSION_HINTS = {
   'PATCH /api/notifications/{id}/review': [{ module: 'reports', action: 'view' }, { module: 'reports', action: 'edit' }]
 };
 const REVIEW_CONTRACT_NOTES = {
+  'POST /api/users': 'Admin-only account creation/upsert. Validates the fixed role and active supervisor, rejects self/cyclic supervision, derives managerName from the directory and prevents disabling or demoting the acting Admin through upsert. No notification is sent. Personnel-only cards never create login accounts implicitly.',
+  'PATCH /api/users/{id}': 'Admin-only access administration, including ordinary account fields, roles, legacy grants and the direct supervisor. Clearing managerId is also an access change. Self-disable/demotion and supervisory cycles are rejected. Directory role and supervisor are authoritative for linked personnel cards.',
+  'PATCH /api/users/{id}/disable': 'Admin-only account deactivation. The acting Admin cannot deactivate their own account. Existing browser and connector sessions re-read the live directory and lose access immediately on their next request.',
+  'GET /api/employees': 'Own personnel data for driver, worker and readonly; direct-supervisor operational projection for leaders; authorized HR roles can see the full personnel scope. Team projections exclude contracts, address, internal notes and health details. Directory role/manager are authoritative; no-login personnel cards stay without login access.',
+  'GET /api/employees/{id}': 'The same own/direct-supervisor/HR scope applies to direct IDs. access.canViewPrivateDetails, canViewDocuments, canViewMedicalExam and canEdit describe server authorization, not client-granted privileges.',
+  'PATCH /api/employees/{id}': 'Requires absence:edit and authorized HR role. Only Admin changes access fields; linked role/manager updates go to the user directory. Stable card/user identities cannot be reassigned and personnel-only cards never acquire a login account.',
+  'GET /api/absence-requests': 'Filters authorized employee IDs in SQL before applying the bounded limit. Uses the current directory supervisor rather than the stored request-time manager. Team results omit private notes. canApprove/canCancel are computed by the same predicates used by decision endpoints.',
+  'GET /api/absence-requests/pending': 'Only requests this actor can currently approve are returned, with scope applied before the limit. Requires an approval grant and the current direct-supervisor relationship, or authorized Admin/Management scope. Own approvals are forbidden.',
+  'POST /api/absence-requests': 'Unknown, inactive or personnel-only employee IDs are rejected; an explicit invalid target is never replaced with the actor. Other-employee creation requires authorized HR edit rights. Existing notification effects remain classified as send.',
+  'GET /api/ai/elevenlabs/signed-url': 'Assistant access is independently authorized from the company dashboard. Personal roles may use only their own module context; company mailbox and test-route contexts remain denied. Creates a conversation capability and may contact the configured provider.',
+  'GET /api/ai/search': 'Navigation and record sources honor effective module permissions and the same scoped application endpoints. Personal roles can search their own authorized data without company dashboard access.',
   'GET /api/vistos/dashboard': 'Read-only scoped Vistos overview distinguishing connected source availability, archive counts and existing module projections. Counts from overlapping sources are not added together and never prove a complete import. No background source scan or business mutation.',
   'GET /api/vistos/entities': 'Read-only entity registry linking the existing Vistos archive, live customer directory and fleet source, and verified finance projections. Connection, storage and import completeness are reported separately without duplicating records.',
   'GET /api/vistos/entities/{entity}': 'Bounded source-ID lookup and pagination for an allowlisted entity using archive, existing or live mode. Existing module, company and field disclosure permissions apply; source identifiers and verified source policies are preserved. Text filtering of the current page is not a global search.',

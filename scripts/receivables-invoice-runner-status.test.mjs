@@ -142,7 +142,7 @@ test("the actual SQL uses the existing index and bounds history at scale", async
   assert.equal(f.queries[0].values[2], "2026-12-12T11:10:00.000Z"); f.close();
 });
 
-async function route(permission, env, publication) {
+async function route(permission, env, publication, clock = now) {
   const source = readFileSync(new URL("../functions/api/receivables/status.js", import.meta.url), "utf8");
   const module = new SourceTextModule(source);
   const helper = exports => new SyntheticModule(Object.keys(exports), function () {
@@ -155,7 +155,9 @@ async function route(permission, env, publication) {
     }, json: value => Response.json(value)
   }) : specifier.endsWith("/receivables-store.js") ? helper({ receivablesApiStatus: () => "ready" })
     : specifier.endsWith("/receivables-ledger-sync.js") ? helper({ getReceivablesLedgerPublicationStatus: async () => publication })
-      : helper({ getReceivablesInvoiceRunnerStatus: status }));
+      // The persisted fixture has fixed timestamps; exercise the real status
+      // helper with the same explicit clock instead of the wall clock in CI.
+      : helper({ getReceivablesInvoiceRunnerStatus: env => status(env, { now: clock }) }));
   await module.evaluate();
   return module.namespace.onRequestGet({ request: new Request("https://example.test/api/receivables/status"), env });
 }
@@ -171,6 +173,11 @@ test("the real API handler preserves auth before reads and keeps publication err
   const publication={status:"error",stale:true,processedRows:10,totalRows:20};
   const result=await (await route(null,{...f.env,RECEIVABLES_INVOICE_SYNC_ENABLED:"false"},publication)).json();
   assert.equal(result.cloudRunnerEnabled,true); assert.equal(result.cloudRunner.state,"observed");
+  assert.equal(result.cloudRunner.observedAt,now.toISOString());
   assert.deepEqual(result.ledgerPublication,publication);
-  assert.equal(result.outboundEnabled,false); f.close();
+  assert.equal(result.outboundEnabled,false);
+  const stale=await (await route(null,f.env,publication,"2026-12-14T12:00:00.000Z")).json();
+  assert.equal(stale.cloudRunnerEnabled,null); assert.equal(stale.cloudRunner.state,"stale");
+  assert.deepEqual(stale.ledgerPublication,publication);
+  assert.equal(stale.outboundEnabled,false); f.close();
 });

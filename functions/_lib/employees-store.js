@@ -1,5 +1,7 @@
 import { getModuleDatabase } from "./databases.js";
-import { isFullAccessRole, normalizeRole } from "../../src/permissions.js";
+import { ROLE_LABELS, canManageUserAccess, hasPermission, isSupervisorRole, normalizeRole } from "../../src/permissions.js";
+import { saveStoredUser } from "./users-store.js";
+import { assertCurrentUserAccess, validateUserManager } from "./user-access.js";
 
 export const EMPLOYEE_DOCUMENTS_BUCKET_BINDING = "SMART_ODPADY_DOCUMENTS";
 export const EMPLOYEE_EXCEL_SOURCE = "employee-excel";
@@ -155,7 +157,8 @@ function nullableDateValue(value) {
 }
 
 function sameId(left, right) {
-  return cleanString(left).toLowerCase() === cleanString(right).toLowerCase();
+  return Boolean(cleanString(left) && cleanString(right)) &&
+    cleanString(left).toLowerCase() === cleanString(right).toLowerCase();
 }
 
 function randomId(prefix) {
@@ -223,23 +226,25 @@ function rowToEmployee(row, user, users = []) {
   const entitlement = numberValue(row?.vacation_entitlement_days, defaultVacationEntitlement(user));
   const used = numberValue(row?.vacation_used_days, 0);
   const pending = numberValue(row?.vacation_pending_days, 0);
-  const managerId = cleanString(row?.manager_id || user?.managerId);
+  // Login-backed cards get all access/scope fields from the user directory.
+  // An explicitly cleared manager must not revive a stale card-side value.
+  const managerId = cleanString(user ? user.managerId : row?.manager_id);
   const manager = users.find((item) => sameId(item.id, managerId));
 
   return {
     id: cleanString(row?.id || user?.id),
-    userId: cleanString(row?.user_id || user?.id),
+    userId: cleanString(user ? user.id : row?.user_id),
     firstName: cleanString(row?.first_name) || fallbackName.firstName,
     lastName: cleanString(row?.last_name) || fallbackName.lastName,
     email: cleanString(row?.email || user?.email),
     phone: cleanString(row?.phone || user?.phone),
-    role: normalizeRole(row?.role || user?.role),
-    department: cleanString(row?.department || user?.department),
-    position: cleanString(row?.position || user?.position),
+    role: normalizeRole(user ? user.role : row?.role),
+    department: cleanString(user ? user.department : row?.department),
+    position: cleanString(user ? user.position : row?.position),
     address: cleanString(row?.address || user?.address),
     workplace: cleanString(row?.workplace || user?.workplace),
     managerId,
-    managerName: cleanString(row?.manager_name || manager?.name || user?.managerName),
+    managerName: managerId ? cleanString(manager?.name || (user ? user.managerName : row?.manager_name)) : "",
     employmentStatus: cleanString(row?.employment_status) || activeStatus(user),
     startDate: dateValue(row?.start_date),
     employmentType: cleanString(row?.employment_type),
@@ -266,6 +271,10 @@ function rowToEmployee(row, user, users = []) {
 
 function normalizeEmployeeInput(input, existingEmployee, users, now = new Date().toISOString()) {
   const managerId = cleanString(input?.managerId ?? existingEmployee?.managerId);
+  const role = normalizeRole(input?.role ?? existingEmployee?.role);
+  if (!ROLE_LABELS[role]) {
+    throw new EmployeeStoreError("Vyberte platnou pracovní roli.", 400, "employee_role_invalid");
+  }
 
   if (managerId && sameId(managerId, existingEmployee?.id)) {
     throw new EmployeeStoreError("Zaměstnanec nesmí být sám sobě nadřízený.", 400, "employee_manager_self");
@@ -296,7 +305,7 @@ function normalizeEmployeeInput(input, existingEmployee, users, now = new Date()
     lastName: cleanString(input?.lastName ?? existingEmployee?.lastName),
     email: cleanString(input?.email ?? existingEmployee?.email).toLowerCase(),
     phone: cleanString(input?.phone ?? existingEmployee?.phone),
-    role: normalizeRole(input?.role ?? existingEmployee?.role),
+    role,
     department: cleanString(input?.department ?? existingEmployee?.department),
     position: cleanString(input?.position ?? existingEmployee?.position),
     address: cleanString(input?.address ?? existingEmployee?.address),
@@ -485,24 +494,17 @@ export async function saveEmployeeHrProfile(env, employeeId, input = {}, current
   return profile;
 }
 
-function employeeVisibilityScope(currentUser) {
-  const role = normalizeRole(currentUser?.role);
-
-  if (isFullAccessRole(currentUser) || role === "kancelar" || role === "readonly") {
-    return "all";
-  }
-
-  if (role === "garazmistr" || role === "dispecer") {
-    return "team";
-  }
-
-  return "own";
+export function canViewAllEmployees(currentUser) {
+  return hasPermission(currentUser, "absence", "view") &&
+    ["admin", "management", "kancelar"].includes(normalizeRole(currentUser?.role));
 }
 
 export function canViewEmployee(currentUser, employee) {
-  const scope = employeeVisibilityScope(currentUser);
+  if (!hasPermission(currentUser, "absence", "view") || !employee?.id) {
+    return false;
+  }
 
-  if (scope === "all") {
+  if (canViewAllEmployees(currentUser)) {
     return true;
   }
 
@@ -510,23 +512,61 @@ export function canViewEmployee(currentUser, employee) {
     return true;
   }
 
-  if (scope === "team") {
-    return (
-      cleanString(currentUser?.department) &&
-      cleanString(currentUser.department).toLowerCase() === cleanString(employee?.department).toLowerCase()
-    );
-  }
-
-  return false;
+  return isSupervisorRole(currentUser) && sameId(currentUser?.id, employee?.managerId);
 }
 
 export function canEditEmployee(currentUser) {
-  const role = normalizeRole(currentUser?.role);
-  return isFullAccessRole(currentUser) || role === "kancelar";
+  return canViewAllEmployees(currentUser) && hasPermission(currentUser, "absence", "edit");
 }
 
 export function canEditEmployeeManager(currentUser) {
-  return canEditEmployee(currentUser);
+  return canManageUserAccess(currentUser);
+}
+
+export function canViewEmployeePrivateDetails(currentUser, employee) {
+  return canViewEmployee(currentUser, employee) && (
+    canViewAllEmployees(currentUser) || sameId(currentUser?.id, employee?.userId || employee?.id)
+  );
+}
+
+export function requireEmployeePrivateDetails(currentUser, employee) {
+  if (!canViewEmployeePrivateDetails(currentUser, employee)) {
+    throw new EmployeeStoreError("Osobní údaje a dokumenty nejsou součástí přehledu podřízených.", 403, "employee_private_forbidden");
+  }
+}
+
+function employeeForViewer(currentUser, employee) {
+  const privateDetails = canViewEmployeePrivateDetails(currentUser, employee);
+  const own = sameId(currentUser?.id, employee?.userId || employee?.id);
+  const medicalRole = ["admin", "management"].includes(normalizeRole(currentUser?.role));
+  const access = {
+    scope: privateDetails ? "private" : "team",
+    canViewDocuments: privateDetails,
+    canViewPrivateDetails: privateDetails,
+    canViewMedicalExam: privateDetails && (own || medicalRole),
+    canEditMedicalExam: medicalRole && hasPermission(currentUser, "absence", "edit"),
+    canEdit: canEditEmployee(currentUser),
+    canManageAccess: canManageUserAccess(currentUser)
+  };
+
+  if (privateDetails) {
+    const result = { ...employee, access };
+    if (!canViewAllEmployees(currentUser)) {
+      delete result.internalNote;
+      delete result.importedByUserId;
+    }
+    return result;
+  }
+
+  // A supervisor's list/detail is an operational projection, not a personnel
+  // file. Allowlisting prevents future HR fields leaking into the team view.
+  const fields = [
+    "id", "userId", "firstName", "lastName", "email", "phone", "role", "department",
+    "position", "workplace", "managerId", "managerName", "employmentStatus",
+    "vacationEntitlementDays", "vacationUsedDays", "vacationPendingDays",
+    "vacationRemainingDays", "hasLogin", "isHrOnly"
+  ];
+  return { ...Object.fromEntries(fields.map((key) => [key, employee[key]])), access };
 }
 
 export async function listEmployeeCards(env, users, currentUser) {
@@ -562,11 +602,12 @@ export async function listEmployeeCards(env, users, currentUser) {
 
   return [...employeesFromUsers, ...employeesFromImport]
     .filter((employee) => canViewEmployee(currentUser, employee))
+    .map((employee) => employeeForViewer(currentUser, employee))
     .sort((a, b) => fullName(a).localeCompare(fullName(b), "cs"));
 }
 
 export async function getEmployeeCard(env, users, currentUser, employeeId) {
-  const targetUser = users.find((user) => sameId(user.id, employeeId));
+  let targetUser = users.find((user) => sameId(user.id, employeeId));
   const db = employeeDatabase(env);
   let row = null;
 
@@ -579,6 +620,11 @@ export async function getEmployeeCard(env, users, currentUser, employeeId) {
     } catch (error) {
       console.error("employees.d1_get_failed", { message: error.message });
     }
+  }
+
+  // Preserve a card's stable ID even if its linked user ID differs.
+  if (row?.user_id) {
+    targetUser = users.find((user) => sameId(user.id, row.user_id));
   }
 
   if (!targetUser && !isEmployeeImportRow(row)) {
@@ -597,7 +643,7 @@ export async function getEmployeeCard(env, users, currentUser, employeeId) {
     employee.hrProfileApiStatus = hrProfile.apiStatus;
   }
 
-  return employee;
+  return employeeForViewer(currentUser, employee);
 }
 
 export async function saveEmployeeCard(env, users, currentUser, employeeId, input) {
@@ -607,7 +653,35 @@ export async function saveEmployeeCard(env, users, currentUser, employeeId, inpu
 
   const db = employeeDatabase(env, true);
   const existingEmployee = await getEmployeeCard(env, users, currentUser, employeeId);
+  const accessFields = ["role", "managerId", "managerName"];
+  const accessChanged = accessFields.some((key) => Object.prototype.hasOwnProperty.call(input || {}, key) &&
+    cleanString(input[key]) !== cleanString(existingEmployee[key]));
+  if (accessChanged && !canEditEmployeeManager(currentUser)) {
+    throw new EmployeeStoreError("Pracovní roli a nadřízeného může měnit pouze Admin.", 403, "employee_access_forbidden");
+  }
   const employee = normalizeEmployeeInput(input, existingEmployee, users);
+  const targetUser = users.find((user) => sameId(user.id, existingEmployee.userId));
+  const directoryFields = ["role", "managerId", "department", "position"];
+  const directoryChanged = Boolean(targetUser) && directoryFields.some((key) =>
+    cleanString(employee[key]) !== cleanString(targetUser[key]));
+  let directoryUpdate = null;
+  if (directoryChanged && !canManageUserAccess(currentUser)) {
+    // These are directory-owned scope fields. HR can edit ordinary personnel
+    // fields, but cannot create a second authority for login-backed accounts.
+    throw new EmployeeStoreError("Údaje přístupu propojeného účtu může měnit pouze Admin.", 403, "employee_access_forbidden");
+  }
+  if (directoryChanged) {
+    const nextUser = validateUserManager({ ...targetUser, ...Object.fromEntries(directoryFields.map((key) => [key, employee[key]])) }, users, targetUser.id, currentUser);
+    assertCurrentUserAccess(currentUser, nextUser, targetUser.id);
+    directoryUpdate = nextUser;
+    employee.managerId = nextUser.managerId;
+    employee.managerName = nextUser.managerName;
+  } else if (accessChanged) {
+    // HR-only personnel cards remain without a login account.
+    const validated = validateUserManager({ ...employee, id: employee.id }, users, employee.id, currentUser);
+    employee.managerId = validated.managerId;
+    employee.managerName = validated.managerName;
+  }
 
   await db
     .prepare(`
@@ -705,7 +779,16 @@ export async function saveEmployeeCard(env, users, currentUser, employeeId, inpu
     employee.hrProfileApiStatus = "ready";
   }
 
-  return employee;
+  if (directoryUpdate) {
+    // The directory is the final authoritative write. If a personnel write
+    // fails, its stale scope fields cannot change access on their own.
+    const savedUser = await saveStoredUser(env, directoryUpdate, { id: targetUser.id });
+    employee.role = savedUser.role;
+    employee.managerId = savedUser.managerId;
+    employee.managerName = savedUser.managerName;
+  }
+
+  return employeeForViewer(currentUser, employee);
 }
 
 export async function saveImportedEmployeeCard(env, users, currentUser, input) {
@@ -716,7 +799,7 @@ export async function saveImportedEmployeeCard(env, users, currentUser, input) {
   const db = employeeDatabase(env, true);
   const now = new Date().toISOString();
   const employeeId = cleanString(input?.id || input?.userId);
-  const targetUser = users.find((user) => sameId(user.id, employeeId));
+  let targetUser = users.find((user) => sameId(user.id, employeeId));
   let row = null;
 
   if (!employeeId) {
@@ -732,27 +815,35 @@ export async function saveImportedEmployeeCard(env, users, currentUser, input) {
     console.error("employees.import_existing_load_failed", { message: error.message });
   }
 
+  if (row?.user_id) {
+    targetUser = users.find((user) => sameId(user.id, row.user_id));
+  }
+  const existingUserId = cleanString(row?.user_id || targetUser?.id || employeeId);
+  if (cleanString(input?.userId) && !sameId(input.userId, existingUserId)) {
+    throw new EmployeeStoreError("Import nesmí měnit propojenou identitu zaměstnance.", 400, "employee_identity_change_forbidden");
+  }
+
   const existingEmployee = rowToEmployee(row, targetUser, users);
   const entitlement = numberValue(input?.vacationEntitlementDays ?? existingEmployee.vacationEntitlementDays, defaultVacationEntitlement({
     role: input?.role || existingEmployee.role
   }));
   const used = numberValue(input?.vacationUsedDays ?? existingEmployee.vacationUsedDays, 0);
   const pending = numberValue(input?.vacationPendingDays ?? existingEmployee.vacationPendingDays, 0);
-  const isHrOnly = !targetUser && input?.isHrOnly !== false;
+  const isHrOnly = !targetUser;
   const employee = {
-    id: employeeId,
-    userId: cleanString(input?.userId || employeeId),
+    id: cleanString(row?.id) || employeeId,
+    userId: existingUserId,
     firstName: cleanString(input?.firstName || existingEmployee.firstName),
     lastName: cleanString(input?.lastName || existingEmployee.lastName),
     email: cleanString(input?.email ?? existingEmployee.email).toLowerCase(),
     phone: cleanString(input?.phone ?? existingEmployee.phone),
-    role: targetUser ? normalizeRole(existingEmployee.role || targetUser.role) : normalizeRole(input?.role || existingEmployee.role || "readonly"),
-    department: cleanString(input?.department ?? existingEmployee.department),
-    position: cleanString(input?.position ?? existingEmployee.position),
+    role: targetUser ? normalizeRole(targetUser.role) : normalizeRole(input?.role || existingEmployee.role || "readonly"),
+    department: cleanString(targetUser ? targetUser.department : (input?.department ?? existingEmployee.department)),
+    position: cleanString(targetUser ? targetUser.position : (input?.position ?? existingEmployee.position)),
     address: cleanString(input?.address ?? existingEmployee.address),
     workplace: cleanString(input?.workplace ?? existingEmployee.workplace),
-    managerId: cleanString(input?.managerId ?? existingEmployee.managerId),
-    managerName: cleanString(input?.managerName ?? existingEmployee.managerName),
+    managerId: cleanString(targetUser ? targetUser.managerId : (input?.managerId ?? existingEmployee.managerId)),
+    managerName: cleanString(targetUser ? targetUser.managerName : (input?.managerName ?? existingEmployee.managerName)),
     employmentStatus: cleanString(input?.employmentStatus ?? existingEmployee.employmentStatus) || "active",
     startDate: dateValue(input?.startDate ?? existingEmployee.startDate),
     employmentType: cleanString(input?.employmentType ?? existingEmployee.employmentType),
@@ -774,6 +865,18 @@ export async function saveImportedEmployeeCard(env, users, currentUser, input) {
     createdAt: cleanString(existingEmployee.createdAt) || now,
     updatedAt: now
   };
+
+  if (!ROLE_LABELS[employee.role]) {
+    throw new EmployeeStoreError("Vyberte platnou pracovní roli.", 400, "employee_role_invalid");
+  }
+  if (!targetUser && (employee.role !== existingEmployee.role || employee.managerId !== existingEmployee.managerId)) {
+    if (!canEditEmployeeManager(currentUser)) {
+      throw new EmployeeStoreError("Pracovní roli a nadřízeného může měnit pouze Admin.", 403, "employee_access_forbidden");
+    }
+    const validated = validateUserManager(employee, users, employee.id, currentUser);
+    employee.managerId = validated.managerId;
+    employee.managerName = validated.managerName;
+  }
 
   await db
     .prepare(`
@@ -881,7 +984,7 @@ export async function saveImportedEmployeeCard(env, users, currentUser, input) {
     )
     .run();
 
-  return employee;
+  return employeeForViewer(currentUser, { ...employee, hasLogin: Boolean(targetUser) });
 }
 
 export async function listEmployeeWorkHistory(env, employeeId) {

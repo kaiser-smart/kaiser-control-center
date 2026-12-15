@@ -112,6 +112,10 @@ const manager = {
   name: "Správce hlášení",
   email: "manager@example.test",
   role: "management",
+  permissions: [
+    { moduleId: "self-repair", action: "view", allowed: true },
+    { moduleId: "self-repair", action: "manage", allowed: true }
+  ],
   active: true
 };
 

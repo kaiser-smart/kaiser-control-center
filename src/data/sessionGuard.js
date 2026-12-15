@@ -21,7 +21,7 @@ export function createSessionGuard({ root, getUser, onEnd, onUserChanged, onSign
   const message = gate.querySelector("[data-session-message]");
   const retry = gate.querySelector("[data-session-retry]");
   const logoutButton = gate.querySelector("[data-session-logout]");
-  const fingerprint = user => JSON.stringify(user ? [user.id, user.role, user.active, user.status, user.permissions, user.modules, user.allowedModules, user.deniedModules] : null);
+  const fingerprint = user => JSON.stringify(user ? [user.id, user.role, user.active, user.status, user.department, user.managerId, user.companyId, user.companyIds, user.accessScopeVersion, user.permissions, user.modules, user.allowedModules, user.deniedModules] : null);
 
   function hasPendingLogout() {
     try { pending ||= win.localStorage.getItem(key) === "1"; } catch { /* Storage can be disabled. */ }
@@ -67,7 +67,10 @@ export function createSessionGuard({ root, getUser, onEnd, onUserChanged, onSign
     if (!getUser() || !expiresAt || ended) return;
     const remaining = expiresAt - Date.now();
     if (remaining <= 0) { end("expired"); return; }
-    timer = win.setTimeout(schedule, Math.min(remaining, 24 * 60 * 60 * 1000));
+    timer = win.setTimeout(() => {
+      if (Date.now() >= expiresAt) end("expired");
+      else void check({ background: true });
+    }, Math.min(remaining, 60 * 1000));
   }
   function authenticated(payload) {
     if (ended || hasPendingLogout()) return false;
@@ -99,7 +102,7 @@ export function createSessionGuard({ root, getUser, onEnd, onUserChanged, onSign
     })();
     return signingOut;
   }
-  function check() {
+  function check({ background = false } = {}) {
     if (ended) return Promise.resolve(false);
     if (hasPendingLogout()) return signOut();
     if (checking) return checking;
@@ -108,7 +111,7 @@ export function createSessionGuard({ root, getUser, onEnd, onUserChanged, onSign
       lock("Jste offline. Pro pokračování se připojte k internetu.");
       return Promise.resolve(false);
     }
-    lock("Ověřuji přihlášení…", true);
+    if (!background) lock("Ověřuji přihlášení…", true);
     const ticket = epoch;
     checking = (async () => {
       try {
@@ -119,6 +122,8 @@ export function createSessionGuard({ root, getUser, onEnd, onUserChanged, onSign
         const payload = await response.json();
         if (ticket !== epoch || ended || hasPendingLogout()) return false;
         if (!payload.user || fingerprint(payload.user) !== identity) {
+          epoch += 1;
+          win.clearTimeout(timer);
           lock("Oprávnění se změnila. Obnovuji aplikaci…", true);
           onUserChanged();
           return false;

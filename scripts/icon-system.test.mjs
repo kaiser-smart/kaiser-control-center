@@ -25,6 +25,9 @@ for(const name of Object.keys(iconDefinitions)){
   if(source.sourceType!=='user-attachment')assert.match(source.sourceUrl,/^https:\/\/cdn\.openart\.ai\//);
   assert.equal(source.svgSha256,createHash('sha256').update(saved).digest('hex'),`Source provenance drift: ${name}`);
   assert.match(source.sourceSha256,/^[a-f0-9]{64}$/);
+  if(source.sourceFile.startsWith('docs/icon-reference/nan22/')) {
+    assert.equal(source.sourceSha256,createHash('sha256').update(await readFile(new URL(source.sourceFile,root))).digest('hex'),`OpenArt original changed: ${name}`);
+  }
   if(approved.scope.includes(name)) {
     assert.equal(source.sourceType,'user-attachment',`Wrong approved source: ${name}`);
     assert.equal(source.sourceFile,approved.file);

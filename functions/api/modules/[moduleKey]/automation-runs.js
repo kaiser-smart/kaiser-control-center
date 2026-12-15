@@ -1,3 +1,4 @@
+import { moduleAdministrationReadResponse } from "../../../_lib/module-rules-access.js";
 import { json, requireUserPermission } from "../../../_lib/auth.js";
 import {
   ModuleRulesStoreError,
@@ -28,10 +29,12 @@ export async function onRequestGet({ request, env, params }) {
     return moduleRulesError(error);
   }
 
-  const { response } = await requireUserPermission(env, request, key, "view");
+  const { user, response } = await requireUserPermission(env, request, key, "view");
   if (response) {
     return response;
   }
+  const scopeResponse = moduleAdministrationReadResponse(user);
+  if (scopeResponse) return scopeResponse;
 
   try {
     const [runs, runnerRuns] = await Promise.all([
