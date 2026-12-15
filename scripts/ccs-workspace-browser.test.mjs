@@ -33,6 +33,7 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 1000
 const page = await context.newPage(); page.setDefaultTimeout(12000);
 const scriptErrors = [], posts = [];
 let failReports = false, denyReads = false, denyCsv = false, restricted = false, reports = 0;
+let correctionResponseGate = null;
 page.on('pageerror', error => scriptErrors.push(error.message));
 await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 const base = { account: 'D000001', day: '2026-11-25', localTime: '2026-11-25T10:42:00', utcTime: '2026-11-25T09:42:00Z', timezoneVerified: true,
@@ -62,7 +63,10 @@ await page.route('**/api/ccs*', async route => {
     completedPeriods: [{ from_date: '2026-11-01', to_date: '2026-11-30', completed_at: '2026-12-15T09:00:00Z', job_id: 'synthetic-completed-month', file_hash: 'b'.repeat(64) }] } });
   if (view === 'options') return route.fulfill({ json: { vehicles: restricted ? [] : [{ id: 'vistos-test-1', plate: '1AB2345' }], drivers: restricted ? [] : [{ id: 'person-1', name: 'Synthetic employee' }] } });
   if (view === 'detail') return route.fulfill({ json: visible(params.get('id') === original.id ? original : correction) });
-  if (view === 'correction') return route.fulfill({ json: { correction, candidates: [original], canReplace: true } });
+  if (view === 'correction') {
+    if (correctionResponseGate) await correctionResponseGate;
+    return route.fulfill({ json: { correction, candidates: [original], canReplace: true } });
+  }
   if (view === 'csv') return route.fulfill({ contentType: 'text/csv', body: 'ID;Datum;Celkem\r\nsynthetic;2026-11-25;484' });
   reports++;
   if (failReports) return route.fulfill({ status: 503, json: { error: 'Syntetický výpadek evidence.' } });
@@ -72,6 +76,16 @@ await page.route('**/api/ccs*', async route => {
     groups: { months: [], vehicles: [], drivers: restricted ? [] : [{ key: 'SyntheticPrivatePerson', currency: 'CZK', grossMinor: 36300 }] }, personalDataVisible: !restricted,
     consumption: { reason: 'Nákup není měřená spotřeba.' } } });
 });
+async function openedDetail(row) {
+  const dialog = page.locator('[data-ccs-dialog][open]');
+  await dialog.waitFor({ state: 'visible' });
+  assert.equal(await dialog.locator('code').textContent(), row.export_hash, 'The visible detail must belong to the requested source row');
+  return dialog;
+}
+async function openDetail(row) {
+  await page.locator(`[data-ccs-detail="${row.id}"]`).click();
+  return openedDetail(row);
+}
 try {
   await page.clock.install({ time: new Date('2026-12-15T12:00:00Z') });
   await page.goto(origin);
@@ -80,15 +94,28 @@ try {
     await page.setViewportSize({ width, height: 1000 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `CCS layout overflow at ${width}px`);
   }
-  await page.locator('[data-ccs-detail]').first().click();
+  await openDetail(original);
   await page.locator('[data-ccs-resolve] [name=driverId]').selectOption('person-1');
   await page.locator('[data-ccs-resolve] [name=evidence]').fill('Synthetic person-only confirmation');
   await page.locator('[data-ccs-resolve] button[type=submit]').click();
   await page.waitForFunction(() => !document.querySelector('[data-ccs-dialog]').open);
   assert.equal(posts[0].action, 'assign'); assert.equal(posts[0].driverId, 'person-1');
   assert.equal(Object.hasOwn(posts[0], 'vehicleId'), false, 'person-only UI must not promote the automatic vehicle');
-  await page.locator('[data-ccs-detail]').nth(1).click();
-  assert.equal(await page.locator('[data-ccs-resolve] [name=action]').inputValue(), 'replace');
+  let releaseCorrection;
+  correctionResponseGate = new Promise(resolve => { releaseCorrection = resolve; });
+  const correctionRequested = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/ccs' && url.searchParams.get('view') === 'correction' && url.searchParams.get('id') === correction.id;
+  });
+  let closedWhileLoading;
+  try {
+    await page.locator(`[data-ccs-detail="${correction.id}"]`).click();
+    await correctionRequested;
+    closedWhileLoading = await page.locator('[data-ccs-dialog]').evaluate(dialog => !dialog.open);
+  } finally { releaseCorrection(); correctionResponseGate = null; }
+  assert.equal(closedWhileLoading, true, 'A pending correction preview must not reopen the previous assignment form');
+  const correctionDialog = await openedDetail(correction);
+  assert.equal(await correctionDialog.locator('[data-ccs-resolve] [name=action]').inputValue(), 'replace');
   assert.equal(await page.locator('[data-ccs-resolve] option[value=accept_new]').count(), 0);
   assert.match(await page.locator('[data-ccs-replacement-preview]').innerText(), /363/);
   assert.match(await page.locator('[data-ccs-replacement-preview]').innerText(), /484/);
@@ -115,7 +142,7 @@ try {
   failReports = true; await page.clock.runFor(31000);
   await page.waitForFunction(() => document.querySelector('[data-ccs-freshness]').textContent.includes('poslední načtené údaje'));
   assert.equal(await page.locator('[data-ccs-table] tbody tr').count(), 2);
-  await page.locator('[data-ccs-detail]').first().click();
+  await openDetail(original);
   assert.ok((await page.locator('[data-ccs-dialog]').innerText()).includes('SyntheticPrivatePerson'));
   failReports = false; restricted = true; await page.clock.runFor(31000);
   await page.waitForFunction(() => !document.querySelector('[data-ccs-dialog]').open && !document.querySelector('[data-ccs-dialog]').hasChildNodes());
@@ -130,13 +157,13 @@ try {
   assert.equal(await page.locator('[name=driver]').isVisible(), false);
   assert.equal(await page.locator('[data-ccs-revision]').count(), 0);
   assert.ok(!(await page.locator('[data-ccs-analytics]').innerText()).includes('řidičů'));
-  await page.locator('[data-ccs-detail]').first().click();
+  await openDetail(original);
   assert.ok(!(await page.locator('[data-ccs-dialog]').innerText()).includes('SyntheticPrivate'));
   assert.equal(await page.locator('[data-ccs-resolve]').count(), 0);
   restricted = false;
   await page.goto(origin);
   await page.waitForSelector('html[data-ready=true]');
-  await page.locator('[data-ccs-detail]').first().click();
+  await openDetail(original);
   assert.ok((await page.locator('[data-ccs-dialog]').innerText()).includes('SyntheticPrivatePerson'));
   await page.getByRole('button', { name: 'Zavřít detail' }).click();
   denyReads = true;
@@ -152,13 +179,14 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-ccs-table]').textContent === '');
   assert.ok(!(await page.locator('body').textContent()).includes('SyntheticPrivate'), 'CSV permission loss must also clear the prior projection');
   assert.deepEqual(scriptErrors, []);
-  console.log(`PASS CCS ${engine}: 4 widths, separate person confirmation, correction comparison, revision baseline, safe read refresh, preserved draft, stale-data notice and timer/manual/export permission-loss clearing`);
+  console.log(`PASS CCS ${engine}: 4 widths, separate person confirmation, delayed correction preview, correction comparison, revision baseline, safe read refresh, preserved draft, stale-data notice and timer/manual/export permission-loss clearing`);
 } catch (error) {
   try {
     const geometry = await page.evaluate(() => {
       const describe = element => element.tagName.toLowerCase() + (element.id ? '#' + element.id : '') + [...element.classList].map(name => '.' + name).join('') + (element.getAttribute('name') ? `[name=${element.getAttribute('name')}]` : '');
       return {
         viewport: { width: innerWidth, height: innerHeight }, documentWidth: document.documentElement.scrollWidth,
+        dialog: { open: document.querySelector('[data-ccs-dialog]')?.open, sourceHash: document.querySelector('[data-ccs-dialog] code')?.textContent, action: document.querySelector('[data-ccs-resolve] [name=action]')?.value },
         overflowing: [...document.querySelectorAll('body *')].filter(element => {
           const box = element.getBoundingClientRect();
           return box.width > 0 && box.height > 0 && (box.right > innerWidth + 1 || box.left < -1 || element.scrollWidth > element.clientWidth + 1);

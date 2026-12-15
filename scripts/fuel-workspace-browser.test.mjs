@@ -51,11 +51,12 @@ const fuelLayoutGeometry = scope => {
   const overflow = [...analytics.querySelectorAll('*')].filter(element => {
     if (!element.getClientRects().length) return false;
     const scroller = element.closest('.fuel-table-wrap');
+    const scrolls = scroller && ['auto', 'scroll'].includes(getComputedStyle(scroller).overflowX);
     // Wide table contents belong to their own scrollport. Still record the
     // wrapper's bounds and its scroll dimensions below, without hiding overflow.
-    if (scroller && scroller !== element) return false;
+    if (scrolls && scroller !== element) return false;
     const rect = element.getBoundingClientRect();
-    return rect.left < left - 1 || rect.right > right + 1 || (!scroller && element.scrollWidth > element.clientWidth + 1);
+    return rect.left < left - 1 || rect.right > right + 1 || (!scrolls && element.scrollWidth > element.clientWidth + 1);
   });
   return {
     root: describe(analytics),

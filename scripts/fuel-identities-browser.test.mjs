@@ -172,6 +172,28 @@ async function confirm(page) {
   await page.locator('[data-fia-success]').waitFor({ state: 'visible' });
   assert.match(await page.locator('[data-fia-success]').textContent(), /ověřené|novější změnu/);
 }
+async function assertFitsViewport(page, width, phase) {
+  const geometry = await page.evaluate(() => {
+    const viewport = innerWidth;
+    return { viewport, scrollWidth: document.documentElement.scrollWidth,
+      elements: [...document.querySelectorAll('body,main,.fuel-identities,.fuel-identities *')].flatMap(element => {
+        const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+        if (!rect.width || (rect.right <= viewport + 1 && element.scrollWidth <= element.clientWidth + 1)) return [];
+        return [{ tag: element.tagName, className: element.className, name: element.getAttribute('name'),
+          left: rect.left, right: rect.right, width: rect.width, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+          display: style.display, columns: style.gridTemplateColumns, minWidth: style.minWidth, maxWidth: style.maxWidth,
+          overflowX: style.overflowX, overflowWrap: style.overflowWrap, whiteSpace: style.whiteSpace,
+          text: element.textContent.trim().slice(0, 100) }];
+      }).slice(0, 30) };
+  });
+  const fits = geometry.scrollWidth <= geometry.viewport + 1;
+  if (!fits) {
+    const name = `${phase.toLowerCase()}-${width}-overflow`;
+    await writeFile(path.join(output, `${name}.json`), JSON.stringify(geometry, null, 2));
+    await page.screenshot({ path: path.join(output, `${name}.png`), fullPage: true });
+  }
+  assert.equal(fits, true, `${phase} must fit ${width}px: ${JSON.stringify(geometry)}`);
+}
 
 try {
   await mkdir(output, { recursive: true });
@@ -341,12 +363,12 @@ try {
     assert.equal(previews(model).length, 0);
     assert.equal(mutations(model).length, 0);
     assert.equal(await page.locator('.fuel-identities img').count(), 0);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `Review must fit ${width}px`);
+    await assertFitsViewport(page, width, 'Review');
     await page.screenshot({ path: path.join(output, `review-${width}.png`), fullPage: true });
     await field(page, 'validFrom').fill('2026-12-01T08:00:00+01:00');
     await field(page, 'evidenceId').fill('Synteticky doložené přidělení');
     await preview(page);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `Preview must fit ${width}px`);
+    await assertFitsViewport(page, width, 'Preview');
     await page.screenshot({ path: path.join(output, `preview-${width}.png`), fullPage: true });
     checks.push(`Review proposal prefill preserves explicit validity/evidence; responsive review and preview at ${width}px`);
     await context.close();
