@@ -806,7 +806,7 @@ test('deferred history follows pending parents, shares their lease and excludes 
   assert.deepEqual(await runJobsReadQueue(env,db,contract,{clock:()=>clock,deadline:clock+80000}),[],'installation lease covers the deferred page too');
   return {status:'partial'};
  }});
- assert.deepEqual(calls,['recent_refresh','parent:1','parent:2','initial_backfill']);
+ assert.deepEqual(calls,['recent_refresh','parent:2','parent:1','initial_backfill']);
  assert.equal(reads.length,4);assert.ok(sessions.every(session=>session===sessions[0]));
  assert.equal(sessions[0].size,0);
  assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);
