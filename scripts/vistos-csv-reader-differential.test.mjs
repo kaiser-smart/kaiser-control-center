@@ -45,6 +45,12 @@ test('exact boundary positions for cell/record errors and their equal-position p
   ['Id\n'+'x'.repeat(100001),{}],['Id\n'+'x'.repeat(100000),{}],
   ['Id;Name\r\n1;"abc😀xyz";tail',{maxCellChars:5}],
   ['Id\nabcde',{maxCellChars:3,maxRecordChars:3}],
+  ['Id\n'+'x'.repeat(65),{maxCellChars:32,maxRecordChars:32}],
+  ['Id\n'+'x'.repeat(65),{maxCellChars:32,maxRecordChars:33}],
+  ['Id\n'+'x'.repeat(65),{maxCellChars:33,maxRecordChars:32}],
+  ['Id\n"'+'x'.repeat(65)+'"',{maxCellChars:32,maxRecordChars:33}],
+  ['Id\n"'+'x'.repeat(65)+'"',{maxCellChars:32,maxRecordChars:34}],
+  ['Id\n'+'x'.repeat(15)+'😀tail',{maxCellChars:17,maxRecordChars:17}],
   ['Id\nabcde',{maxCellChars:3,maxRecordChars:4}],
   ['Id\nabcde',{maxCellChars:4,maxRecordChars:3}],
   ['Id\r\nabc\rz',{maxRecordChars:3}],
@@ -59,6 +65,8 @@ test('plain spans preserve whitespace, formulas, Unicode code units and syntacti
  }
  const cp=Uint8Array.from([...enc('Id;Name\r\n1;'),0x8e,0x6c,0x75,0x9d,0x6f,0x75,0xe8,0x6b,0xfd,...enc('\r\n2;"x;y""z"')]);
  for(const width of [1,3,65536])await same(cp,{encoding:'windows-1250'},width);
+ const longCp=Uint8Array.from([...enc('Id;Name\r\n1;'),...Array(128).fill(0x8e)]);
+ for(const width of [1,3,65536])await same(longCp,{encoding:'windows-1250'},width);
 });
 test('deterministic malformed text and lowered limit profiles match baseline',async()=>{
  let seed=0x5ca11e;
