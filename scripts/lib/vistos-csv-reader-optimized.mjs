@@ -138,8 +138,9 @@ export async function* readVistosCsv(source, options) {
         if (c === '\n') { advance(c); continue; }
       }
       // Copy a plain span once instead of allocating a string node per code unit.
+      // Short fields keep the original path to avoid per-field regex/slice overhead.
       // Syntax, line endings and the first offending limit unit retain the slow path.
-      if (state !== 'afterQuote' && c !== delimiter && c !== '"' && c !== '\r' && c !== '\n' && c !== '\0') {
+      if (field.length >= 16 && state !== 'afterQuote' && c !== delimiter && c !== '"' && c !== '\r' && c !== '\n' && c !== '\0') {
         plainBoundary.lastIndex = at;
         const boundary = plainBoundary.exec(text)?.index ?? text.length;
         const take = Math.min(boundary - at, limits.maxRecordChars - recordChars, limits.maxCellChars - field.length);

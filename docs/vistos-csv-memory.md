@@ -6,7 +6,9 @@ CSV #377 at b6b0de6e7f92bba0b86bd429b9d8978943e68a7f, blob
 No production version, API, limits, migrations, deployment or business data change.
 The pending original review branch and other prepared branches remain untouched.
 
-The candidate appends contiguous plain spans from the existing bounded decoded
+The candidate keeps the original character path for the first 16 code units of
+any field, avoiding regex/slice setup for common short IDs and captions. It then
+appends contiguous plain spans from the existing bounded decoded
 chunk, avoiding string-node allocation per code unit. Quotes, delimiters, NUL,
 line endings, after-quote rejection and the first offending limit unit retain
 the original single-unit path. Spans stop before both cell and record limits;
