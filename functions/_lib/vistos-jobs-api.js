@@ -54,7 +54,7 @@ export async function listJobs(scope,url) {
   statements.push(scope.db.prepare(`SELECT * FROM vistos_source_records WHERE ${filter} ORDER BY ${sort},source_id,id LIMIT ? OFFSET ?`).bind(...bind,size,(page-1)*size));
   const snapshot=await scope.db.batch(statements),stats=snapshot[0].results[0],results=snapshot.at(-1).results||[];
   if(dateFilterIndex>=0)stats.unknownDate=snapshot[1].results[0].count;
-  const {results:streams=[]}=await scope.db.prepare(`SELECT mode,status,offset,expected_count,last_success_at,updated_at,error_code FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList'`).bind(scope.installation).all();
+  const {results:streams=[]}=await scope.db.prepare(`SELECT mode,generation,status,offset,expected_count,last_success_at,updated_at,error_code FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList'`).bind(scope.installation).all();
   const importProgress=await scope.db.prepare(`SELECT COUNT(*) AS total,MAX(r.received_at) AS lastReceivedAt,
     COALESCE(SUM(CASE WHEN c.status='compared' AND json_extract(c.comparison_json,'$.parentFingerprint')=r.fingerprint THEN 0 ELSE 1 END),0) AS itemsPending
     FROM vistos_source_records r LEFT JOIN vistos_sync_checkpoints c ON c.installation=r.installation AND c.entity='ServiceListItem' AND c.mode='parent:'||r.source_id

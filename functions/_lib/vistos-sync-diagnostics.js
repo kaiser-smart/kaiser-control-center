@@ -4,7 +4,7 @@ import {jobsCapacityAllowance} from './vistos-import-capacity.js';
 
 const SUMMARY_LIMIT=100;
 const failure=code=>Object.assign(new Error(code),{code,status:400});
-const columns=`c.installation,c.entity,c.mode,c.status,c.offset,c.expected_count,c.last_success_at,c.updated_at,c.error_code`;
+const columns=`c.installation,c.entity,c.mode,c.generation,c.status,c.offset,c.expected_count,c.last_success_at,c.updated_at,c.error_code`;
 
 export function capacityContractStatus(contract,capacity) {
   const evidence=contract.capacityEvidence,reserveBytes=1000000,domains={};

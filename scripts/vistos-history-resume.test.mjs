@@ -1,3 +1,5 @@
+import {readVistosCheckpointSummary,readVistosCheckpointPage} from '../functions/_lib/vistos-sync-diagnostics.js';
+import {listJobs} from '../functions/_lib/vistos-jobs-api.js';
 import {orderedVistosDetails} from '../functions/_lib/vistos-detail-prefetch.js';
 import {readJobItemsSnapshot} from '../functions/_lib/vistos-job-items-snapshot.js';
 import assert from 'node:assert/strict';
@@ -173,4 +175,53 @@ test('invalid prefetched identity leaves no rows or checkpoint advance and relea
  const {db,env}=setup();env.vistosJobReadSessions=new Map();let active=0;
  await assert.rejects(syncVistosBatch(env,{installation:'test',entity:'ServiceList',source:async()=>({rows:[{Id:1},{Id:2},{Id:3}],filtered:3,countEvidence:{filteredReported:true}}),detailSource:async id=>{active++;await new Promise(setImmediate);active--;return {Id:id==='1'?999:Number(id),Number:'H-'+id};}}),e=>e.code==='vistos_detail_identity_mismatch');
  assert.equal(active,0);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,0);assert.equal(db.sqlite.prepare('SELECT offset FROM vistos_sync_checkpoints').get().offset,0);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);db.sqlite.close();
+});
+
+test('diagnostics identify a new comparison generation without reporting stored history as lost',async(t)=>{
+ const {db,env}=setup();t.after(()=>db.sqlite.close());delete env.VISTOS_SHARED_REQUESTS_PER_MINUTE;
+ let ids=[1,2,3,4];
+ const args={installation:'test',entity:'ServiceList',pageSize:2,
+  source:async({offset,length})=>({rows:ids.slice(offset,offset+length).map(Id=>({Id})),filtered:ids.length,countEvidence:{filteredReported:true}}),
+  detailSource:async id=>({Id:Number(id),Number:'H-'+id})};
+ const scope={db,installation:'test',companies:['1'],rights:{finance:false,personal:false}};
+ await syncVistosBatch(env,args);
+ let summary=await readVistosCheckpointSummary(db,scope);
+ assert.equal(summary.streams[0].generation,1);assert.equal(summary.streams[0].offset,2);
+ ids=[2,3,4,5];
+ await assert.rejects(syncVistosBatch(env,args),e=>e.code==='vistos_page_count_changed');
+ summary=await readVistosCheckpointSummary(db,scope);
+ assert.equal(summary.streams[0].generation,1);assert.equal(summary.streams[0].error_code,'vistos_page_count_changed');
+ await syncVistosBatch(env,args);
+ const before=db.sqlite.prepare('SELECT * FROM vistos_sync_checkpoints ORDER BY id').all();
+ summary=await readVistosCheckpointSummary(db,scope);
+ assert.equal(summary.streams[0].generation,2);assert.equal(summary.streams[0].offset,2);
+ assert.equal(summary.streams[0].status,'partial');assert.equal(summary.streams[0].error_code,null);
+ const page=await readVistosCheckpointPage(db,scope,new URLSearchParams({limit:'1'}));
+ assert.equal(page.rows[0].generation,2);assert.equal(page.rows[0].offset,2);
+ const jobs=await listJobs(scope,new URL('https://fixture.invalid/api/jobs?period=all&pageSize=25'));
+ assert.equal(jobs.streams[0].generation,2);assert.equal(jobs.streams[0].offset,2);
+ assert.equal(jobs.importProgress.total,3,'previously stored ID 1 survives the comparison restart');
+ assert.deepEqual(db.sqlite.prepare('SELECT * FROM vistos_sync_checkpoints ORDER BY id').all(),before,'diagnostics cannot reset, advance or rewrite a checkpoint');
+ for(const row of [...summary.streams,...page.rows,...jobs.streams]){
+  for(const key of ['comparison_json','lease_owner','lease_until','last_source_id','fields_json'])assert.equal(Object.hasOwn(row,key),false,key);
+ }
+});
+
+test('checkpoint generations retain parent scope and keyset pagination',async(t)=>{
+ const {db}=setup();t.after(()=>db.sqlite.close());
+ const parent=db.sqlite.prepare("INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,fields_json,fingerprint,received_at,mapping_version) VALUES(?,'test','ServiceList',?,?,'{}','fp','2026-12-01T00:00:00Z','fixture')");
+ parent.run('one','1','1');parent.run('two','2','2');
+ const insert=db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,generation,status,updated_at) VALUES(?,'test','ServiceListItem',?,?,'partial','2026-12-01T00:00:00Z')");
+ insert.run('a','parent:1',7);insert.run('b','parent:2',99);
+ const scope={db,installation:'test',companies:['1']};
+ const first=await readVistosCheckpointPage(db,scope,new URLSearchParams({limit:'1'}));
+ assert.deepEqual(first.rows.map(r=>[r.id,r.generation]),[['a',7]]);
+ assert.equal(first.pagination.hasMore,false);assert.equal(first.pagination.nextCursor,null);
+ const other=await readVistosCheckpointPage(db,{...scope,companies:['2']},new URLSearchParams({limit:'1'}));
+ assert.deepEqual(other.rows.map(r=>[r.id,r.generation]),[['b',99]]);
+ const all=await readVistosCheckpointPage(db,{...scope,companies:['1','2']},new URLSearchParams({limit:'1'}));
+ assert.equal(all.pagination.hasMore,true);assert.equal(all.pagination.nextCursor,'a');
+ const next=await readVistosCheckpointPage(db,{...scope,companies:['1','2']},new URLSearchParams({limit:'1',cursor:all.pagination.nextCursor}));
+ assert.deepEqual(next.rows.map(r=>[r.id,r.generation]),[['b',99]]);
+ await assert.rejects(readVistosCheckpointPage(db,{...scope,companies:[]},new URLSearchParams()),e=>e.code==='vistos_company_scope_required');
 });
