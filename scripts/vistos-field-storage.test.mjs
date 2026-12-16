@@ -170,7 +170,7 @@ function syncDiagnosticsFixture() {
  CREATE TABLE vistos_company_access (user_id TEXT,installation TEXT,company_id TEXT);
  CREATE TABLE module_rules (id TEXT,status TEXT);
  CREATE TABLE vistos_source_records (id TEXT PRIMARY KEY,installation TEXT,entity TEXT,source_id TEXT,company_id TEXT,UNIQUE(installation,entity,source_id));
- CREATE TABLE vistos_sync_checkpoints (id TEXT PRIMARY KEY,installation TEXT,entity TEXT,mode TEXT,status TEXT,offset INTEGER,expected_count INTEGER,last_success_at TEXT,updated_at TEXT,error_code TEXT,comparison_json TEXT,UNIQUE(installation,entity,mode));
+ CREATE TABLE vistos_sync_checkpoints (id TEXT PRIMARY KEY,installation TEXT,entity TEXT,mode TEXT,status TEXT,offset INTEGER,expected_count INTEGER,last_success_at TEXT,updated_at TEXT,error_code TEXT,comparison_json TEXT,generation INTEGER NOT NULL DEFAULT 1,UNIQUE(installation,entity,mode));
  CREATE TABLE vistos_sync_runs (id TEXT PRIMARY KEY,installation TEXT,entity TEXT,mode TEXT,status TEXT,started_at TEXT,finished_at TEXT,rows_seen INTEGER,error_code TEXT,scope_json TEXT);
  CREATE TABLE vistos_tcars_trip_days (installation TEXT,status TEXT,read_at TEXT);`);
  sqlite.prepare("INSERT INTO users (id,name,role,status,active,created_at,updated_at) VALUES ('diagnostics-admin','Diagnostic fixture','admin','active',1,'2026-01-01','2026-01-01')").run();
@@ -187,7 +187,7 @@ function syncDiagnosticsFixture() {
 
 test('large parent history produces bounded status/readiness and exact scoped summaries',async()=>{
  const f=syncDiagnosticsFixture(),{sqlite,db,env}=f;
- const checkpoint=sqlite.prepare('INSERT INTO vistos_sync_checkpoints VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+ const checkpoint=sqlite.prepare('INSERT INTO vistos_sync_checkpoints (id,installation,entity,mode,status,offset,expected_count,last_success_at,updated_at,error_code,comparison_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
  const parent=sqlite.prepare('INSERT INTO vistos_source_records VALUES (?,?,?,?,?)');
  const comparison=JSON.stringify({parentFingerprint:'x'.repeat(512)});
  sqlite.exec('BEGIN');
@@ -201,10 +201,11 @@ test('large parent history produces bounded status/readiness and exact scoped su
  checkpoint.run('cp-other-installation','foreign.invalid','ServiceListItem','parent:1','partial',0,null,null,'2026-12-01T10:00:00Z','private_installation_marker',comparison);
  checkpoint.run('main-stream','fixture.invalid','ServiceList','initial_backfill','partial',40,100,null,'2026-12-01T10:00:00Z',null,comparison);
  sqlite.exec('COMMIT');
+ sqlite.prepare("UPDATE vistos_sync_checkpoints SET generation=7 WHERE id='main-stream'").run();
  assert.ok(sqlite.prepare('SELECT SUM(length(comparison_json)) AS bytes FROM vistos_sync_checkpoints').get().bytes>2*1024*1024);
  const scope={installation:'fixture.invalid',companies:['1']};
  const summary=await readVistosCheckpointSummary(db,scope);
- assert.equal(summary.parentCheckpoints.total,12000);assert.equal(summary.streams.length,1);
+ assert.equal(summary.parentCheckpoints.total,12000);assert.equal(summary.streams.length,1);assert.equal(summary.streams[0].generation,7);
  assert.equal(summary.parentCheckpoints.groups[0].error_code,'vistos_target_capacity_exceeded');
  assert.ok(!JSON.stringify(summary).includes('private_'));
  const first=await readVistosCheckpointPage(db,scope,new URLSearchParams('limit=3'));
@@ -218,7 +219,7 @@ test('large parent history produces bounded status/readiness and exact scoped su
  run.run('foreign-company','fixture.invalid','ServiceListItem','parent:20001','error','2026-12-01T10:02:00Z','2026-12-01T10:02:01Z',0,'private_company_marker','["2"]');
  const status=await handleVistosRequest({env,request:f.request('status')},'integration-status');
  assert.equal(status.status,200);const body=await status.json();
- assert.equal(body.parentCheckpoints.total,12000);assert.equal(body.runs.length,1);
+ assert.equal(body.parentCheckpoints.total,12000);assert.equal(body.runs.length,1);assert.equal(body.streams[0].generation,7);
  assert.equal(body.runs[0].error_code,'vistos_target_capacity_exceeded');
  assert.equal(body.capacity.allowed,false);assert.equal(body.capacity.domains.archive.sizeBytes,9500000);
  assert.ok(JSON.stringify(body).length<50000);assert.ok(!JSON.stringify(body).includes('private_'));
@@ -232,7 +233,7 @@ test('large parent history produces bounded status/readiness and exact scoped su
 });
 
 test('diagnostic stream caps declare truncation and checkpoint pages retain every row',async()=>{
- const f=syncDiagnosticsFixture(),insert=f.sqlite.prepare('INSERT INTO vistos_sync_checkpoints VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+ const f=syncDiagnosticsFixture(),insert=f.sqlite.prepare('INSERT INTO vistos_sync_checkpoints (id,installation,entity,mode,status,offset,expected_count,last_success_at,updated_at,error_code,comparison_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
  for(let i=0;i<105;i++)insert.run('stream-'+String(i).padStart(3,'0'),'fixture.invalid','ServiceList','fixture-'+i,'queued',0,null,null,'2026-12-01T10:00:00Z',null,null);
  const summary=await readVistosCheckpointSummary(f.db,{installation:'fixture.invalid',companies:['1']});
  assert.equal(summary.streams.length,100);assert.equal(summary.streamsTotal,105);assert.equal(summary.streamsTruncated,true);
