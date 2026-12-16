@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { buildMetaModuleSource, resolveBuildMeta } from "./build-meta.mjs";
 import { versionModuleImports } from "./version-module-imports.mjs";
 import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
+import { materializeEmployeeEditorUiSource } from "./employee-editor-ui-source.mjs";
 import { modules } from "../src/data/modules.js";
 import { CUSTOMER_DIRECTORY_ROUTE, CUSTOMER_COMPANIES_ROUTE, CUSTOMER_CONTACTS_ROUTE, CUSTOMER_DIRECTORY_LEGACY_ROUTES } from "../src/data/customerDirectoryRoutes.js";
 import { selfRepairMonitorRouteCapacity, selfRepairMonitorBatch } from "../functions/_lib/self-repair-monitor-config.js";
@@ -29,6 +30,7 @@ function versionedTemplate() {
     .replace('href="src/vistos-workspace.css"', `href="src/vistos-workspace.css?v=${assetVersion}"`)
     .replace('href="src/customer-directory.css"', `href="src/customer-directory.css?v=${assetVersion}"`)
     .replace('href="src/vistos-module.css"', `href="src/vistos-module.css?v=${assetVersion}"`)
+    .replace('href="src/employee-editor.css"', `href="src/employee-editor.css?v=${assetVersion}"`)
     .replace('href="src/ui-system-pilot.css"', `href="src/ui-system-pilot.css?v=${assetVersion}"`)
     .replace('href="src/icon-system.css"', `href="src/icon-system.css?v=${assetVersion}"`)
     .replace('href="src/mobile-workspace.css"', `href="src/mobile-workspace.css?v=${assetVersion}"`)
@@ -154,10 +156,10 @@ await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 await copyDir(src, path.join(dist, "src"));
 const appOutput = path.join(dist, "src/app.js");
-await writeFile(appOutput, materializeReceivablesUiSource(
+await writeFile(appOutput, materializeEmployeeEditorUiSource(materializeReceivablesUiSource(
   await readFile(appOutput, "utf8"),
   await readFile(RECEIVABLES_UI_PATCH_URL, "utf8")
-));
+)));
 await writeFile(
   path.join(dist, "src/data/buildMeta.js"),
   buildMetaModuleSource(buildMeta)

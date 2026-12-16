@@ -1,0 +1,3 @@
+body:has(.employee-editor-backdrop) > .unsaved-changes-backdrop {
+  z-index: 10021;
+}
