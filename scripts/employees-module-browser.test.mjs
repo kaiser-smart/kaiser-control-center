@@ -384,6 +384,68 @@ try {
       return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     });
 
+    if (role === "admin") {
+      const importedId = "test-imported-profile";
+      const importMetadata = {
+        sourceFile: "synthetic-employees.xlsx", sourceSheet: "Employees", sourceRow: 7,
+        excelName: "Importovaná testovací karta", importedAt: "2026-01-01T08:00:00Z", updatedAt: "2026-01-02T08:00:00Z"
+      };
+      const importedProfile = {
+        workCenter: "Testovací středisko", dailyShiftHours: 8, fte: 1, hourlyRate: 0,
+        pensionContribution: 0, transportContribution: 0, otherBonus: 0, cost: 0, childrenCount: 0,
+        ...importMetadata
+      };
+      for (const width of [375, 1440]) {
+        extraCards.set(importedId, {
+          userId: importedId, hasLogin: false, isHrOnly: true, role: "pracovnik", managerId: "", managerName: "",
+          firstName: "Importovaná", lastName: "testovací karta", hrProfileApiStatus: "ready", hrProfile: importedProfile
+        });
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`${origin}/zamestnanci/${importedId}`);
+        await page.locator("#employee-card-title").waitFor();
+        await page.waitForLoadState("networkidle");
+        const open = page.locator(".employee-card-header__actions [data-employee-edit-open]");
+        const close = page.locator(".employee-editor__header [data-employee-edit-close]");
+        const form = page.locator("[data-employee-card-form]");
+        const modal = page.locator("[data-unsaved-modal-root]");
+        const before = employeeWrites.length;
+        await open.click();
+        assert.equal(await form.locator('[name="hrProfile.workCenter"]').inputValue(), importedProfile.workCenter);
+        for (const key of Object.keys(importMetadata)) assert.equal(await form.locator(`[name="hrProfile.${key}"]`).count(), 0, "import metadata has no editable input");
+        await close.click();
+        assert.equal(await modal.count(), 0, "an untouched imported employee closes without an unsaved-changes dialog");
+        await form.waitFor({ state: "detached" });
+        assert.equal(employeeWrites.length, before, "closing an untouched employee performs no write");
+        for (const workCenter of ["Upravené testovací středisko", ""]) {
+          await open.click();
+          await form.locator('[name="hrProfile.workCenter"]').fill(workCenter);
+          await close.click();
+          await modal.waitFor({ state: "visible" });
+          assert.equal(await form.locator('[name="hrProfile.workCenter"]').inputValue(), workCenter, "the unsaved draft keeps edits, including an explicit empty value");
+          const beforeSave = employeeWrites.length;
+          if (workCenter) await page.screenshot({ path: path.join(output, `admin-imported-unsaved-${width}.png`), fullPage: false });
+          await modal.locator('[data-unsaved-action="save"]').click();
+          await form.waitFor({ state: "detached" });
+          await modal.waitFor({ state: "detached" });
+          assert.equal(employeeWrites.length, beforeSave + 1);
+          const saved = employeeWrites.at(-1);
+          assert.equal(saved.id, importedId);
+          assert.equal(saved.payload.hrProfile.workCenter, workCenter, "editing and clearing a visible field both reach the API");
+          assert.deepEqual(Object.fromEntries(Object.keys(importMetadata).map(key => [key, saved.payload.hrProfile[key]])), importMetadata, "saving visible fields preserves every hidden import metadata value");
+          await page.reload();
+          await page.locator("#employee-card-title").waitFor();
+          await page.waitForLoadState("networkidle");
+          await open.click();
+          assert.equal(await form.locator('[name="hrProfile.workCenter"]').inputValue(), workCenter, "API readback retains the saved value, including clearing");
+          await close.click();
+          await form.waitFor({ state: "detached" });
+          assert.equal(await modal.count(), 0, "the saved imported employee reopens and closes cleanly");
+        }
+        uiChecks.push({ role, width, scenario: "Imported employee pristine close; edits and explicit clearing remain guarded and preserve hidden metadata through save/readback", status: "passed" });
+      }
+      extraCards.delete(importedId);
+    }
+
     for (const width of viewportWidths) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(origin);
