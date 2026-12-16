@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { CUSTOMER_DIRECTORY_LEGACY_ROUTES } from "../src/data/customerDirectoryRoutes.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -36,7 +37,7 @@ for (const [pageUrl, expectedBase] of [
   const resolvedBase = new URL(base.href, pageUrl).href;
   assert.equal(resolvedBase, expectedBase, pageUrl);
   assert.equal(location.href, pageUrl, "Base selection must not change the page URL");
-  for (const asset of ["src/app.js", "src/customer-directory.css", "manifest.webmanifest", "icons/apple-touch-icon.png"]) {
+  for (const asset of ["src/app.js", "src/customer-directory.css", "src/employee-editor.css", "manifest.webmanifest", "icons/apple-touch-icon.png"]) {
     assert.equal(new URL(asset, resolvedBase).href, expectedBase + asset, `${pageUrl}: ${asset}`);
   }
 }
@@ -69,9 +70,19 @@ for (const [filename, size] of [
   assert.equal(png[25], 2, "Icon must be opaque RGB, not transparent RGBA");
 }
 
-const routes = JSON.parse(await readFile(path.join(dist, "route-manifest.json"), "utf8")).routes;
-for (const route of [...routes, { path: "/404.html" }]) {
-  const filename = route.path === "/404.html" ? "404.html" : path.join(route.path.slice(1), "index.html");
+const routeManifest = JSON.parse(await readFile(path.join(dist, "route-manifest.json"), "utf8"));
+const routes = [...new Set([
+  ...routeManifest.routes.map(route => route.path),
+  ...Object.keys(CUSTOMER_DIRECTORY_LEGACY_ROUTES)
+])];
+const employeeEditorStylesHref = `src/employee-editor.css?v=${encodeURIComponent(routeManifest.build.version)}`;
+assert.equal(
+  await readFile(path.join(dist, "src/employee-editor.css"), "utf8"),
+  await readFile(path.join(root, "src/employee-editor.css"), "utf8"),
+  "The employee editor stylesheet must be copied into the production build without changes"
+);
+for (const route of [...routes, "/404.html"]) {
+  const filename = route === "/404.html" ? "404.html" : path.join(route.slice(1), "index.html");
   const html = await readFile(path.join(dist, filename), "utf8");
   assert.equal(verifyDocumentBase(html, filename), baseBootstrap);
   assert.match(html, /rel="manifest" href="manifest\.webmanifest\?v=kaiser-original-2"/);
@@ -82,6 +93,10 @@ for (const route of [...routes, { path: "/404.html" }]) {
   assert.ok(html.indexOf("<base href=") < html.indexOf('rel="manifest"'));
   assert.match(html, /src="src\/app\.js\?v=[^"]+"/);
   assert.match(html, /href="src\/styles\.css\?v=[^"]+"/);
+  const stylesheetLinks = [...html.matchAll(/<link\b[^>]*href="(src\/employee-editor\.css[^"]*)"[^>]*>/g)];
+  assert.equal(stylesheetLinks.length, 1, `${filename}: exactly one employee editor stylesheet`);
+  assert.match(stylesheetLinks[0][0], /\brel="stylesheet"/, filename);
+  assert.equal(stylesheetLinks[0][1], employeeEditorStylesHref, `${filename}: employee editor CSS uses the current build version`);
 }
 const headers = await readFile(path.join(dist, "_headers"), "utf8");
 assert.match(headers, /\/\*\n  Cache-Control: no-cache/);
@@ -97,4 +112,4 @@ async function checkNoOfflineCache(directory) {
   }
 }
 await checkNoOfflineCache(dist);
-console.log(`PWA contract passed: ${routes.length} routes + 404, static document base, deep links and GitHub prefix, same-origin identity, 3 opaque PNGs, metadata, revalidation and no offline cache.`);
+console.log(`PWA contract passed: ${routes.length} routes + 404, static document base, deep links and GitHub prefix, same-origin identity, 3 opaque PNGs, metadata, versioned employee editor CSS, revalidation and no offline cache.`);
