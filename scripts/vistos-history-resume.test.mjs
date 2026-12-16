@@ -174,3 +174,105 @@ test('invalid prefetched identity leaves no rows or checkpoint advance and relea
  await assert.rejects(syncVistosBatch(env,{installation:'test',entity:'ServiceList',source:async()=>({rows:[{Id:1},{Id:2},{Id:3}],filtered:3,countEvidence:{filteredReported:true}}),detailSource:async id=>{active++;await new Promise(setImmediate);active--;return {Id:id==='1'?999:Number(id),Number:'H-'+id};}}),e=>e.code==='vistos_detail_identity_mismatch');
  assert.equal(active,0);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_source_records').get().n,0);assert.equal(db.sqlite.prepare('SELECT offset FROM vistos_sync_checkpoints').get().offset,0);assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);db.sqlite.close();
 });
+
+function fairQueueFixture(t,{parents=0,history='partial',refresh='partial'}={}) {
+ const f=setup();t.after(()=>f.db.sqlite.close());
+ Object.assign(f.rules.entities.ServiceList,{priorityFilterVerified:true,recentRefreshVerified:true,recentRefreshFrom:'2026-12-12T00:00:00'});
+ f.rules.entities.ServiceListItem={readVerified:true,parentFilterVerified:true};
+ f.db.sqlite.prepare('UPDATE vistos_integration_contracts SET contract_json=?').run(JSON.stringify(f.rules));
+ const checkpoint=f.db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,offset,expected_count,updated_at,last_success_at) VALUES(?,'test','ServiceList',?,?,0,100,'2026-12-13T12:00:00Z',?)");
+ if(history)checkpoint.run('test:ServiceList:initial_backfill','initial_backfill',history,null);
+ checkpoint.run('test:ServiceList:recent_refresh','recent_refresh',refresh,'2026-12-13T12:00:00Z');
+ f.add=(id,company='1',installation='test')=>f.db.sqlite.prepare("INSERT INTO vistos_source_records(id,installation,entity,source_id,company_id,number,fields_json,fingerprint,received_at,mapping_version) VALUES(?,?,'ServiceList',?,?,'JOB','{}',?,'2026-12-01T00:00:00Z','test')").run(installation+':'+id,installation,String(id),company,'fp'+id);
+ for(let id=1;id<=parents;id++)f.add(id);
+ f.options=(syncBatch,extra={})=>{const at=Date.parse('2026-12-13T12:01:00Z');return {clock:()=>at,deadline:at+80000,syncBatch,...extra};};
+ return f;
+}
+test('a partial recent refresh shares the existing twelve slots with items and one history page',async t=>{
+ const f=fairQueueFixture(t,{parents:20}),calls=[];
+ // Foreign parents must not enter the item queue or its bounded admission count.
+ for(let id=100;id<190;id++)f.add(id,'2');
+ f.add(999,'1','other');
+ const result=await runJobsReadQueue(f.env,f.db,f.rules,f.options(async(_env,args)=>{calls.push(args);return {status:'partial'};},{maxBatches:100}));
+ assert.equal(result.length,12);assert.equal(calls[0].mode,'recent_refresh');assert.equal(calls.at(-1).mode,'initial_backfill');
+ assert.equal(calls.filter(c=>c.entity==='ServiceListItem').length,10);
+ assert.ok(calls.slice(1,-1).every(c=>c.entity==='ServiceListItem'&&Number(c.mode.split(':')[1])<=20));
+ assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);
+});
+test('history keeps a conservative full recent-page reserve near the item backlog threshold',async t=>{
+ const f=fairQueueFixture(t,{parents:60}),calls=[];
+ await runJobsReadQueue(f.env,f.db,f.rules,f.options(async(_env,args)=>{
+  calls.push(args.mode);if(args.mode==='recent_refresh')for(let id=61;id<=80;id++)f.add(id);return {status:'partial'};
+ }));
+ assert.equal(calls[0],'recent_refresh');assert.equal(calls.length,12);assert.ok(!calls.includes('initial_backfill'));
+});
+test('an existing eighty-parent backlog runs items without adding either header stream',async t=>{
+ const f=fairQueueFixture(t,{parents:80}),calls=[];
+ await runJobsReadQueue(f.env,f.db,f.rules,f.options(async(_env,args)=>{calls.push(args);return {status:'partial'};}));
+ assert.equal(calls.length,12);assert.ok(calls.every(c=>c.entity==='ServiceListItem'));
+});
+test('budget, writer, capacity and joined item stops cannot spend the reserved history slot',async t=>{
+ for(const result of [
+  {code:'vistos_request_budget_exhausted'}, {code:'writer_deadline_exceeded'},
+  {code:'vistos_target_capacity_exceeded'}, {code:'d1_bulk_capacity_blocked'}, {joined:true}
+ ])await t.test(result.code||'joined',async st=>{
+  const f=fairQueueFixture(st,{parents:1}),calls=[];let session;
+  await runJobsReadQueue(f.env,f.db,f.rules,f.options(async(env,args)=>{
+   session=env.vistosJobReadSessions;session.set('fixture',true);calls.push(args.mode);
+   if(args.entity==='ServiceListItem')return result;return {status:'partial'};
+  }));
+  assert.deepEqual(calls,['recent_refresh','parent:1']);assert.equal(session.size,0);
+  assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);
+ });
+});
+test('a deadline reached during item work cannot start the reserved history page',async t=>{
+ const f=fairQueueFixture(t,{parents:1}),calls=[];let at=Date.parse('2026-12-13T12:01:00Z');const deadline=at+80000;
+ await runJobsReadQueue(f.env,f.db,f.rules,{deadline,clock:()=>at,syncBatch:async(_env,args)=>{
+  calls.push(args.mode);if(args.entity==='ServiceListItem')at=deadline-10000;return {status:'partial'};
+ }});
+ assert.deepEqual(calls,['recent_refresh','parent:1']);
+});
+test('small batch limits and missing or completed history keep current items first',async t=>{
+ for(const config of [{maxBatches:1},{maxBatches:2},{history:null},{history:'compared'}])await t.test(JSON.stringify(config),async st=>{
+  const f=fairQueueFixture(st,{parents:3,...config}),calls=[];
+  await runJobsReadQueue(f.env,f.db,f.rules,f.options(async(_env,args)=>{calls.push(args.mode);return {status:'partial'};},config));
+  assert.equal(calls[0],'recent_refresh');assert.ok(!calls.includes('initial_backfill'));
+  if(config.maxBatches)assert.equal(calls.length,config.maxBatches);
+  else assert.equal(calls.length,4);
+ });
+});
+test('history advances through a real recent count-change restart without relaxing checkpoint or window validation',async t=>{
+ const f=fairQueueFixture(t);
+ const base=Date.now(),modified=new Date(base).toISOString().slice(0,19);
+ f.rules.entities.ServiceList.recentRefreshFrom=new Date(base-2*86400000).toISOString().slice(0,19);
+ f.db.sqlite.prepare('UPDATE vistos_integration_contracts SET contract_json=?').run(JSON.stringify(f.rules));
+ let tick=0;const batches=[];
+ const run=()=>runJobsReadQueue(f.env,f.db,f.rules,{clock:()=>base+tick*60000,deadline:base+tick*60000+80000,syncBatch:async(env,args)=>{
+  batches.push(args.mode);
+  if(args.entity==='ServiceListItem'){
+   const id=args.mode.slice('parent:'.length),row=f.db.sqlite.prepare("SELECT fingerprint FROM vistos_source_records WHERE installation='test' AND entity='ServiceList' AND source_id=?").get(id);
+   f.db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,comparison_json,updated_at,last_success_at) VALUES(?,'test','ServiceListItem',?,'compared',?,?,?) ON CONFLICT(id) DO UPDATE SET status='compared',comparison_json=excluded.comparison_json,updated_at=excluded.updated_at,last_success_at=excluded.last_success_at").run('test:ServiceListItem:'+args.mode,args.mode,JSON.stringify({parentFingerprint:row.fingerprint}),new Date(base).toISOString(),new Date(base).toISOString());
+   return {status:'compared'};
+  }
+  const recent=args.mode==='recent_refresh',count=recent?(tick===0?3:4):100;
+  return syncVistosBatch(env,{...args,pageSize:1,now:new Date(base+tick*60000).toISOString(),
+   source:async({offset,length})=>({rows:Array.from({length:Math.min(length,count-offset)},(_,i)=>({Id:(recent?1001:1)+offset+i})),filtered:count,countEvidence:{filteredReported:true}}),
+   detailSource:async id=>({Id:Number(id),Number:'JOB-'+id,Modified:modified})});
+ }});
+ // The fresh recent fixture has no expected count yet.
+ f.db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET expected_count=NULL WHERE mode='recent_refresh'").run();
+ const first=await run(),window=f.db.sqlite.prepare("SELECT window_from,window_to FROM vistos_sync_checkpoints WHERE mode='recent_refresh'").get();
+ assert.equal(first[0].status,'partial');tick++;
+ const second=await run();assert.equal(second[0].code,'vistos_page_count_changed');
+ let recent=f.db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='recent_refresh'").get();
+ assert.equal(recent.offset,1);assert.equal(recent.confirmed_through,null);tick++;
+ await run();recent=f.db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='recent_refresh'").get();
+ assert.equal(recent.generation,2);assert.equal(recent.offset,1);assert.equal(recent.confirmed_through,null);
+ assert.deepEqual({window_from:recent.window_from,window_to:recent.window_to},{...window});
+ const history=f.db.sqlite.prepare("SELECT * FROM vistos_sync_checkpoints WHERE mode='initial_backfill'").get();
+ assert.equal(history.generation,1);assert.equal(history.offset,3);assert.equal(history.status,'partial');
+ assert.equal(f.db.sqlite.prepare("SELECT COUNT(*) n FROM vistos_sync_seen WHERE checkpoint_id=? AND generation=1").get(history.id).n,3);
+ assert.equal(batches.filter(m=>m==='initial_backfill').length,3);
+ assert.equal(f.db.sqlite.prepare("SELECT COUNT(*) n FROM vistos_sync_runs WHERE error_code='vistos_page_count_changed'").get().n,1);
+ assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) n FROM vistos_sync_entity_locks').get().n,0);
+});

@@ -1,5 +1,5 @@
 import {praguePlanningDay,plannedJobsEnabled,plannedJobsDue} from './vistos-job-planning-window.js';
-import {syncVistosBatch} from './vistos-integration-store.js';
+import {syncVistosBatch,VISTOS_DETAIL_PAGE_LIMIT} from './vistos-integration-store.js';
 import {jobsCapacityPreflight} from './vistos-jobs-capacity-guard.js';
 import {recentJobsRefreshEnabled,recentJobsRefreshDue} from './vistos-job-refresh-window.js';
 
@@ -42,6 +42,7 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
     // Stop reading once that threshold is reached; the UI still calculates the
     // exact pending count independently for its progress display.
     const backlog=parentReads?await db.prepare(`SELECT COUNT(*) AS count FROM (SELECT 1 ${join} AND ${pending} LIMIT ${ITEM_BACKLOG_LIMIT})`).bind(installation,...companies).first():null;
+    let recentRead=false;
     // Stop adding headers when their items fall behind; resume automatically once
     // the queue drains. This bounds the visible gap instead of growing it forever.
     if(contract.entities?.ServiceList?.readVerified&&Number(backlog?.count||0)<ITEM_BACKLOG_LIMIT&&canStart()) {
@@ -53,6 +54,7 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
       const priorityDue=rules.priorityFilterVerified&&(cp?.status!=='compared'||cp.window_from!==rules.priorityWindow?.from||cp.window_to!==rules.priorityWindow?.to);
       const mode=recentJobsRefreshEnabled(rules)&&recentJobsRefreshDue(refresh,now)?'recent_refresh':currentDue?'current_planned':priorityDue?'priority_backfill':'initial_backfill';
       if(!await read('ServiceList',mode))return reads;
+      recentRead=mode==='recent_refresh';
     }
     if(parentReads&&canStart()) {
       const staleBefore=new Date(clock()-86400000).toISOString();
@@ -60,17 +62,25 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
       // While history is explicitly unfinished, keep daily refresh for current
       // jobs only. Pending/changed parents always retain the same age queue.
       const historyPending=history&&history.status!=='compared';
+      // A changing recent window must not monopolize every header turn. Reserve
+      // at most one existing batch slot, after items, without expanding any limit.
+      const reserveHistory=recentRead&&historyPending&&reads.length+1<limit
+        &&Number(backlog?.count||0)+VISTOS_DETAIL_PAGE_LIMIT<ITEM_BACKLOG_LIMIT;
       const day=praguePlanningDay(now);
       const staleScope=historyPending?' AND r.planned_start<=? AND r.planned_end>=?':'';
       // All unfinished parents, including changed fingerprints, share an age queue.
       // New parents use their import time; failed attempts rotate on updated_at.
       const {results:parents=[]}=await db.prepare(`SELECT r.source_id ${join} AND (${pending} OR (c.last_success_at<?${staleScope}))
         ORDER BY CASE WHEN ${pending} THEN 0 ELSE 1 END,COALESCE(NULLIF(c.updated_at,''),r.received_at,''),r.planned_day DESC,r.source_id DESC LIMIT ?`)
-        .bind(installation,...companies,staleBefore,...(historyPending?[day,day]:[]),limit-reads.length).all();
+        .bind(installation,...companies,staleBefore,...(historyPending?[day,day]:[]),limit-reads.length-(reserveHistory?1:0)).all();
       for(const parent of parents) {
         if(!canStart())break;
-        if(!await read('ServiceListItem','parent:'+parent.source_id))break;
+        if(!await read('ServiceListItem','parent:'+parent.source_id))return reads;
       }
+      // The initial backlog plus the maximum recent page is a conservative
+      // bound even if every recent header changed. Item work can only drain it;
+      // avoid another potentially long pending-parent join just to count again.
+      if(reserveHistory&&canStart())await read('ServiceList','initial_backfill');
     } else if(items?.readVerified&&canStart())await read('ServiceListItem','initial_backfill');
     return reads;
   } finally {

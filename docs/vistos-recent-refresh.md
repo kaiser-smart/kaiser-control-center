@@ -8,7 +8,7 @@ Modified nemá ověřenou časovou zónu. Filtr proto nepředstírá přesný p�
 
 Neúspěšná nebo přerušená dávka zachová okno i offset. Referenční bod se posune až atomicky s poslední úspěšnou dávkou celého okna. Porovnání nevymaže záznamy, které nebyly v dalším měnícím se okně pozorovány. Změna otisku hlavičky nadále vyžaduje nové porovnání jejích položek.
 
-Runner rozpracovaný nebo splatný recent_refresh vybírá před historií. Po úspěchu nechá alespoň 15 minut prostor priority_backfill a historii. Není to záruka 15minutové čerstvosti: nedokončené dávky, fronta položek, kapacita a sdílený limit mají přednost. Hranice fronty 80, instalační i entitní zámky, velikosti dávek a sdílený limit 60 požadavků/min se nemění.
+Runner rozpracovaný nebo splatný recent_refresh vybírá jako první hlavičkovou dávku. Po úspěchu nechá alespoň 15 minut prostor priority_backfill a historii. Za níže uvedených podmínek může historie dostat jednu další dávku i během recent průchodu. Není to záruka 15minutové čerstvosti: nedokončené dávky, fronta položek, kapacita a sdílený limit mají přednost. Hranice fronty 80, instalační i entitní zámky, velikosti dávek a sdílený limit 60 požadavků/min se nemění.
 
 Testy ověřují skutečnou SQLite persistenci okna, obnovu po 429, rollback při chybě zápisu, kontrolu Modified včetně výlučné horní meze, zachování watermarku, přechod roku a letního času, výběr režimu, firemní rozsah a backlog guard. Lokálně prošly 3 testy okna a všech 33 testů jobs-payments.
 
@@ -27,3 +27,18 @@ Lokálně prošlo 41 testů: 34 integračních, 4 pro životní cyklus a odděle
 Při souběžné produkční kontrole čtyř detailů se objevily dva obecné vistos_storage_unavailable / HTTP 503; následná jednotlivá čtení stejných Id prošla. Verze 0.1.927 při této obecné chybě jednou zopakuje pouze GET seznamu, detailu nebo historie po 150 ms. Opakování znovu ověří přihlášení i aktuální firemní rozsah. Známé chyby oprávnění a podmínek propojení se neobcházejí, zápisy ani přenosy se neopakují, trvalá chyba zůstane viditelná.
 
 Jde o omezené zotavení z přechodné chyby čtení; původní příčina obecného selhání nebyla doložená. Není dovoleno vydávat tuto změnu za potvrzení opravy všech příčin HTTP 503.
+
+
+## Historie během opakovaných recent_refresh — KAI-3
+
+Rozpracovaný recent_refresh zůstává první hlavičkovou dávkou. Pokud existuje nedokončený historický checkpoint a ověřené čtení položek podle rodiče, fronta může vyhradit jednu ze stávajících nejvýše 12 dávek historii. Nejprve provede položky v původním pořadí; historie smí začít až po nich a pouze při zachování rezervy 10 sekund před původním deadlinem. Při limitu jedné nebo dvou dávek se další historie nepřidává.
+
+Rezervace vyžaduje, aby počáteční počet čekajících rodičů plus maximální velikost nedávné detailové stránky (20) zůstal pod hranicí 80. Jde o konzervativní horní odhad i při změně všech hlaviček stránky. Uvolněné položky se pro tento odhad neodečítají; není nutný další průchod rozsáhlým spojením checkpointů. Blízko hranice běží původní zpracování položek bez dodatečné historické stránky.
+
+Vyčerpaný sdílený API rozpočet, časový nebo kapacitní stop a připojení k již běžící položkové dávce ukončí běh před rezervovanou historií. Nemění se minutový plán, rozpočet 60 skutečných požadavků, omezení detailů, kapacitní ochrana ani zámky. Nový historický checkpoint se kvůli rezervaci nezakládá. Není zaručená vyšší rychlost při nedostatku rozpočtu nebo času.
+
+Ochrany stránkování recent_refresh zůstávají povinné: změna počtu nebo posunutá kotva neznamená povolení pokračovat s neověřeným offsetem. Obnovuje se nová generace v původním pevném okně; watermark se posune pouze po úplném porovnání.
+
+Produkční diagnostický vzorek 15. 12. 2026, 09:33–10:44 SEČ, obsahoval 59 běhů ServiceList z nejvýše 600 posledních záznamů: 50 recent_refresh, z toho 11 chyb vistos_page_count_changed, a 9 historických dávek se 164 načtenými pozicemi. Po úspěšném recent porovnání v 10:26 SEČ následovalo období postupu historie. Generace proto samy o sobě nejsou počtem chyb. Kód této chyby pokrývá změněný počet i posunutou kotvu; samotné uložené běhy je nerozlišují. Čtení metadat zpracovalo 275 řádků a nic nezapsalo.
+
+Ověření změny běží v GitHub Actions, včetně skutečné SQLite persistence během změny počtu výsledků: historie navazuje třikrát, recent odmítne neplatný offset, zachová okno i watermark a obnoví generaci. Další případy ověřují backlog, firemní rozsah, celkový počet dávek, stop kódy, deadline, uvolnění zámku a vyčištění relace. Schválení Radimem, nasazení a následné sledování skutečných plánovaných běhů jsou samostatné dosud nesplněné kroky.
