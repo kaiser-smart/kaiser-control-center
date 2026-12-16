@@ -42,6 +42,7 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
     // Stop reading once that threshold is reached; the UI still calculates the
     // exact pending count independently for its progress display.
     const backlog=parentReads?await db.prepare(`SELECT COUNT(*) AS count FROM (SELECT 1 ${join} AND ${pending} LIMIT ${ITEM_BACKLOG_LIMIT})`).bind(installation,...companies).first():null;
+    let deferredMode=null;
     // Stop adding headers when their items fall behind; resume automatically once
     // the queue drains. This bounds the visible gap instead of growing it forever.
     if(contract.entities?.ServiceList?.readVerified&&Number(backlog?.count||0)<ITEM_BACKLOG_LIMIT&&canStart()) {
@@ -52,6 +53,12 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
       const currentDue=plannedJobsEnabled(rules)&&plannedJobsDue(planned,praguePlanningDay(now));
       const priorityDue=rules.priorityFilterVerified&&(cp?.status!=='compared'||cp.window_from!==rules.priorityWindow?.from||cp.window_to!==rules.priorityWindow?.to);
       const mode=recentJobsRefreshEnabled(rules)&&recentJobsRefreshDue(refresh,now)?'recent_refresh':currentDue?'current_planned':priorityDue?'priority_backfill':'initial_backfill';
+      // A partial recent refresh must not monopolize every minute tick. Keep
+      // current headers and their parents first, then use only spare run capacity
+      // for one lower-priority header page under the same guards and lease.
+      if(mode==='recent_refresh')deferredMode=currentDue?'current_planned':priorityDue?'priority_backfill':'initial_backfill';
+      else if(mode==='current_planned')deferredMode=priorityDue?'priority_backfill':'initial_backfill';
+      else if(mode==='priority_backfill')deferredMode='initial_backfill';
       if(!await read('ServiceList',mode))return reads;
     }
     if(parentReads&&canStart()) {
@@ -69,9 +76,20 @@ export async function runJobsReadQueue(env,db,contract,{maxBatches=12,deadline=D
         .bind(installation,...companies,staleBefore,...(historyPending?[day,day]:[]),limit-reads.length).all();
       for(const parent of parents) {
         if(!canStart())break;
-        if(!await read('ServiceListItem','parent:'+parent.source_id))break;
+        if(!await read('ServiceListItem','parent:'+parent.source_id))return reads;
       }
-    } else if(items?.readVerified&&canStart())await read('ServiceListItem','initial_backfill');
+    } else if(items?.readVerified&&canStart()) {
+      if(!await read('ServiceListItem','initial_backfill'))return reads;
+    }
+    if(deferredMode&&canStart()) {
+      const history=deferredMode==='initial_backfill'?await db.prepare("SELECT status FROM vistos_sync_checkpoints WHERE installation=? AND entity='ServiceList' AND mode='initial_backfill'").bind(installation).first():null;
+      if(deferredMode!=='initial_backfill'||history?.status!=='compared') {
+        // Header and parent reads may change this count. Recheck the same bounded,
+        // company-scoped gate immediately before admitting the deferred page.
+        const remaining=parentReads?await db.prepare(`SELECT COUNT(*) AS count FROM (SELECT 1 ${join} AND ${pending} LIMIT ${ITEM_BACKLOG_LIMIT})`).bind(installation,...companies).first():null;
+        if(Number(remaining?.count||0)<ITEM_BACKLOG_LIMIT&&canStart())await read('ServiceList',deferredMode);
+      }
+    }
     return reads;
   } finally {
     readEnv.vistosJobReadSessions.clear();
