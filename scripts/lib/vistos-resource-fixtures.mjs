@@ -7,6 +7,8 @@ import {deflateRawSync} from 'node:zlib';
 const bindingPath=join(process.env.VISTOS_BOUND_FIXTURES,'binding/scripts/lib/vistos-bound-validation.mjs');
 const bindingBytes=readFileSync(bindingPath);
 assert.equal(createHash('sha1').update('blob '+bindingBytes.length+'\0').update(bindingBytes).digest('hex'),'112d5c990ab2b02166dcd21a0310701827807e94');
+const bindingValues=readFileSync(join(process.env.VISTOS_BOUND_FIXTURES,'binding/functions/_lib/vistos-values.js'));
+assert.equal(createHash('sha1').update('blob '+bindingValues.length+'\0').update(bindingValues).digest('hex'),'2b6fa45f1fc1340ae9fbd609c633c62133319d9d');
 const {validateBoundVistosOriginal}=await import(pathToFileURL(bindingPath).href);
 globalThis.crypto ||=webcrypto;
 const root=process.env.VISTOS_BOUND_FIXTURES;

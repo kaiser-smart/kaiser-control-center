@@ -26,7 +26,7 @@ if(worker){
  }
  globalThis.gc?.();
  const before=process.memoryUsage(),peakBefore=process.resourceUsage().maxRSS*1024,cpu=process.cpuUsage(),start=performance.now();
- let observed=0,pages=0,complete=false,status,issues=[],sourceBytes=0;
+ let observed=0,pages=0,complete=false,status,issues=[],sourceBytes=0,readerHeaderRows=0;
  if(cfg.mode==='bound'){
   const writes=f.bucket.puts,r=await validateBoundVistosOriginal(f.bucket,f.input,f.services);
   assert.equal(f.bucket.puts,writes,'no writes during measured validation');
@@ -40,12 +40,19 @@ if(worker){
   try{
    const source=cfg.format==='csv'?readVistosCsv(bytes,{format:'csv',delimiter:';',encoding:cfg.encoding||'utf-8'}):readVistosXlsx(bytes,{sheetName:'Company'});
    for await(const e of source){
-    if(e.type==='page'){observed+=e.rows.length;pages++;}
+    if(e.type==='page'){
+     if(cfg.format==='xlsx'&&pages===0){
+      assert.equal(e.rows[0].rowNumber,1);
+      assert.deepEqual(e.rows[0].cells.map(c=>c.value),['Id','Name']);readerHeaderRows=1;
+     }
+     observed+=e.rows.length;pages++;
+    }
     if(e.type==='complete'){complete=e.parseComplete===true;sourceBytes=e.sourceBytesRead??e.sourceBytes;}
    }
    status=complete?'complete':'incomplete';
   }catch(e){issues.push(e.code||'unexpected');status='rejected';}
  }
+ if(cfg.mode==='reader')observed-=readerHeaderRows;
  const wallMs=performance.now()-start,used=process.cpuUsage(cpu),after=process.memoryUsage(),maxRSS=process.resourceUsage().maxRSS*1024;
  if(cfg.valid){assert.equal(complete,true);assert.equal(observed,cfg.rows);assert.equal(sourceBytes,cfg.byteLength);}
  else{
@@ -53,7 +60,7 @@ if(worker){
   assert.ok(issues.includes(cfg.reason),'expected rejection '+cfg.reason+'; actual '+issues.join(','));
  }
  const result={case:cfg.name,mode:cfg.mode,repetition:cfg.repetition,inputBytes:bytes.length,inputSha256:cfg.sha256,
-  worksheetBytes:cfg.worksheetBytes??null,expectedRows:cfg.rows,observedRows:observed,pages,complete,status,issues,
+  worksheetBytes:cfg.worksheetBytes??null,expectedRows:cfg.rows,observedRows:observed,readerHeaderRowsExcluded:readerHeaderRows,pages,complete,status,issues,
   wallMs:+wallMs.toFixed(2),cpuUserMs:+(used.user/1000).toFixed(2),cpuSystemMs:+(used.system/1000).toFixed(2),
   beforeBytes:before,afterBytes:after,processMaxRssBytes:maxRSS,processPeakBeforeValidationBytes:peakBefore,
   processMaxRssMiB:mib(maxRSS),bindingWrites:cfg.mode==='bound'?0:null,writeReady:false};
@@ -130,5 +137,9 @@ if(worker){
   if(process.env.GITHUB_STEP_SUMMARY)writeFileSync(process.env.GITHUB_STEP_SUMMARY,lines.join('\n')+'\n',{flag:'a'});
   console.log('REPORT_SHA256 '+hash(readFileSync(join(output,'measurements.json'))));
   console.log('VERIFIED_MEASUREMENTS '+results.length);
+ }catch(error){
+  writeFileSync(join(output,'failed-measurements.json'),JSON.stringify({version:'vistos-resource-partial-v1',complete:false,
+   sourceHead:process.env.VISTOS_SOURCE_HEAD||null,error:String(error.message),results},null,2)+'\n');
+  throw error;
  }finally{rmSync(temp,{recursive:true,force:true});}
 }
