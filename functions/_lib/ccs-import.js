@@ -36,20 +36,22 @@ function isoDate(value) {
   const out=`${m[3]}-${m[2]}-${m[1]}`;
   if(+m[3]<2000||+m[3]>2100||new Date(out+'T00:00:00Z').toISOString().slice(0,10)!==out)fail('invalid_date');return out;
 }
-function instants(local) {
+function instants(local, timezone = 'Europe/Prague') {
   const naive=Date.parse(local+'Z');if(!Number.isFinite(naive))return [];
+  if(timezone==='UTC')return new Date(naive).toISOString().slice(0,19)===local?[new Date(naive).toISOString()]:[];
+  if(timezone!=='Europe/Prague')fail('ccs_source_contract_invalid');
   return [0,60,120,180].map(offset=>new Date(naive-offset*60000)).filter(d=>formatter.format(d).replace(' ','T')===local).map(d=>d.toISOString());
 }
-export function transactionTime(dateValue,timeValue) {
+export function transactionTime(dateValue,timeValue,{timezone='Europe/Prague'}={}) {
   const date=isoDate(dateValue),raw=txt(timeValue),warnings=[];
   let local=null,utc=null;
   if(/^\d{2}:\d{2}(:\d{2})?$/.test(raw)) {
-    local=date+'T'+raw+(raw.length===5?':00':'');const candidates=instants(local);
+    local=date+'T'+raw+(raw.length===5?':00':'');const candidates=instants(local,timezone);
     if(candidates.length===1)utc=candidates[0];else warnings.push(candidates.length?'ambiguous_dst_time':'invalid_local_time');
   }else if(!raw||raw===txt(dateValue)){warnings.push('time_missing_in_export');}
   else fail('unsupported_time_format');
   const next=new Date(Date.parse(date+'T00:00:00Z')+86400000).toISOString().slice(0,10);
-  const start=instants(date+'T00:00:00')[0],end=instants(next+'T00:00:00')[0];
+  const start=instants(date+'T00:00:00',timezone)[0],end=instants(next+'T00:00:00',timezone)[0];
   return {date,local,utc,precision:utc?'minute':local?'ambiguous':'day',from:utc||start,to:utc?new Date(Date.parse(utc)+60000).toISOString():end,warnings};
 }
 const categories=new Map([
@@ -99,6 +101,15 @@ export function resolveCcsVehicle(row,aliases=[]) {
   if(!cards.length||row.time.precision==='ambiguous')return {status:'needs_evidence',vehicleId:null,candidateVehicleIds:vehicles,evidenceIds:valid.map(a=>a.id)};
   return {status:'verified',vehicleId:cards[0].vehicleId,candidateVehicleIds:vehicles,evidenceIds:valid.map(a=>a.id)};
 }
+// Duplicate candidates use the timestamp printed in the original export. An
+// old importer may have guessed UTC, while a later source contract proves a
+// different timezone. That conversion must not turn the same purchase into a
+// new accepted cost. Missing source time remains deliberately ambiguous.
+export function ccsSameSourceTime(left, right) {
+  if (left?.time?.local && right?.time?.local) return left.time.local === right.time.local;
+  if (left?.time?.local || right?.time?.local) return true;
+  return !left?.time?.utc || !right?.time?.utc || left.time.utc === right.time.utc;
+}
 export function planCcsImport(rows,{fileHash,previousFiles=[],existingRows=[],aliases=[]}={}) {
   if(!/^[a-f0-9]{64}$/.test(fileHash||''))fail('file_hash_required');
   if(previousFiles.includes(fileHash))return {status:'already_seen_file',writes:false,rows:[],counts:{alreadySeen:rows.length}};
@@ -106,12 +117,12 @@ export function planCcsImport(rows,{fileHash,previousFiles=[],existingRows=[],al
   const batchIndex=bucket(rows),existingIndex=bucket(existingRows);
   const eventIndex=new Map();for(const row of existingRows){const group=eventIndex.get(row.eventCandidateKey)||[];group.push(row);eventIndex.set(row.eventCandidateKey,group);}
   const counts={},planned=rows.map(row=>{
-    const sameBatch=batchIndex.get(row.candidateKey).filter(other=>other!==row&&(!other.preciseKey||!row.preciseKey||other.preciseKey===row.preciseKey));
-    const previous=(existingIndex.get(row.candidateKey)||[]).filter(other=>!other.preciseKey||!row.preciseKey||other.preciseKey===row.preciseKey);
+    const sameBatch=batchIndex.get(row.candidateKey).filter(other=>other!==row&&ccsSameSourceTime(other,row));
+    const previous=(existingIndex.get(row.candidateKey)||[]).filter(other=>ccsSameSourceTime(other,row));
     let action='stage_new';
     if(sameBatch.length)action='review_collision';
     else if(previous.length)action=previous.length===1&&(previous[0].billing!==row.billing||previous[0].invoiceId!==row.invoiceId)?'review_revision':'review_possible_duplicate';
-    else if((eventIndex.get(row.eventCandidateKey)||[]).some(other=>!other.time.utc||!row.time.utc||other.time.utc===row.time.utc))action='review_source_correction';
+    else if((eventIndex.get(row.eventCandidateKey)||[]).some(other=>ccsSameSourceTime(other,row)))action='review_source_correction';
     else if(!row.preciseKey)action='review_missing_time';
     counts[action]=(counts[action]||0)+1;
     return {...row,action,identity:resolveCcsVehicle(row,aliases),operationallyCommitted:false};

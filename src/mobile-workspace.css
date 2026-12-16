@@ -306,7 +306,7 @@
   #app .ui-system-v2 .fuel-period { padding:6px 10px; min-height:44px; font-size:12px; }
   #app .ui-system-v2 .fuel-kpis { margin:8px 0; }
   #app .ui-system-v2 .fuel-data-state :is(strong,span) { font-size:12px; }
-  #app .ui-system-v2 :is(.access-permissions-wrap,.fuel-table-wrap,.self-repair-list,.self-repair-detail,.absence-worklist) { max-height:none; overflow:visible; min-width:0; }
+  #app .ui-system-v2 :is(.access-permissions-wrap,.self-repair-list,.self-repair-detail,.absence-worklist) { max-height:none; overflow:visible; min-width:0; }
   #app .ui-system-v2 .access-permissions-table .mobile-record { grid-template-columns:minmax(0,1fr) 0 64px; }
   #app .ui-system-v2 .access-permissions-table .mobile-record--open > td:not(.mobile-record-key):not(.mobile-record-toggle) { display:flex; align-items:center; justify-content:space-between; min-height:44px; }
   #app .ui-system-v2 .access-check { min-height:44px; min-width:44px; display:grid; place-items:center; }

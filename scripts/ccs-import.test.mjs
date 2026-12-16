@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CCS_HEADERS,parseCcsCsv,decimalUnits,transactionTime,normalizeCcsMatrix,resolveCcsVehicle,planCcsImport,measuredConsumption} from '../functions/_lib/ccs-import.js';
+import { readCcsSourceContract, applyCcsSourceContract } from '../functions/_lib/ccs-source-contract.js';
 const account='D000001',card='7000000000000000001',hash='a'.repeat(64);
 const fixture=()=>[account,'Testovací společnost','Nevyfakturované pouze','','25.10.2026','10:42:00',card,'Test řidič','1AB 2345','','0','Nafta','Test místo','Test adresa','Test město','10,00','36,30','0,210000','300,00','63,00','363,00','Koruna česká','Prodej-nákup'];
 function row(changes={}){const v=fixture();for(const [key,val]of Object.entries(changes))v[CCS_HEADERS.indexOf(key)]=val;return normalizeCcsMatrix([CCS_HEADERS,v],{expectedAccount:account,sourceFormat:'xlsx'})[0];}
@@ -35,3 +36,26 @@ test('Card reassigned during date-only day is conflict',()=>{const r=row({'Čas 
 test('Validity end is exclusive',()=>assert.equal(resolveCcsVehicle(row(),[alias({validTo:'2026-10-25T09:42:00Z'})]).status,'needs_evidence'));
 test('Unknown currency stays separate in totals',()=>{const p=planCcsImport([row(),row({'Měna':'Euro'})],{fileHash:hash});assert.equal(p.totals.CZK.grossMinor,36300);assert.equal(p.totals.Euro.grossMinor,36300);});
 test('Measured consumption requires complete telemetry',()=>{assert.equal(measuredConsumption({distanceKm:100,consumed:20}).available,false);const t={complete:true,vehicleId:'v1',sourceEvidenceId:'tcars:1',unit:'l',consumed:30,distanceKm:150,from:'2026-10-01T00:00:00Z',to:'2026-10-02T00:00:00Z'};assert.equal(measuredConsumption(t).value,20);assert.equal(measuredConsumption({...t,distanceKm:0}).value,null);});
+test('confirmed UTC source contract overrides only an explicitly covered timezone and exact product unit', () => {
+  const contract = readCcsSourceContract({ CCS_SOURCE_CONTRACT_JSON: JSON.stringify({ version: 1, status: 'confirmed', accountId: account, timezone: 'UTC', validFrom: '2026-01-01', validTo: '2026-12-31', evidenceId: 'synthetic-source-evidence', confirmedBy: 'test-admin', confirmedAt: '2026-01-01T00:00:00Z', units: { Nafta: 'l' } }) }, account);
+  const raw = row({ 'Datum transakce': '29.03.2026', 'Čas transakce': '02:30' });
+  assert.ok(raw.time.warnings.includes('invalid_local_time'));
+  const confirmed = applyCcsSourceContract(raw, contract);
+  assert.equal(confirmed.time.utc, '2026-03-29T02:30:00.000Z'); assert.equal(confirmed.time.timezoneVerified, true);
+  assert.equal(confirmed.unit, 'l'); assert.equal(confirmed.unitVerified, true);
+  assert.ok(!confirmed.warnings.includes('invalid_local_time'));
+  const missingUnit = applyCcsSourceContract(row({ 'Produkt': 'Nafta Plus' }), contract);
+  assert.equal(missingUnit.unit, null); assert.equal(missingUnit.unitVerified, false);
+  const outside = applyCcsSourceContract(row({ 'Datum transakce': '25.10.2025' }), contract);
+  assert.equal(outside.time.utc, null); assert.equal(outside.unit, null); assert.equal(outside.time.timezoneVerified, false);
+});
+test('a later verified timezone cannot duplicate a purchase stored by the legacy UTC conversion', () => {
+  const legacy = row();
+  const contract = readCcsSourceContract({ CCS_SOURCE_CONTRACT_JSON: JSON.stringify({ version: 1, status: 'confirmed', accountId: account, timezone: 'UTC', validFrom: '2026-01-01', validTo: null, evidenceId: 'synthetic-provider-contract', confirmedBy: 'test-admin', confirmedAt: '2026-01-01T00:00:00Z', units: { Nafta: 'l' } }) }, account);
+  const next = applyCcsSourceContract(row(), contract);
+  assert.notEqual(legacy.preciseKey, next.preciseKey);
+  assert.notEqual(legacy.time.utc, next.time.utc);
+  assert.equal(planCcsImport([next], { fileHash: hash, existingRows: [legacy] }).rows[0].action, 'review_possible_duplicate');
+  const correction = applyCcsSourceContract(row({ 'Částka bez DPH': '400', DPH: '84', 'Celkem (včetně DPH)': '484' }), contract);
+  assert.equal(planCcsImport([correction], { fileHash: hash, existingRows: [legacy] }).rows[0].action, 'review_source_correction');
+});

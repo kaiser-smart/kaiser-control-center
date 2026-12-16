@@ -1,4 +1,5 @@
 @import url("./ccs-fuel.css");
+@import url("./fuel-identities.css");
 :root {
   color-scheme: light;
   --kaiser-green: #75bd25;
@@ -4069,7 +4070,12 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
 
 .fuel-analytics {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  min-width: 0;
+}
+
+.fuel-analytics > * {
   min-width: 0;
 }
 
@@ -4090,7 +4096,9 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
 
 .fuel-analytics__head > div:first-child {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
+  min-width: 0;
 }
 
 .fuel-analytics__head span {
@@ -4137,6 +4145,18 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
   background: var(--surface-strong);
   color: var(--kaiser-green-dark);
 }
+
+.fuel-pagination, .fuel-workspace-tabs, .fuel-source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.fuel-pagination > span { margin-right: auto; font-size: .85rem; }
+.fuel-pagination a { text-decoration: none; }
+.fuel-pagination button:disabled, .fuel-period:disabled { opacity: .5; cursor: default; }
+.fuel-workspace-tabs { margin: 0 0 16px; }
+.fuel-source-tabs { margin: 0 0 12px; }
 
 .fuel-kpis {
   display: grid;
@@ -4251,7 +4271,9 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
 
 .fuel-filters label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
+  min-width: 0;
   color: var(--muted);
   font-size: 0.76rem;
   font-weight: 850;
@@ -4259,7 +4281,11 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
 
 .fuel-filters input,
 .fuel-filters select {
+  /* Native search/select minimums must fit the available grid track in WebKit. */
+  box-sizing: border-box;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 42px;
   padding: 9px 11px;
   border: 1px solid var(--line);
@@ -4348,6 +4374,7 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
 @media (max-width: 720px) {
   .fuel-analytics__head {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .fuel-periods {
@@ -4356,7 +4383,7 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
 
   .fuel-kpis,
   .fuel-filters {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .fuel-filters label:first-child {
@@ -4367,7 +4394,7 @@ body:has(.ds-plus-triage-production) .ai-assistant-layer {
 @media (max-width: 430px) {
   .fuel-kpis,
   .fuel-filters {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .fuel-filters label:first-child {

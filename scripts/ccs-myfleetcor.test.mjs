@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { setImmediate as tick } from 'node:timers/promises';
 import { CCS_HEADERS } from '../functions/_lib/ccs-import.js';
+import { CCS_EXPORT_MAX_ROWS } from '../functions/_lib/ccs-limits.js';
 import {
   CCS_EXPORT_MAX_BYTES, acquireMyFleetcorExport, createMyFleetcorAcquirer,
   getMyFleetcorSourceConfiguration, installMyFleetcorBlobCapture,
@@ -56,7 +57,7 @@ test('calendar bookmarks encode a complete month twice and handle leap years', (
   assert.ok(url.href.includes('date=%257B%2522startDate%2522'));
   assert.deepEqual(JSON.parse(decodeURIComponent(url.searchParams.get('date'))), { startDate: window.startDate, endDate: window.endDate });
   for (const [start, end] of [['2026-02-01', '2026-02-29'], ['2026-10-02', to], [from, '2026-11-30'], [from, '2026-10-30'], ['2026-13-01', '2026-13-31']]) assert.throws(() => myFleetcorMonthWindow(start, end), { code: 'ccs_incomplete_export' });
-  assert.throws(() => myFleetcorTransactionsUrl(from, to, 31), { code: 'ccs_batch_requires_smaller_window' });
+  assert.throws(() => myFleetcorTransactionsUrl(from, to, CCS_EXPORT_MAX_ROWS / 25 + 1), { code: 'ccs_batch_requires_smaller_window' });
 });
 
 test('UI amounts retain exact cents and refuse a different currency or format', () => {
@@ -86,9 +87,10 @@ test('page evidence counts first and last pages and rejects an early footer upda
   assert.equal(last.rowCount, 57);
   assert.equal(last.grossMinor, 36300);
   assert.equal(myFleetcorTableEvidence(snapshot(), { from, to }).rowCount, 1);
-  const max = myFleetcorTableEvidence(snapshot({ text: 'Strana 30 z 30', dataRows: uiRows(25) }), { from, to, page: 30 });
-  assert.equal(max.rowCount, 750);
-  assert.throws(() => myFleetcorTableEvidence(snapshot({ text: 'Strana 1 z 31', dataRows: uiRows(25) }), { from, to }), { code: 'ccs_batch_requires_smaller_window' });
+  const pages = CCS_EXPORT_MAX_ROWS / 25;
+  const max = myFleetcorTableEvidence(snapshot({ text: `Strana ${pages} z ${pages}`, dataRows: uiRows(25) }), { from, to, page: pages });
+  assert.equal(max.rowCount, CCS_EXPORT_MAX_ROWS);
+  assert.throws(() => myFleetcorTableEvidence(snapshot({ text: `Strana 1 z ${pages + 1}`, dataRows: uiRows(25) }), { from, to }), { code: 'ccs_batch_requires_smaller_window' });
 });
 
 test('loading, an unverified date filter, malformed rows and incomplete pages fail closed', () => {
@@ -122,7 +124,7 @@ test('XLSX rows must reconcile account, date, exact amount, currency and row cou
   assert.throws(() => validate([row()], sourceEvidence({ grossMinor: 36301 })), { code: 'ccs_incomplete_export' });
   assert.throws(() => validate([row()], sourceEvidence({ rowCount: 2 })), { code: 'ccs_incomplete_export' });
   for (const field of ['account', 'from', 'to', 'currency']) assert.throws(() => validate([row()], sourceEvidence({ [field]: 'wrong' })), { code: 'ccs_incomplete_export' });
-  assert.throws(() => validate([row()], sourceEvidence({ rowCount: 751 })), { code: 'ccs_batch_requires_smaller_window' });
+  assert.throws(() => validate([row()], sourceEvidence({ rowCount: CCS_EXPORT_MAX_ROWS + 1 })), { code: 'ccs_batch_requires_smaller_window' });
 });
 
 function blobBrowser(maxBytes = CCS_EXPORT_MAX_BYTES) {
