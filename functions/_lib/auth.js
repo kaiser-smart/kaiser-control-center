@@ -216,7 +216,7 @@ export async function findAllowedUser(env, identifier) {
     return email === normalized || (phone && phone === normalized);
   }) || null;
 
-  return isUserActive(user) ? { ...user, accessScopeVersion: await liveAccessScopeVersion(env, users) } : null;
+  return isUserActive(user) ? { ...user, accessScopeVersion: (await liveAccessScopeContext(env, users)).version } : null;
 }
 
 export function checkRateLimit(key, limit = 8, windowMs = 10 * 60 * 1000) {
@@ -336,6 +336,11 @@ export async function verifySession(env, request) {
 }
 
 export async function currentUser(env, request, options = {}) {
+  return (await currentUserContext(env, request, options))?.user || null;
+}
+
+// Request-local server context. Never include the directory in a public DTO.
+async function currentUserContext(env, request, options = {}) {
   const connectorIdentity = smartConnectorActor(request);
   const session = connectorIdentity || await verifySession(env, request);
   if (!session) {
@@ -350,26 +355,34 @@ export async function currentUser(env, request, options = {}) {
     return null;
   }
 
-  return { ...user, accessScopeVersion: await liveAccessScopeVersion(env, users) };
+  const scope = await liveAccessScopeContext(env, users);
+  return { user: { ...user, accessScopeVersion: scope.version }, users, employeeScopeRows: scope.rows };
 }
 
-async function liveAccessScopeVersion(env, users) {
+async function liveAccessScopeContext(env, users) {
   const db = getCoreDatabase(env, { required: false });
   let personnelScope = [];
+  let rows = [];
   if (db) {
     try {
       const result = await db.prepare("SELECT id, user_id, manager_id FROM employee_cards ORDER BY id").all();
       if (result.success === false || !Array.isArray(result.results)) throw new Error("Personnel scope query did not complete");
-      const directoryIds = new Set(users.map(user => String(user.id || "").toLowerCase()));
-      personnelScope = result.results.filter(row => !directoryIds.has(String(row.user_id || row.id || "").toLowerCase()))
-        .map(row => [row.id, row.user_id, row.manager_id]);
+      rows = result.results;
+      const directoryIds = new Set(users.map(user => String(user.id || "").trim().toLowerCase()));
+      // A personnel card can be relinked during an import/repair. Include that
+      // identity mapping in the session revision even when both accounts exist.
+      // For linked accounts only the current directory manager controls scope.
+      personnelScope = result.results.map(row => {
+        const accountId = String(String(row.user_id || "").trim() || row.id || "").trim().toLowerCase();
+        return [row.id, accountId, directoryIds.has(accountId) ? "" : row.manager_id];
+      });
     } catch (error) {
       // Older/test installations may have no personnel module yet. Other D1
       // failures must lock the session, never preserve an unverified team scope.
       if (!/no such table:\s*employee_cards\b/i.test(String(error.message))) throw new UserStoreError("Rozsah zaměstnaneckých údajů není dostupný.", 503, "employee_scope_unavailable");
     }
   }
-  return accessScopeVersion(users, personnelScope);
+  return { version: await accessScopeVersion(users, personnelScope), rows };
 }
 
 export async function accessScopeVersion(users, personnelScope = []) {
@@ -390,9 +403,9 @@ export async function requireAdmin(env, request) {
   return access;
 }
 
-export async function requireUserPermission(env, request, moduleId, action = "view") {
-  let user;
-  try { user = await currentUser(env, request); }
+export async function requireUserPermission(env, request, moduleId, action = "view", options = {}) {
+  let user, context;
+  try { context = await currentUserContext(env, request); user = context?.user; }
   catch (error) {
     if (!(error instanceof UserStoreError)) throw error;
     return { user: null, response: json({ error: "Ověření přístupu není dostupné. Zkuste to znovu." }, 503) };
@@ -406,7 +419,7 @@ export async function requireUserPermission(env, request, moduleId, action = "vi
     return { user, response: json({ error: "Nemáte oprávnění." }, 403) };
   }
 
-  return { user, response: null };
+  return { user, response: null, ...(options.includeDirectory === true ? { users: context.users, employeeScopeRows: context.employeeScopeRows } : {}) };
 }
 
 function twilioConfig(env) {

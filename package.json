@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:employee-events": "node --test scripts/employee-events-*.test.mjs",
+    "test:employee-events:browser": "node scripts/employee-events-browser.mjs",
+    "test:employee-events:app-browser": "node scripts/employee-events-app-browser-cli.mjs",
     "test:simple-access": "node --test scripts/simple-access-*.test.mjs",
     "test:vistos-module": "node --test scripts/vistos-module-api.test.mjs scripts/vistos-module-existing.test.mjs scripts/vistos-module-existing-contracts.test.mjs scripts/vistos-module-ui.test.mjs scripts/vistos-export-preflight.test.mjs scripts/vistos-import-preview.test.mjs",
     "test:data-box-daily-digest": "node --test scripts/data-box-digest-links.test.mjs scripts/data-box-daily-digest.test.mjs scripts/data-box-digest-forward.test.mjs scripts/data-box-digest-resend.test.mjs scripts/data-box-digest-resend-ui.test.mjs",

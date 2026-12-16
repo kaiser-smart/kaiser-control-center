@@ -25,6 +25,7 @@ function runtimeConfigModuleSource(env = process.env) {
 
 function versionedTemplate() {
   return template
+    .replace('href="src/styles/employee-events.css"', `href="src/styles/employee-events.css?v=${assetVersion}"`)
     .replace('href="src/styles.css"', `href="src/styles.css?v=${assetVersion}"`)
     .replace('href="src/vistos-workspace.css"', `href="src/vistos-workspace.css?v=${assetVersion}"`)
     .replace('href="src/customer-directory.css"', `href="src/customer-directory.css?v=${assetVersion}"`)

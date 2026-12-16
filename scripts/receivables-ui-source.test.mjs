@@ -28,6 +28,16 @@ test("an unrelated or stale source edit is rejected rather than fuzzily patched"
   assert.throws(() => materializeReceivablesUiSource(`${original}\n// unrelated change\n`, patch), /unsupported source SHA-256/);
 });
 
+test("the rebased finance source retains the authorized employee-events homepage and lifecycle", () => {
+  const target = materializeReceivablesUiSource(original, patch);
+  assert.match(target, /import \{ createEmployeeEvents \} from "\.\/components\/EmployeeEvents\.js";/);
+  assert.match(target, /\$\{employeeHomeSummary\.markup\(user\)\}\s+\$\{employeeEvents\.markup\(user\)\}\s+<h1 id="module-launcher-title"/);
+  assert.match(target, /employeeEvents\.ensure\(user\)/);
+  assert.match(target, /employeeEvents\.invalidate\(authState\.user\)/);
+  assert.match(target, /if \(path !== "\/"\) employeeEvents\.suspend\(\)/);
+  assert.equal((target.match(/employeeEvents\.clear\(\)/g) || []).length, 2);
+});
+
 test("an already materialized app is unchanged after a delayed direct source update", () => {
   const target = materializeReceivablesUiSource(original, patch);
   assert.equal(materializeReceivablesUiSource(target, patch), target);

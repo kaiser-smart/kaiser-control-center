@@ -36,7 +36,7 @@ for (const [pageUrl, expectedBase] of [
   const resolvedBase = new URL(base.href, pageUrl).href;
   assert.equal(resolvedBase, expectedBase, pageUrl);
   assert.equal(location.href, pageUrl, "Base selection must not change the page URL");
-  for (const asset of ["src/app.js", "src/customer-directory.css", "manifest.webmanifest", "icons/apple-touch-icon.png"]) {
+  for (const asset of ["src/app.js", "src/customer-directory.css", "src/styles/employee-events.css", "manifest.webmanifest", "icons/apple-touch-icon.png"]) {
     assert.equal(new URL(asset, resolvedBase).href, expectedBase + asset, `${pageUrl}: ${asset}`);
   }
 }
@@ -82,7 +82,17 @@ for (const route of [...routes, { path: "/404.html" }]) {
   assert.ok(html.indexOf("<base href=") < html.indexOf('rel="manifest"'));
   assert.match(html, /src="src\/app\.js\?v=[^"]+"/);
   assert.match(html, /href="src\/styles\.css\?v=[^"]+"/);
+  const eventStyles = [...html.matchAll(/href="src\/styles\/employee-events\.css\?v=([^"]+)"/g)];
+  const baseStyles = /href="src\/styles\.css\?v=([^"]+)"/.exec(html);
+  assert.equal(eventStyles.length, 1, `${filename}: event stylesheet is linked once`);
+  assert.equal(eventStyles[0][1], baseStyles[1], `${filename}: event stylesheet uses the same release version`);
+  assert.ok(eventStyles[0].index < baseStyles.index, `${filename}: event stylesheet retains its original cascade order`);
 }
+assert.deepEqual(
+  await readFile(path.join(dist, "src/styles/employee-events.css")),
+  await readFile(path.join(root, "src/styles/employee-events.css")),
+  "The emitted event stylesheet preserves the reviewed CSS bytes"
+);
 const headers = await readFile(path.join(dist, "_headers"), "utf8");
 assert.match(headers, /\/\*\n  Cache-Control: no-cache/);
 assert.match(headers, /\/manifest\.webmanifest\n  Content-Type: application\/manifest\+json/);
