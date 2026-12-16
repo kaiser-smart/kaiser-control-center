@@ -25,10 +25,11 @@ retain all no-write/no-authorization flags.
 
 measurements.json includes input SHA-256, bytes, immutable component blobs, source
 head, environment, CPU user/system deltas, wall time, process memory before/after
-and process lifetime maxRSS. On Linux process.resourceUsage().maxRSS is KiB,
-converted to bytes. Lifetime high-water includes module load, input read and
-memory archive setup. It is not a measured validation-only peak, and subtracting
-two high-water values would not produce one. CPU/time cover decoding/validation,
+and current address-space peak RSS from /proc/self/status VmHWM (KiB converted
+to bytes). The raw process.resourceUsage().maxRSS is retained separately: across
+fresh children it can retain an identical launcher-era floor, so it is not the
+primary summary metric. Both include module load, input read and memory archive
+setup, not a validation-only peak. Subtracting high-water values is invalid. CPU/time cover decoding/validation,
 excluding fixture archive setup and the explicit GC. 512 MiB limits V8 old space,
 not total RSS. Synchronous allocation peaks are captured by OS lifetime high-water,
 not estimated with interval timers.
