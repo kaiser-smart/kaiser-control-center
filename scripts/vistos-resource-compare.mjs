@@ -11,7 +11,7 @@ for(let i=0;i<36;i++){
  assert.deepEqual(y.issues,x.issues);
 }
 const rows=[];
-for(const name of [...new Set(a.results.map(x=>x.case))])for(const mode of ['reader','bound']){
+for(const name of [...new Set(a.results.map(x=>x.case))])for(const mode of ['reader','validator','bound']){
  const x=a.results.filter(r=>r.case===name&&r.mode===mode),y=b.results.filter(r=>r.case===name&&r.mode===mode);
  if(!x.length)continue;
  const stats=(r,key)=>({min:Math.min(...r.map(x=>x[key])),max:Math.max(...r.map(x=>x[key]))});
