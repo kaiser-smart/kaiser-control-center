@@ -763,7 +763,7 @@ function refreshQueueFixture(count=0){
  const fixture=queueFixture(count);
  Object.assign(fixture.contract.entities.ServiceList,{recentRefreshVerified:true,priorityFilterVerified:true,detailOnImport:true,detailVerified:true,
   priorityWindow:{from:'2026-12-01T00:00:00',to:'2027-01-01T00:00:00'}});
- fixture.db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,window_from,window_to) VALUES('refresh-priority','test','ServiceList','priority_backfill','compared',?,?)")
+ fixture.db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,window_from,window_to,updated_at) VALUES('refresh-priority','test','ServiceList','priority_backfill','compared',?,?,'2026-12-16T10:00:00Z')")
   .run(fixture.contract.entities.ServiceList.priorityWindow.from,fixture.contract.entities.ServiceList.priorityWindow.to);
  return fixture;
 }
@@ -818,7 +818,7 @@ test('deferred headers preserve current planning and priority precedence ahead o
  Object.assign(contract.entities.ServiceList,{plannedFilterVerified:true,plannedDateRange:true,plannedField:'DateStart',plannedEndField:'DateEnd',verifiedFields:['DateStart','DateEnd']});
  const collect=async()=>{const calls=[];await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{clock:()=>clock,deadline:clock+80000,syncBatch:async(_env,args)=>{calls.push(args.mode);return {status:'partial'};}});return calls;};
  assert.deepEqual(await collect(),['recent_refresh','current_planned']);
- db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,window_from,window_to) VALUES('refresh-planned','test','ServiceList','current_planned','compared','2026-12-15T00:00:00','2026-12-17T00:00:00')").run();
+ db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,window_from,window_to,updated_at) VALUES('refresh-planned','test','ServiceList','current_planned','compared','2026-12-15T00:00:00','2026-12-17T00:00:00','2026-12-16T10:00:00Z')").run();
  db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET window_to='2026-12-31T00:00:00' WHERE id='refresh-priority'").run();
  assert.deepEqual(await collect(),['recent_refresh','priority_backfill']);
  db.sqlite.prepare("UPDATE vistos_sync_checkpoints SET window_to='2027-01-01T00:00:00' WHERE id='refresh-priority'").run();
@@ -873,7 +873,7 @@ test('deferred history keeps the run deadline, batch ceiling and fresh scoped ba
   await runJobsReadQueue({DB_CORE:db,DB_ARCHIVE:db,DB_AUDIT:db},db,contract,{clock:()=>clock,deadline:clock+80000,syncBatch:async(_env,args)=>{
    calls.push(args.mode);
    if(args.entity==='ServiceListItem'){
-    db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,comparison_json,last_success_at) VALUES('finished-parent','test','ServiceListItem','parent:1','compared','{\"parentFingerprint\":\"fp1\"}','2026-12-16T10:00:00Z')").run();
+    db.sqlite.prepare("INSERT INTO vistos_sync_checkpoints(id,installation,entity,mode,status,comparison_json,last_success_at,updated_at) VALUES('finished-parent','test','ServiceListItem','parent:1','compared','{\"parentFingerprint\":\"fp1\"}','2026-12-16T10:00:00Z','2026-12-16T10:00:00Z')").run();
     for(let i=2;i<=count+1;i++)add.run('new-'+i,String(i));
    }
    return {status:'compared'};
