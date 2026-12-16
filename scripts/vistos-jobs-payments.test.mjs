@@ -769,14 +769,14 @@ function refreshQueueFixture(count=0){
 }
 
 test('repeated partial recent refresh leaves spare capacity for real history checkpoints without duplicate identities',async()=>{
- const {db,contract}=refreshQueueFixture(),at='2026-12-16T10:00:00Z';
+ const {db,contract}=refreshQueueFixture(),at=Date.now();
  // This fixture isolates header scheduling; parent scheduling is covered below.
  delete contract.entities.ServiceListItem;
  const env=environment(db,contract),offsets=[],modes=[];
  const source=async({offset,length})=>{offsets.push(offset);return {rows:Array.from({length:Math.min(length,6-offset)},(_,i)=>({Id:offset+i+1})),filtered:6,countEvidence:{filteredReported:true}};};
  const detailSource=async id=>({Id:Number(id),Number:'history-'+id});
  for(let tick=0;tick<4;tick++){
-  const clock=Date.parse(at)+tick*60000;
+  const clock=at+tick*60000;
   const reads=await runJobsReadQueue(env,db,contract,{clock:()=>clock,deadline:clock+80000,syncBatch:async(readEnv,args)=>{
    modes.push(args.mode);
    if(args.mode==='recent_refresh')return {status:'partial',offset:20,code:tick===1?'vistos_page_count_changed':undefined};
