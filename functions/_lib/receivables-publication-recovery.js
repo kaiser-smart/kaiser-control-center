@@ -1,6 +1,10 @@
 // D1 can reject a busy batch or lose its reply after committing it. Retry only
 // this transient condition, after verifying the exact durable cursor transition.
 export const PUBLICATION_OVERLOAD_RECOVERIES = 2;
+// The observed D1 rejection names a 10-second resource window. Do not retry
+// inside that same window. This is a minimum delay, not proof of recovery;
+// the unchanged invocation time/attempt budgets may defer to the next cron.
+export const PUBLICATION_OVERLOAD_BASE_DELAY_MS = 10_500;
 
 export function isPublicationOverload(error) {
   return /\bD1(?:_ERROR| DB)?\b[\s\S]*\boverloaded\b/i.test(String(error?.message || ""));
