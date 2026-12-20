@@ -26,29 +26,6 @@ const DATABASES = Object.freeze([
   { domain: "archive", name: "SMART_ODPADY_ARCHIVE", id: "b10566be-ebb1-414c-beab-eac03f1a909b", get: getArchiveDatabase }
 ]);
 
-const OBJECT_PROBES = Object.freeze({
-  legacy: [
-    ["collection_import_rows", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(summary_json)+LENGTH(issues_json)),0) AS logical_payload_bytes FROM collection_import_rows"],
-    ["receivable_import_rows", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(normalized_json)+LENGTH(raw_payload)),0) AS logical_payload_bytes FROM receivable_import_rows"]
-  ],
-  messages: [
-    ["notification_logs", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(error_message)),0) AS logical_payload_bytes FROM notification_logs"],
-    ["customer_message_log", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(message_body)+LENGTH(metadata_json)),0) AS logical_payload_bytes FROM customer_message_log"],
-    ["communication_events", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(raw_payload)),0) AS logical_payload_bytes FROM communication_events"],
-    ["rcs_sms_messages", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(body)+LENGTH(media_json)+LENGTH(tool_arguments_json)),0) AS logical_payload_bytes FROM rcs_sms_messages"]
-  ],
-  audit: [
-    ["audit_events", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(metadata_json)+LENGTH(detail)),0) AS logical_payload_bytes FROM audit_events"],
-    ["workflow_attempts", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(metadata_json)+LENGTH(error_message)),0) AS logical_payload_bytes FROM workflow_attempts"]
-  ],
-  archive: [
-    ["archive_objects", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(metadata_json)),0) AS logical_payload_bytes FROM archive_objects"]
-  ],
-  core: [
-    ["cross_database_workflows", "SELECT COUNT(*) AS row_count, COALESCE(SUM(LENGTH(payload_json)+LENGTH(last_error)),0) AS logical_payload_bytes FROM cross_database_workflows"]
-  ]
-});
-
 function legacyDailyProbeDue(scheduledTime) {
   const scheduled = new Date(Number(scheduledTime || Date.now()));
   return scheduled.getUTCHours() === 3 && scheduled.getUTCMinutes() === 15;
@@ -61,6 +38,7 @@ function id(prefix) {
 async function pageStats(db) {
   const sizeProbe = await db.prepare("SELECT 1 AS capacity_probe").all();
   const sizeBytes = Number(sizeProbe?.meta?.size_after || 0);
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) throw new Error("Missing D1 size");
   const pageSize = 4096;
   return {
     pageCount: Math.ceil(sizeBytes / pageSize),
@@ -75,39 +53,11 @@ async function priorSamples(auditDb, domain, nowIso, databaseId) {
     SELECT size_bytes AS sizeBytes, recorded_at AS recordedAt
     FROM database_capacity_snapshots
     WHERE database_domain = ?
-      AND recorded_at >= datetime(?, '-25 hours')
-      AND (? IS NULL OR database_id = ?)
-    ORDER BY recorded_at ASC
-  `).bind(domain, nowIso, databaseId ?? null, databaseId ?? null).all();
+      AND recorded_at >= ? AND recorded_at < ?
+      AND database_id = ?
+    ORDER BY recorded_at ASC LIMIT 110
+  `).bind(domain, new Date(Date.parse(nowIso) - 86400000).toISOString(), nowIso, databaseId).all();
   return result.results || [];
-}
-
-async function objectStats(db, domain) {
-  const rows = [];
-  for (const [name, sql] of OBJECT_PROBES[domain] || []) {
-    try {
-      const result = await db.prepare(sql).first();
-      rows.push({
-        objectType: "table",
-        objectName: name,
-        tableName: name,
-        rowCount: Number(result?.row_count || 0),
-        logicalPayloadBytes: Number(result?.logical_payload_bytes || 0),
-        estimateType: "logical_payload"
-      });
-    } catch (error) {
-      rows.push({
-        objectType: "table",
-        objectName: name,
-        tableName: name,
-        rowCount: null,
-        logicalPayloadBytes: null,
-        estimateType: "unavailable",
-        error: String(error?.message || error)
-      });
-    }
-  }
-  return rows.sort((a, b) => (b.logicalPayloadBytes || 0) - (a.logicalPayloadBytes || 0));
 }
 
 async function indexInventory(db) {
@@ -155,6 +105,53 @@ async function persistSnapshot(auditDb, snapshot, objects) {
   if (statements.length) await auditDb.batch(statements);
 }
 
+// The jobs allowance is separate from the provider ceiling. Do not copy
+// the contract, or persist a false "OK" when its measurement is unavailable.
+async function jobsAllowance(env) {
+  try {
+    const plan = await getCoreDatabase(env).prepare(`
+      SELECT json_extract(contract_json, '$.capacityEvidence.domains.audit.maxSizeBytes') AS bytes,
+             json_type(contract_json, '$.capacityEvidence.autoRecovery') AS dynamic
+      FROM vistos_integration_contracts
+      WHERE installation = ? AND json_extract(contract_json, '$.capacityEvidence.approvedAt') IS NOT NULL
+        AND json_extract(contract_json, '$.capacityEvidence.estimateEvidenceId') IS NOT NULL
+      LIMIT 1
+    `).bind("kaiserservis.myvistos.com").first();
+    return !plan?.dynamic && Number.isSafeInteger(plan?.bytes) && plan.bytes > 1000000 &&
+      plan.bytes <= 8500000000 ? plan.bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+export function auditPressure(bytes, ceiling) {
+  if (!ceiling) return { band: "unverified", level: "warning" };
+  const percent = bytes * 100 / ceiling;
+  if (bytes + 1000000 >= ceiling) return { band: "blocked", level: "blocked" };
+  if (percent >= 95) return { band: "95", level: "critical" };
+  if (percent >= 90) return { band: "90", level: "critical" };
+  if (percent >= 80) return { band: "80", level: "warning" };
+  return { band: null, level: "ok" };
+}
+
+async function notifyPressure(db, snapshot, pressure) {
+  if (!pressure.band) return;
+  const day = snapshot.recordedAt.slice(0, 10);
+  const key = ["vistos-audit-capacity", day, pressure.band, snapshot.maxBytes].join(":");
+  const detail = pressure.band === "unverified"
+    ? "Nelze ověřit limit AUDIT pro import zakázek z Vistosu."
+    : pressure.band === "blocked"
+      ? "Import zakázek z Vistosu nemá v AUDIT dostatečnou rezervu."
+      : "AUDIT dosáhl hranice " + pressure.band + " % limitu pro import zakázek z Vistosu.";
+  await db.prepare(`
+    INSERT INTO audit_events (id, event_type, module_key, severity, idempotency_key, detail, metadata_json, created_at)
+    VALUES (?, 'vistos_audit_capacity', 'integrations', ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO NOTHING
+  `).bind(key, pressure.level === "warning" ? "warning" : "error", key, detail,
+    JSON.stringify({ threshold: pressure.band, sizeBytes: snapshot.sizeBytes,
+      limitBytes: pressure.band === "unverified" ? null : snapshot.maxBytes }), snapshot.recordedAt).run();
+}
+
 export async function runDatabaseCapacityMonitor(env, options = {}) {
   const recordedAt = new Date(Number(options.scheduledTime || Date.now())).toISOString();
   const legacyProbeDue = legacyDailyProbeDue(options.scheduledTime);
@@ -179,17 +176,20 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
     }
     try {
       const db = definition.get(env);
-      const [pages, history, tables, indexes] = await Promise.all([
-        pageStats(db),
-        priorSamples(auditDb, definition.domain, recordedAt, definition.domain === "collection-archive" ? definition.id : null),
-        objectStats(db, definition.domain),
-        indexInventory(db)
-      ]);
+      const pages = await pageStats(db);
+      const history = await priorSamples(auditDb, definition.domain, recordedAt, definition.id);
+      // One UTC inventory per day. Size monitoring never aggregates payloads.
+      const indexes = legacyProbeDue ? await indexInventory(db) : [];
       const samples = [...history, { recordedAt, sizeBytes: pages.sizeBytes }];
       const dedicatedArchive = definition.domain === "collection-archive";
-      const ceiling = dedicatedArchive ? COLLECTION_ARCHIVE_REFRESH_CEILING : undefined;
+      const audit = definition.domain === "audit";
+      const allowance = audit ? await jobsAllowance(env) : null;
+      const ceiling = dedicatedArchive ? COLLECTION_ARCHIVE_REFRESH_CEILING : allowance ?? undefined;
       const state = capacityState(pages.sizeBytes, ceiling);
-      const projectedCeiling = dedicatedArchive ? ceiling - 6 * COLLECTION_ROUTES_REFRESH_MAX_BYTES : undefined;
+      const pressure = audit ? auditPressure(pages.sizeBytes, allowance) : null;
+      if (pressure) state.level = pressure.level;
+      const projectedCeiling = dedicatedArchive ? ceiling - 6 * COLLECTION_ROUTES_REFRESH_MAX_BYTES
+        : allowance ? allowance - 1000000 : undefined;
       const estimatedDaysToFull = estimateDaysToFull(samples, projectedCeiling);
       if (dedicatedArchive) {
         state.level = pages.sizeBytes >= projectedCeiling ? "blocked"
@@ -208,8 +208,10 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
         growthBytes24h: pages.sizeBytes - firstSize,
         estimatedDaysToFull
       };
-      await persistSnapshot(auditDb, snapshot, [...tables, ...indexes]);
-      results.push({ ok: true, ...snapshot, objectCount: tables.length + indexes.length });
+      await persistSnapshot(auditDb, snapshot, indexes);
+      if (pressure) await notifyPressure(auditDb, snapshot, pressure);
+      results.push({ ok: true, ...snapshot, objectCount: indexes.length,
+        payloadProbeDeferred: true, indexInventoryDeferred: !legacyProbeDue, jobsCapacityBand: pressure?.band });
     } catch (error) {
       results.push({
         ok: false,
@@ -227,4 +229,4 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
   };
 }
 
-export const __test = { DATABASES, OBJECT_PROBES, pageStats, legacyDailyProbeDue };
+export const __test = { DATABASES, pageStats, legacyDailyProbeDue };

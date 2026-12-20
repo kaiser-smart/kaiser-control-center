@@ -1,0 +1,25 @@
+name: Database architecture safety
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/database-*.js'
+      - 'scripts/database-*.test.mjs'
+      - 'workers/database-capacity-runner.js'
+      - 'wrangler.database-capacity-runner.toml'
+      - '.github/workflows/database-architecture-safety.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/database-audit-archive.test.mjs
+      - run: command -v rg || (sudo apt-get update && sudo apt-get install -y ripgrep)
+      - run: npm run test:database-architecture
+      - run: npm run lint
+      - run: npm run build
