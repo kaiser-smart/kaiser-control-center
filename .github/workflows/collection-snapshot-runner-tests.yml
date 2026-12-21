@@ -1,0 +1,49 @@
+name: Collection snapshot runner evidence
+
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/collection-routes-automation-runner.js'
+      - 'functions/_lib/collection-routes-snapshot-response.js'
+      - 'functions/_lib/collection-routes-store.js'
+      - 'functions/_lib/collection-routes-refresh-capacity.js'
+      - 'functions/api/collection-routes/vistos/kommunal-preview-internal.js'
+      - 'workers/module-automation-runner.js'
+      - 'scripts/collection-routes-snapshot-runner.test.mjs'
+      - 'scripts/collection-routes-cloud-preparation.test.mjs'
+      - 'migrations/0015_create_module_rules.sql'
+      - 'migrations/0016_create_module_automation_runner_runs.sql'
+      - '.github/workflows/collection-snapshot-runner-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collection-snapshot-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Response and real SQLite runner evidence
+        run: node --test scripts/collection-routes-snapshot-runner.test.mjs
+      - name: Existing snapshot, capacity, publication and draft preparation
+        run: |
+          node scripts/collection-routes-snapshot-health.test.mjs
+          node scripts/collection-routes-refresh-capacity.test.mjs
+          node scripts/collection-routes-import-publication.test.mjs
+          node scripts/collection-routes-cloud-preparation.test.mjs
+      - name: Catalog, syntax, build and diff
+        run: |
+          node scripts/generate-smart-connector-catalog.mjs --check
+          npm run lint
+          npm run build
+          git diff --check origin/main...HEAD

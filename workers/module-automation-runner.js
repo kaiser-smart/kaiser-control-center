@@ -123,6 +123,9 @@ export default {
           dryRunCount: summary.dryRunCount,
           skippedCount: summary.skippedCount,
           errorCount: summary.errorCount,
+          errorCode: summary.errorCode || null,
+          httpStatus: summary.httpStatus || null,
+          outcomeUncertain: summary.outcomeUncertain === true,
           emailSms: "disabled",
           operationalRoutes: "draft-only",
           vistosWrites: "disabled"
