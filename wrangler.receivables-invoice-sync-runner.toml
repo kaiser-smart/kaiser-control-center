@@ -3,6 +3,14 @@ main = "workers/receivables-invoice-sync-runner.js"
 compatibility_date = "2026-06-26"
 workers_dev = false
 
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
+
 [vars]
 APP_BASE_URL = "https://smart-odpady.ai"
 D1_CAPACITY_BLOCK_BULK_WRITES = "true"
