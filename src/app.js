@@ -162,7 +162,6 @@ import {
   absenceSummary,
   absenceStatusLabel,
   absenceTypeLabel,
-  approvalAbsenceRequests,
   canApproveAbsence,
   canCancelAbsence,
   canSeeAllAbsences,
@@ -179,7 +178,6 @@ import {
   monthlyAbsenceReportToCsv,
   monthlyAbsenceTotals,
   normalizeAbsenceSettings,
-  ownAbsenceRequests,
   requestOverlapsDate,
   requestOverlapsMonth,
   saveAbsenceState,
@@ -187,6 +185,9 @@ import {
   toIsoDate,
   visibleAbsenceRequests
 } from "./data/absence.js";
+import {
+  INBOX_LIMIT, assignedToMe, awaitingDecision, canBrowseTeam, createAbsenceInbox, decisionText, personalRequest
+} from "./components/AbsenceInbox.js";
 import {
   MEDICAL_EXAM_CATEGORY_OPTIONS,
   MEDICAL_EXAM_RULES,
@@ -1467,13 +1468,11 @@ const absenceApiState = {
   requests: [],
   loaded: false,
   loading: false,
-  pendingRequests: [],
-  pendingLoaded: false,
-  pendingLoading: false,
   error: "",
   apiStatus: "waiting",
   loadedAt: ""
 };
+const absenceInbox = createAbsenceInbox({ request: apiJson, onChange: () => render() });
 const moduleRulesState = {
   moduleKey: "absence",
   rules: [],
@@ -8196,6 +8195,7 @@ function quickAbsenceRecentCard(request) {
       <div>
         <strong>${escapeHtml(normalized.typeLabel || "Žádost")}</strong>
         <span>${escapeHtml(normalized.statusLabel || "")}</span>
+        ${awaitingDecision(normalized) ? `<small>${escapeHtml(decisionText(normalized, currentUser()))}</small>` : ""}
       </div>
       <small>${escapeHtml(absenceTermLabel(normalized))}</small>
     </article>
@@ -8481,7 +8481,7 @@ function absenceOperationRisk(availability) {
 }
 
 function absenceDataStatus() {
-  if (absenceApiState.loading || absenceApiState.pendingLoading || employeeCardState.employeesLoading) {
+  if (absenceApiState.loading || employeeCardState.employeesLoading) {
     return { label: "Načítám", tone: "waiting", detail: "Načítám přehled dovolených a nemocí…" };
   }
 
@@ -8590,12 +8590,12 @@ function absenceFilterPanel(user, mode = "calendar") {
           </select>
         </label>
       ` : ""}
-      <label>
+      ${mode === "own" ? "" : `<label>
         <span>Zaměstnanec</span>
         <select name="employeeId" data-absence-filter>
           ${optionList(employeeOptions, absenceUiState.employeeFilter)}
         </select>
-      </label>
+      </label>`}
       ${mode === "dashboard" ? `
         <label>
           <span>Oddělení / role</span>
@@ -8613,174 +8613,125 @@ function absenceFilterPanel(user, mode = "calendar") {
   `;
 }
 
+function absenceQueueNotice(queue) {
+  if (queue.status === "loading") return '<p class="absence-empty" role="status">Načítám žádosti…</p>';
+  if (queue.status === "error") return `<p class="absence-empty" role="alert">Žádosti se nepodařilo načíst.
+    <button class="secondary-link" type="button" data-absence-refresh>Zkusit znovu</button></p>`;
+  return "";
+}
+
+function absenceInboxSummary(user, inbox, activeTab) {
+  const { own, approvals } = inbox;
+  const waiting = own.rows.filter(awaitingDecision);
+  const assigned = approvals?.rows.filter(item => assignedToMe(item, user)) || [];
+  const otherCount = (approvals?.rows.length || 0) - assigned.length;
+  const card = (name, queue, title, count, note, icon, href, active) => {
+    const ready = queue.status === "ready";
+    const hint = ready ? note : queue.status === "loading" ? "Načítám…" : "Nepodařilo se načíst";
+    return `<a class="absence-inbox-card" data-absence-queue="${name}" href="${escapeHtml(href)}" data-link
+      ${active ? 'aria-current="page"' : ""}>
+      <span class="employee-home-summary__icon">${SmartIcon(icon)}</span>
+      <span class="employee-home-summary__content">
+        <strong>${title}</strong>
+        <span class="employee-home-summary__status">${escapeHtml(hint)}</span>
+        ${ready && queue.limited ? `<small>${name === "own" ? "Z posledních" : "Z prvních"} ${INBOX_LIMIT} žádostí</small>` : ""}
+      </span>
+      <strong class="absence-inbox-count" data-count="${ready ? count : ""}">${ready ? count : "–"}</strong>
+      <span class="employee-home-summary__arrow">${SmartIcon("chevron-right")}</span>
+    </a>`;
+  };
+  const directNote = assigned.length
+    ? "K vašemu rozhodnutí"
+    : approvals?.limited ? "V načtených žádostech vám nic není přiděleno"
+      : otherCount ? "Nemáte přidělené žádosti" : "Nemáte co schvalovat";
+  const ownNote = waiting.length
+    ? (waiting.every(item => item.managerName && item.managerName === waiting[0].managerName)
+      ? `Schvaluje ${waiting[0].managerName}` : "Čekáte na rozhodnutí")
+    : own.limited ? "Mezi načtenými žádná nečeká" : "Žádná vaše žádost nečeká";
+  return `<section class="absence-inbox" aria-label="Čekající žádosti" aria-live="polite">
+    <div class="employee-home-summary__grid">
+      ${approvals ? card("assigned", approvals, "Čeká na mě", assigned.length,
+        otherCount ? `${directNote} · Mohu vyřídit i další (${otherCount})` : directNote,
+        "access-approve", routeHref(absenceRouteForTab("approval")), activeTab === "approval") : ""}
+      ${card("own", own, "Moje čekající žádosti", waiting.length, ownNote, "calendar",
+        routeHref(absenceRouteForTab("my") + "?stav=ceka"), activeTab === "my" && absenceListScope(user) === "waiting")}
+    </div>
+    <div class="absence-inbox-meta"><span>Čekající žádosti za všechna období</span>
+      <button class="text-action" type="button" data-absence-refresh>Obnovit</button>
+    </div>
+  </section>`;
+}
+
+function absenceListScope(user) {
+  const params = new URLSearchParams(location.search);
+  if (params.get("prehled") === "tym" && canBrowseTeam(user)) return "team";
+  return params.get("stav") === "ceka" ? "waiting" : "own";
+}
+
+function absenceDetailHref(id) {
+  const url = new URL(location.href);
+  url.searchParams.set("request", id);
+  return escapeHtml(url.pathname + url.search);
+}
+
 function absenceRequestActions(request, user) {
-  const approveButton = canApproveAbsence(request, user)
-    ? `
-        <button class="absence-icon-button absence-icon-button--approve" type="button" data-absence-approve="${escapeHtml(request.id)}" title="Schválit" aria-label="Schválit">
-          ${SmartIcon("check")}
-        </button>
-        <button class="absence-icon-button absence-icon-button--reject" type="button" data-absence-reject="${escapeHtml(request.id)}" title="Zamítnout" aria-label="Zamítnout">
-          ${SmartIcon("close")}
-        </button>
-      `
-    : "";
-  const cancelButton = canCancelAbsence(request, user)
-    ? `
-        <button class="absence-icon-button" type="button" data-absence-cancel="${escapeHtml(request.id)}" title="Zrušit">
-          Zrušit
-        </button>
-      `
-    : "";
-
-  return approveButton || cancelButton
-    ? `<div class="absence-actions">${approveButton}${cancelButton}</div>`
-    : '<span class="absence-muted">bez akce</span>';
-}
-
-function absenceApprovalCard(request, user) {
-  const normalized = normalizeAbsenceRequestForUi(request);
-  const isLoading = absenceUiState.actionLoadingId === normalized.id;
-  const isRejecting = absenceUiState.rejectRequestId === normalized.id;
-  const canApprove = canApproveAbsence(normalized, user);
-
-  return `
-    <article class="absence-approval-card">
-      <div class="absence-approval-card__main">
-        <div>
-          <strong>${employeeNameLink(normalized.employeeId, normalized.employeeName)}</strong>
-          <span>${escapeHtml(normalized.team || normalized.department || "Provoz")}</span>
-        </div>
-        <div>${absenceTypeBadge(normalized.type)}</div>
-        <div>
-          <strong>${escapeHtml(absenceTermLabel(normalized))}</strong>
-          <span>${escapeHtml(absenceDurationLabel(normalized))}</span>
-        </div>
-        <div>${absenceStatusBadge(normalized.status)}</div>
+  const id = escapeHtml(request.id);
+  const saving = absenceUiState.actionLoadingId ? "disabled" : "";
+  const decide = !personalRequest(request, user) && request.accessScope !== "self" && canApproveAbsence(request, user);
+  const cancel = canCancelAbsence(request, user);
+  if (!decide && !cancel) return "";
+  return `<div class="absence-approval-card__actions">
+    ${decide ? `
+      <button class="primary-action" type="button" data-absence-approve="${id}" ${saving}>Schválit</button>
+      <button class="secondary-link" type="button" data-absence-reject-toggle="${id}" ${saving}>Zamítnout</button>` : ""}
+    ${cancel ? `<button class="text-action" type="button" data-absence-cancel="${id}" ${saving}>Zrušit žádost</button>` : ""}
+  </div>
+  ${decide && absenceUiState.rejectRequestId === request.id ? `
+    <div class="absence-reject-box">
+      <label>Důvod zamítnutí (nepovinný)
+        <textarea rows="3" data-absence-reject-reason>${escapeHtml(absenceUiState.rejectReason)}</textarea>
+      </label>
+      <div class="absence-approval-card__actions">
+        <button class="absence-icon-button absence-icon-button--reject" type="button" data-absence-reject="${id}" ${saving}>Potvrdit zamítnutí</button>
+        <button class="text-action" type="button" data-absence-reject-cancel ${saving}>Zpět</button>
       </div>
-      <dl class="absence-approval-card__details">
-        <div>
-          <dt>Poznámka</dt>
-          <dd>${escapeHtml(normalized.note || "bez poznámky")}</dd>
-        </div>
-        <div>
-          <dt>Odesláno</dt>
-          <dd>${escapeHtml(formatDateTime(normalized.submittedAt || normalized.createdAt))}</dd>
-        </div>
-        <div>
-          <dt>Schvaluje</dt>
-          <dd>${escapeHtml(normalized.managerName || "Bez nadřízeného")}</dd>
-        </div>
-      </dl>
-      ${canApprove ? `
-        <div class="absence-approval-card__actions">
-          <button class="primary-action" type="button" data-absence-approve="${escapeHtml(normalized.id)}" ${isLoading ? "disabled" : ""}>
-            ${isLoading ? "Ukládám..." : "Schválit"}
-          </button>
-          <button class="secondary-link" type="button" data-absence-reject-toggle="${escapeHtml(normalized.id)}" ${isLoading ? "disabled" : ""}>
-            Zamítnout
-          </button>
-        </div>
-        ${isRejecting ? `
-          <div class="absence-reject-box">
-            <label>
-              <span>Důvod zamítnutí</span>
-              <textarea rows="3" data-absence-reject-reason placeholder="Důvod je nepovinný, ale doporučený.">${escapeHtml(absenceUiState.rejectReason)}</textarea>
-            </label>
-            <div class="absence-approval-card__actions">
-              <button class="absence-icon-button absence-icon-button--reject" type="button" data-absence-reject="${escapeHtml(normalized.id)}" ${isLoading ? "disabled" : ""}>
-                ${isLoading ? "Ukládám..." : "Potvrdit zamítnutí"}
-              </button>
-              <button class="text-action" type="button" data-absence-reject-cancel>
-                Zrušit
-              </button>
-            </div>
-          </div>
-        ` : ""}
-      ` : '<p class="absence-muted">bez akce</p>'}
-    </article>
-  `;
+    </div>` : ""}`;
 }
 
-function absenceApprovalCards(requests, user, emptyText) {
-  if (absenceApiState.pendingLoading) {
-    return '<p class="absence-empty">Načítám žádosti ke schválení...</p>';
-  }
-
-  if (absenceApiState.error) {
-    return `<p class="module-feedback__error">${escapeHtml(absenceApiState.error)}</p>`;
-  }
-
-  if (!requests.length) {
-    return `<p class="absence-empty">${emptyText}</p>`;
-  }
-
-  return `
-    <div class="absence-approval-list">
-      ${requests.map((request) => absenceApprovalCard(request, user)).join("")}
-    </div>
-  `;
-}
-
-function absenceRequestsTable(requests, user, emptyText, showActions = true) {
-  if (absenceApiState.loading) {
-    return '<p class="absence-empty">Načítám přehled dovolených a nemocí…</p>';
-  }
-
-  if (absenceApiState.error) {
-    return '<p class="absence-empty">Přehled se nepodařilo načíst. Zkuste akci opakovat.</p>';
-  }
-
-  if (!requests.length) {
-    return `<p class="absence-empty">${emptyText}</p>`;
-  }
-
-  return `
-    <div class="absence-table-wrap">
-      <table class="absence-table">
-        <thead>
-          <tr>
-            <th>Zaměstnanec</th>
-            <th>Typ</th>
-            <th>Od</th>
-            <th>Do</th>
-            <th>Rozsah</th>
-            <th>Stav</th>
-            <th>Schvaluje</th>
-            <th>Poznámka / zdroj</th>
-            ${showActions ? "<th>Akce</th>" : ""}
-          </tr>
-        </thead>
-        <tbody>
-          ${requests.map((request) => `
-            <tr class="${absenceUiState.detailRequestId === request.id ? "absence-table-row--selected" : ""}">
-              <td data-label="Zaměstnanec">
-                <strong>${employeeNameLink(request.employeeId, request.employeeName)}</strong>
-                <span>${escapeHtml(request.team || request.department || "Provoz")}</span>
-              </td>
-              <td data-label="Typ">${absenceTypeBadge(request.type)}</td>
-              <td data-label="Od"><strong>${escapeHtml(formatAbsenceDate(request.dateFrom))}</strong></td>
-              <td data-label="Do"><strong>${escapeHtml(formatAbsenceDate(request.dateTo || request.dateFrom))}</strong></td>
-              <td data-label="Rozsah">${escapeHtml(absenceDurationLabel(request))}</td>
-              <td data-label="Stav">${absenceStatusBadge(request.status)}</td>
-              <td data-label="Schvaluje">${escapeHtml(request.managerName || request.approverName || "neuvedeno")}</td>
-              <td data-label="Poznámka / zdroj">
-                <strong>${escapeHtml(request.note || "bez poznámky")}</strong>
-                <span>${escapeHtml(request.source || request.importSource || "cloud API")}</span>
-              </td>
-              ${showActions ? `
-                <td data-label="Akce">
-                  <div class="absence-actions">
-                    <button class="absence-icon-button" type="button" data-absence-detail="${escapeHtml(request.id)}">Detail</button>
-                    ${absenceRequestActions(request, user)}
-                  </div>
-                </td>
-              ` : ""}
-            </tr>
-          `).join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
+function absenceRequestsTable(requests, user, emptyText, showActions = true, queue = null, personal = false) {
+  const state = queue || {
+    status: absenceApiState.error ? "error" : absenceApiState.loading || !absenceApiState.loaded ? "loading" : "ready"
+  };
+  const notice = absenceQueueNotice(state);
+  if (notice) return notice;
+  if (!requests.length) return `<p class="absence-empty">${escapeHtml(emptyText)}</p>`;
+  const today = toIsoDate(new Date());
+  return `<div class="absence-table-wrap">
+    <table class="absence-table absence-table--inbox">
+      <thead><tr>
+        ${personal ? "" : '<th scope="col">Zaměstnanec</th>'}
+        <th scope="col">Typ</th><th scope="col">Termín a rozsah</th>
+        <th scope="col">Stav žádosti</th>
+        ${showActions ? '<th scope="col">Detail</th>' : '<th scope="col">Poznámka</th>'}
+      </tr></thead>
+      <tbody>${requests.map(item => {
+        const owner = decisionText(item, user);
+        const past = awaitingDecision(item) && (item.dateTo || item.dateFrom) < today;
+        return `<tr>
+          ${personal ? "" : `<td data-label="Zaměstnanec"><strong>${employeeNameLink(item.employeeId, item.employeeName)}</strong>
+            ${personalRequest(item, user) ? "<small>Moje žádost</small>" : ""}</td>`}
+          <td data-label="Typ">${absenceTypeBadge(item.type)}</td>
+          <td data-label="Termín"><strong>${escapeHtml(absenceTermLabel(item))}</strong>
+            <small>${escapeHtml(absenceDurationLabel(item))}${past ? " · Termín už proběhl" : ""}</small></td>
+          <td data-label="Stav">${absenceStatusBadge(item.status)}
+            ${owner ? `<small class="absence-decision">${escapeHtml(owner)}</small>` : ""}</td>
+          ${showActions ? `<td data-label="Detail"><a class="secondary-link" data-link data-absence-open
+            aria-label="Detail žádosti · ${escapeHtml(item.employeeName)} · ${escapeHtml(absenceTermLabel(item))}"
+            href="${absenceDetailHref(item.id)}">Detail</a></td>` : `<td data-label="Poznámka">${escapeHtml(item.note || "–")}</td>`}
+        </tr>`;
+      }).join("")}</tbody>
+    </table>
+  </div>`;
 }
 
 function absenceDetailPanel(request, user) {
@@ -8793,11 +8744,7 @@ function absenceDetailPanel(request, user) {
     `;
   }
 
-  const nextStep = requestStatusLabel(request) === "Čeká na schválení"
-    ? (canApproveAbsence(request, user) ? "Schválit nebo zamítnout." : "Čeká na schválení.")
-    : requestStatusLabel(request) === "Zamítnuto"
-      ? "Zkontrolovat důvod."
-      : "Evidováno.";
+  const nextStep = decisionText(request, user);
 
   const history = Array.isArray(request.history) ? request.history : [];
 
@@ -8815,8 +8762,8 @@ function absenceDetailPanel(request, user) {
         <article><span>Termín</span><strong>${escapeHtml(absenceTermLabel(request))}</strong></article>
         <article><span>Rozsah</span><strong>${escapeHtml(absenceDurationLabel(request))}</strong></article>
         <article><span>Stav</span><strong>${absenceStatusBadge(request.status)}</strong></article>
+        ${nextStep ? `<article><span>Rozhodnutí</span><strong>${escapeHtml(nextStep)}</strong></article>` : ""}
         <article><span>Zadal</span><strong>${escapeHtml(request.createdByName || request.employeeName || "neuvedeno")}</strong></article>
-        <article><span>Schvaluje</span><strong>${escapeHtml(request.managerName || request.approverName || "neuvedeno")}</strong></article>
         <article><span>Datum žádosti</span><strong>${escapeHtml(formatDateTime(request.submittedAt || request.createdAt))}</strong></article>
         <article><span>Zdroj</span><strong>${escapeHtml(request.source || request.importSource || "cloud API")}</strong></article>
       </div>
@@ -8832,10 +8779,8 @@ function absenceDetailPanel(request, user) {
           </ul>
         ` : "<p>Historie není k dispozici.</p>"}
       </div>
-      <div class="absence-detail-next">
-        <span>Další krok</span>
-        <strong>${escapeHtml(nextStep)}</strong>
-      </div>
+      ${request.rejectionReason ? `<div class="absence-detail-note"><span>Důvod zamítnutí</span><p>${escapeHtml(request.rejectionReason)}</p></div>` : ""}
+      ${linkedAbsenceId() ? absenceRequestActions(request, user) : ""}
     </section>
   `;
 }
@@ -8918,135 +8863,61 @@ function absenceTimeline(user, range) {
 }
 
 function absenceDashboard(user) {
-  const displayState = absenceDisplayState();
-  const pending = absenceApiState.pendingLoaded
-    ? normalizedApiAbsenceRequests(absenceApiState.pendingRequests)
-    : approvalAbsenceRequests(displayState, user);
   const today = toIsoDate(new Date());
   const thisWeek = absenceRangeForFilter("this-week");
-  const visibleRequests = visibleAbsenceRequests(displayState, user);
-  const activeToday = visibleRequests.filter((request) => isActiveAbsenceRequest(request) && requestOverlapsDate(request, today));
-  const vacationToday = activeToday.filter((request) => requestTypeLabel(request) === "Dovolená");
-  const sickToday = activeToday.filter((request) => requestTypeLabel(request) === "Nemoc");
-  const thisWeekCount = visibleRequests.filter((request) => isActiveAbsenceRequest(request) && requestOverlapsRange(request, thisWeek)).length;
-  const weekRequests = visibleRequests
-    .filter((request) => isActiveAbsenceRequest(request) && requestOverlapsRange(request, thisWeek))
-    .slice(0, 8);
-  const selectedRequest = activeToday.find((request) => request.id === absenceUiState.detailRequestId) ||
-    pending.find((request) => request.id === absenceUiState.detailRequestId) ||
-    weekRequests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    pending[0] ||
-    activeToday[0] ||
-    weekRequests[0] ||
-    null;
-  const quickRequestButton = hasPermission(user, "absence", "create")
-    ? `<a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová dovolená</a>`
-    : "";
-  const newRequestButton = hasPermission(user, "absence", "create")
-    ? '<button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>'
-    : "";
-
+  const visible = visibleAbsenceRequests(absenceDisplayState(), user);
+  const active = visible.filter(item => ["Schváleno", "Evidováno"].includes(requestStatusLabel(item)));
+  const absentToday = active.filter(item => requestOverlapsDate(item, today));
+  const week = active.filter(item => requestOverlapsRange(item, thisWeek))
+    .sort((a, b) => a.dateFrom.localeCompare(b.dateFrom));
   return `
     <section class="absence-dashboard absence-dashboard--app" aria-label="Dnes">
-      <div class="absence-kpis absence-kpis--compact">
-        ${absenceKpiCard({ label: "Dnes chybí", value: activeToday.length, note: "mimo práci", tone: "neutral" })}
-        ${absenceKpiCard({ label: "Čeká", value: pending.length, note: "ke schválení", tone: "pending" })}
-        ${absenceKpiCard({ label: "Nemoc", value: sickToday.length, note: "dnes", tone: "illness" })}
-        ${absenceKpiCard({ label: "Dovolená", value: vacationToday.length, note: "dnes", tone: "vacation" })}
-      </div>
-
-      <div class="absence-workspace absence-workspace--app">
-        <section class="absence-panel absence-panel--worklist absence-panel--primary-list">
-          <div class="absence-panel__head">
-            <div>
-              <h2>Dnes nepřítomní</h2>
-              <p>${activeToday.length ? `${activeToday.length} záznamů dnes` : "Dnes nikdo nechybí."}</p>
-            </div>
-            <a class="secondary-link" href="${routeHref(absenceRouteForTab("calendar"))}" data-link>Kalendář</a>
-          </div>
-          ${absenceRequestsTable(activeToday, user, absenceApiState.loaded ? "Dnes nejsou žádné absence." : "Čeká se na data.")}
-        </section>
-        <aside class="absence-side-rail">
-          <section class="absence-panel absence-panel--quick">
-            <div>
-              <h2>Rychlé akce</h2>
-              <p>Nejčastější práce.</p>
-            </div>
-            <div class="absence-command-actions">
-              ${quickRequestButton}
-              ${newRequestButton}
-              ${canUseAbsenceTab(user, "approval") ? `<a class="secondary-link" href="${routeHref(absenceRouteForTab("approval"))}" data-link>Schvalování</a>` : ""}
-            </div>
-          </section>
-          ${absenceDetailPanel(selectedRequest, user)}
-        </aside>
-      </div>
-
-      <div class="absence-panels absence-panels--compact">
-        <section class="absence-panel">
-          <div class="absence-panel__head">
-            <div>
-              <h2>Čeká na schválení</h2>
-              <p>${pending.length ? `${pending.length} čeká` : "Nic nečeká."}</p>
-            </div>
-            ${canUseAbsenceTab(user, "approval") ? `<a class="secondary-link" href="${routeHref(absenceRouteForTab("approval"))}" data-link>Otevřít</a>` : ""}
-          </div>
-          ${absenceRequestsTable(pending.slice(0, 5), user, "Teď tu není žádná žádost ke schválení.")}
-        </section>
-        <section class="absence-panel">
-          <div class="absence-panel__head">
-            <div>
-              <h2>Tento týden</h2>
-              <p>${thisWeekCount ? `${thisWeekCount} absencí` : "Týden je zatím volný."}</p>
-            </div>
-            <a class="secondary-link" href="${routeHref(absenceRouteForTab("calendar"))}" data-link>Zobrazit</a>
-          </div>
-          ${absenceMiniList(weekRequests, user, "Tento týden nejsou žádné absence.")}
-        </section>
-      </div>
+      <section class="absence-panel absence-panel--worklist">
+        <div class="absence-panel__head">
+          <div><h2>Dnes nepřítomní</h2><p>Schválené a evidované absence</p></div>
+          <a class="secondary-link" href="${routeHref(absenceRouteForTab("calendar"))}" data-link>Kalendář</a>
+        </div>
+        ${absenceRequestsTable(absentToday, user, "Dnes tu není žádná potvrzená absence.")}
+      </section>
+      <section class="absence-panel">
+        <div class="absence-panel__head"><h2>Tento týden</h2></div>
+        ${absenceRequestsTable(week, user, "Tento týden tu není žádná potvrzená absence.")}
+      </section>
     </section>
   `;
 }
 
-function absenceMyRequests(user) {
-  const displayState = absenceDisplayState();
-  const baseRequests = canSeeAllAbsences(user)
-    ? visibleAbsenceRequests(displayState, user)
-    : ownAbsenceRequests(displayState, user);
-  const requests = filterAbsenceRequests(baseRequests, {
+function absenceMyRequests(user, inbox) {
+  const scope = absenceListScope(user);
+  const team = scope === "team";
+  const waiting = scope === "waiting";
+  const base = team ? visibleAbsenceRequests(absenceDisplayState(), user) : normalizedApiAbsenceRequests(inbox.own.rows);
+  const requests = waiting ? base.filter(awaitingDecision) : filterAbsenceRequests(base, {
     type: absenceUiState.typeFilter,
-    employeeId: absenceUiState.employeeFilter,
+    employeeId: team ? absenceUiState.employeeFilter : "",
     month: absenceUiState.monthFilter
-  }).sort((a, b) => String(a.dateFrom || "").localeCompare(String(b.dateFrom || "")));
-  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    requests[0] ||
-    null;
-  const quickRequestButton = hasPermission(user, "absence", "create")
-    ? `<a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová žádost</a>`
-    : "";
-  const newRequestButton = hasPermission(user, "absence", "create")
-    ? '<button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>'
-    : "";
-
+  });
+  requests.sort((a, b) => Number(awaitingDecision(b)) - Number(awaitingDecision(a)) || b.dateFrom.localeCompare(a.dateFrom));
+  const title = team ? (canSeeAllAbsences(user) ? "Všechny žádosti" : "Žádosti týmu a moje")
+    : waiting ? "Moje čekající žádosti" : "Moje žádosti";
+  const path = routeHref(absenceRouteForTab("my"));
+  const limited = team ? absenceApiState.requests.length >= INBOX_LIMIT : inbox.own.limited;
   return `
-    <section class="absence-panel absence-panel--worklist">
+    <section class="absence-panel absence-panel--worklist" aria-labelledby="absence-list-title" data-absence-list="${scope}">
       <div class="absence-panel__head">
         <div>
-          <h2>Žádosti</h2>
-          <p>${requests.length ? `${requests.length} záznamů` : "Žádné záznamy."}</p>
+          <h2 id="absence-list-title">${title}</h2>
+          <p>${waiting ? "Všechna období" : escapeHtml(formatAbsenceMonth(absenceUiState.monthFilter))}${limited ? ` · Z posledních ${INBOX_LIMIT} žádostí` : ""}</p>
         </div>
-        <div class="absence-quick-actions">
-          ${quickRequestButton}
-          ${newRequestButton}
+        <div class="absence-list-links">
+          ${scope !== "own" ? `<a class="secondary-link" href="${path}" data-link>Moje žádosti za měsíc</a>` : ""}
+          ${canBrowseTeam(user) && !team ? `<a class="secondary-link" href="${path}?prehled=tym" data-link>${canSeeAllAbsences(user) ? "Všechny žádosti" : "Tým a já"}</a>` : ""}
         </div>
       </div>
-      ${absenceFilterPanel(user, "calendar")}
-      <div class="absence-workspace absence-workspace--app">
-        <div>
-          ${absenceRequestsTable(requests, user, "Filtrům neodpovídá žádná žádost.")}
-        </div>
-        ${absenceDetailPanel(selectedRequest, user)}
-      </div>
+      ${waiting ? "" : absenceFilterPanel(user, team ? "calendar" : "own")}
+      ${absenceRequestsTable(requests, user, waiting
+        ? (limited ? "V načtených žádostech žádná nečeká." : "Žádná vaše žádost nečeká na schválení.")
+        : "Pro zvolené období a filtry tu nejsou žádné žádosti.", true, team ? null : inbox.own, !team)}
     </section>
   `;
 }
@@ -9251,32 +9122,23 @@ function absenceNewRequest(user) {
   `;
 }
 
-function absenceApproval(user) {
-  if (!hasPermission(user, "absence", "approve")) {
-    return permissionInlineNotice();
-  }
-
-  const requests = absenceApiState.pendingLoaded
-    ? normalizedApiAbsenceRequests(absenceApiState.pendingRequests)
-    : [];
-  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    requests[0] ||
-    null;
-
+function absenceApproval(user, inbox) {
+  if (!inbox?.approvals || !canUseAbsenceTab(user, "approval")) return permissionInlineNotice();
+  const queue = inbox.approvals;
+  const requests = normalizedApiAbsenceRequests(queue.rows);
+  const assigned = requests.filter(item => assignedToMe(item, user));
+  const others = requests.filter(item => !assignedToMe(item, user));
   return `
-    <section class="absence-panel absence-panel--worklist">
+    <section class="absence-panel absence-panel--worklist" data-absence-list="assigned">
       <div class="absence-panel__head">
-        <div>
-          <h2>Schvalování</h2>
-          <p>${requests.length ? `${requests.length} čeká` : "Nic nečeká."}</p>
-        </div>
+        <div><h2>Čeká na mě</h2><p>${queue.limited ? `Z prvních ${INBOX_LIMIT} žádostí` : "Všechna období"}</p></div>
       </div>
-      <div class="absence-workspace absence-workspace--app">
-        <div>
-          ${absenceRequestsTable(requests, user, "Teď tu není žádná žádost ke schválení.")}
+      ${absenceRequestsTable(assigned, user, queue.limited ? "Mezi načtenými vám není nic přiděleno." : "Nemáte žádnou žádost přidělenou ke schválení.", true, queue)}
+      ${others.length ? `
+        <div class="absence-panel__head">
+          <div><h2>Mohu také vyřídit</h2><p>Tyto žádosti vám nejsou přidělené.</p></div>
         </div>
-        ${absenceDetailPanel(selectedRequest, user)}
-      </div>
+        ${absenceRequestsTable(others, user, "", true, queue)}` : ""}
     </section>
   `;
 }
@@ -9307,9 +9169,7 @@ function absenceCalendar(user) {
     month: absenceUiState.monthFilter
   });
   const agenda = [...requests].sort((a, b) => a.dateFrom.localeCompare(b.dateFrom));
-  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    agenda[0] ||
-    null;
+  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId);
   const weekRange = absenceRangeForFilter("this-week");
   const days = absenceCalendarDays(absenceUiState.monthFilter);
   const weekdays = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"];
@@ -9325,7 +9185,7 @@ function absenceCalendar(user) {
       </div>
       ${absenceFilterPanel(user, "calendar")}
       ${absenceTimeline(user, weekRange)}
-      <div class="absence-workspace absence-workspace--app">
+      <div class="absence-workspace absence-workspace--app ${selectedRequest ? "" : "absence-calendar-wide"}">
         <section class="absence-panel absence-panel--worklist">
           <div class="absence-calendar">
             ${weekdays.map((day) => `<div class="absence-calendar__weekday">${day}</div>`).join("")}
@@ -9356,7 +9216,7 @@ function absenceCalendar(user) {
             ${absenceMiniList(agenda, user, "Pro vybraný měsíc nejsou žádné nepřítomnosti.")}
           </div>
         </section>
-        ${absenceDetailPanel(selectedRequest, user)}
+        ${selectedRequest ? absenceDetailPanel(selectedRequest, user) : ""}
       </div>
     </section>
   `;
@@ -11678,7 +11538,7 @@ function absenceActiveContent(activeTab, user, context = {}) {
   const safeTab = resolveAbsenceTab(user, activeTab);
 
   if (safeTab === "my") {
-    return absenceMyRequests(user);
+    return absenceMyRequests(user, context.inbox);
   }
 
   if (safeTab === "quick") {
@@ -11690,7 +11550,7 @@ function absenceActiveContent(activeTab, user, context = {}) {
   }
 
   if (safeTab === "approval") {
-    return absenceApproval(user);
+    return absenceApproval(user, context.inbox);
   }
 
   if (safeTab === "calendar") {
@@ -11738,7 +11598,13 @@ function linkedAbsenceId() { return new URLSearchParams(location.search).get("re
 async function loadLinkedAbsenceRequest() {
   const id = linkedAbsenceId();
   const key = `${authState.user?.id || ""}:${id}`;
-  if (!id || linkedAbsence.key === key) return;
+  if (!id) {
+    linkedAbsence = { key: "", loading: false, request: null, error: "" };
+    return;
+  }
+  if (linkedAbsence.key === key) return;
+  absenceUiState.rejectRequestId = "";
+  absenceUiState.rejectReason = "";
   linkedAbsence = { key, loading: true, request: null, error: "" };
   try {
     const result = await apiJson(`/api/absence-requests/${encodeURIComponent(id)}`);
@@ -11771,13 +11637,15 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
   const activeTab = resolveAbsenceTab(user, requestedTab);
   const tabs = absenceTabsForUser(user);
   const isQuickTab = activeTab === "quick";
-  const heroDataStatus = isQuickTab ? null : absenceDataStatus();
+  const showInbox = !linkedAbsenceId() && ["dashboard", "my", "approval"].includes(activeTab);
+  const inbox = showInbox ? absenceInbox.ensure(user) : null;
+  const heroDataStatus = isQuickTab || showInbox ? null : absenceDataStatus();
   const pageClass = [
     "app-shell",
     "module-page",
     "module-theme-scope",
     "absence-page",
-    isQuickTab ? "absence-page--quick" : ""
+    isQuickTab ? "absence-page--quick" : "absence-page--central"
   ].filter(Boolean).join(" ");
 
   return `
@@ -11792,12 +11660,11 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
         <div class="module-detail__icon">${renderModuleIcon(moduleItem)}</div>
         <div>
           <h1 id="absence-title">${isQuickTab ? "Nepřítomnost" : "Dovolená / Nemoc"}</h1>
-          <p>${isQuickTab ? "Typ, datum, odeslat." : "Stav: "}${isQuickTab ? "" : `<strong>${escapeHtml(heroDataStatus.label)}</strong> · ${escapeHtml(heroDataStatus.detail)}`}</p>
+          ${isQuickTab ? "<p>Typ, datum, odeslat.</p>" : heroDataStatus ? `<p>${escapeHtml(heroDataStatus.detail)}</p>` : ""}
         </div>
-        ${isQuickTab ? "" : `<div class="absence-command-actions absence-command-actions--hero">
-          ${hasPermission(user, "absence", "create") ? `<a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová dovolená</a>` : ""}
-          ${hasPermission(user, "absence", "create") ? '<button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>' : ""}
-          ${canUseAbsenceTab(user, "approval") ? `<a class="secondary-link" href="${routeHref(absenceRouteForTab("approval"))}" data-link>Schvalování</a>` : ""}
+        ${isQuickTab || activeTab === "new" || !hasPermission(user, "absence", "create") ? "" : `<div class="absence-command-actions absence-command-actions--hero">
+          <a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová dovolená</a>
+          <button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>
         </div>`}
       </section>
 
@@ -11806,6 +11673,7 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
           <a
             class="absence-tab ${tab.id === activeTab ? "absence-tab--active" : ""}"
             href="${routeHref(absenceRouteForTab(tab.id))}"
+            ${tab.id === activeTab ? 'aria-current="page"' : ""}
             data-link
           >
             ${escapeHtml(tab.label)}
@@ -11815,7 +11683,8 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
 
       ${absenceUiState.message ? `<p class="module-feedback__notice">${escapeHtml(absenceUiState.message)}</p>` : ""}
       ${absenceUiState.error ? `<p class="module-feedback__error">${escapeHtml(absenceUiState.error)}</p>` : ""}
-      ${linkedAbsenceId() ? linkedAbsenceContent(user) : absenceActiveContent(activeTab, user, context)}
+      ${inbox ? absenceInboxSummary(user, inbox, activeTab) : ""}
+      ${linkedAbsenceId() ? linkedAbsenceContent(user) : absenceActiveContent(activeTab, user, { ...context, inbox })}
     </main>
   `;
 }
@@ -53116,56 +52985,29 @@ async function loadAbsenceRequests(options = {}) {
     !authState.user ||
     !hasPermission(currentUser(), "absence", "view") ||
     absenceApiState.loading ||
-    (absenceApiState.loaded && options.force !== true)
+    ((absenceApiState.loaded || absenceApiState.error) && options.force !== true)
   ) {
     return;
   }
 
+  const epoch = sessionDataEpoch;
   absenceApiState.loading = true;
   absenceApiState.error = "";
 
   try {
-    const result = await apiJson("/api/absence-requests?limit=100");
-    absenceApiState.requests = Array.isArray(result.requests) ? result.requests : [];
+    const result = await apiJson("/api/absence-requests?limit=" + INBOX_LIMIT);
+    if (epoch !== sessionDataEpoch) return;
+    if (!Array.isArray(result.requests) || (result.apiStatus && result.apiStatus !== "ready")) throw new Error("Missing absence data");
+    absenceApiState.requests = result.requests;
     absenceApiState.apiStatus = result.apiStatus || "ready";
     absenceApiState.loaded = true;
     absenceApiState.loadedAt = new Date().toISOString();
   } catch (error) {
+    if (epoch !== sessionDataEpoch) return;
     absenceApiState.apiStatus = error.payload?.apiStatus || "waiting";
     absenceApiState.error = error.payload?.error || "Žádosti se teď nepodařilo načíst.";
   } finally {
-    absenceApiState.loading = false;
-  }
-
-  if (options.renderAfter !== false) {
-    render();
-  }
-}
-
-async function loadAbsenceApprovalRequests(options = {}) {
-  if (
-    authState.status !== "authenticated" ||
-    !authState.user ||
-    !hasPermission(currentUser(), "absence", "approve") ||
-    absenceApiState.pendingLoading ||
-    (absenceApiState.pendingLoaded && options.force !== true)
-  ) {
-    return;
-  }
-
-  absenceApiState.pendingLoading = true;
-  absenceApiState.error = "";
-
-  try {
-    const result = await apiJson("/api/absence-requests/pending?limit=100");
-    absenceApiState.pendingRequests = Array.isArray(result.requests) ? result.requests : [];
-    absenceApiState.apiStatus = result.apiStatus || "ready";
-    absenceApiState.pendingLoaded = true;
-  } catch (error) {
-    absenceApiState.apiStatus = error.payload?.apiStatus || "waiting";
-    absenceApiState.error = error.payload?.error || "Žádosti ke schválení se teď nepodařilo načíst.";
-  } finally {
-    absenceApiState.pendingLoading = false;
+    if (epoch === sessionDataEpoch) absenceApiState.loading = false;
   }
 
   if (options.renderAfter !== false) {
@@ -53179,18 +53021,13 @@ function mergeAbsenceRequest(request) {
   }
 
   if (linkedAbsence.request?.id === request.id) linkedAbsence.request = normalizedApiAbsenceRequests([request])[0];
-  const pendingWasLoaded = absenceApiState.pendingLoaded;
+  absenceInbox.clear();
+  employeeHomeSummary.clear();
   absenceApiState.requests = [
     request,
     ...absenceApiState.requests.filter((item) => item.id !== request.id)
   ];
-  if (pendingWasLoaded) {
-    absenceApiState.pendingRequests = [
-      request,
-      ...absenceApiState.pendingRequests.filter((item) => item.id !== request.id)
-    ].filter((item) => requestStatusLabel(item) === "Čeká na schválení");
-  }
-  absenceApiState.loaded = true;
+  // A single saved item does not constitute a loaded company list.
 }
 
 function applyQuickDateChoice(choiceId) {
@@ -53336,6 +53173,7 @@ async function submitQuickAbsenceRequest() {
     quickAbsenceState.apiStatus = result.apiStatus || "ready";
     quickAbsenceState.missingEndpoint = "";
     mergeQuickAbsenceRecent(result.request);
+    mergeAbsenceRequest(result.request);
     quickAbsenceState.success = true;
   } catch (error) {
     quickAbsenceState.apiStatus = error.payload?.apiStatus || "waiting";
@@ -55018,7 +54856,9 @@ async function logout() {
 function clearSensitiveHrState() {
   Object.keys(employeeCardState).forEach((key) => delete employeeCardState[key]);
   Object.assign(employeeCardState, JSON.parse(JSON.stringify(initialEmployeeCardState)));
-  Object.assign(absenceApiState, { requests: [], loaded: false, loading: false, pendingRequests: [], pendingLoaded: false, pendingLoading: false, error: "", apiStatus: "waiting", loadedAt: "" });
+  Object.assign(absenceApiState, { requests: [], loaded: false, loading: false, error: "", apiStatus: "waiting", loadedAt: "" });
+  absenceInbox.clear();
+  Object.assign(absenceUiState, { detailRequestId: "", rejectRequestId: "", rejectReason: "", actionLoadingId: "", employeeFilter: "", typeFilter: "", message: "", error: "", monthFilter: currentMonthKey() });
   accessState = loadAccessState();
   adminUsersState.users = [];
   adminUsersState.loaded = false;
@@ -55401,17 +55241,16 @@ function renderAuthenticatedApp(user) {
     absenceUiState.tab = routeTab;
     void loadLinkedAbsenceRequest();
     const moduleItem = absenceModuleItem();
-    loadEmployeeList();
+    const needsList = !linkedAbsenceId() && routeTab !== "approval" &&
+      (routeTab !== "my" || absenceListScope(user) === "team");
+    if (needsList) loadEmployeeList();
     app.innerHTML = absenceModulePage(moduleItem, user, false, { tab: routeTab });
     const tabLabel = ABSENCE_TABS.find((tab) => tab.id === routeTab)?.label || "Dovolená / Nemoc";
     document.title = `${tabLabel} | ${APP_NAME}`;
     if (routeTab === "quick") {
       loadQuickAbsenceRequests();
-    } else {
+    } else if (needsList) {
       loadAbsenceRequests();
-      if (routeTab === "approval" || routeTab === "dashboard") {
-        loadAbsenceApprovalRequests();
-      }
     }
     return;
   }
@@ -55495,7 +55334,6 @@ function renderAuthenticatedApp(user) {
     if (moduleItem.id === "absence") {
       loadEmployeeList();
       loadAbsenceRequests();
-      loadAbsenceApprovalRequests();
       if (absenceUiState.tab === "quick" || normalizeRole(user?.role) === "ridic") {
         loadQuickAbsenceRequests();
       }
@@ -55570,7 +55408,6 @@ function renderAuthenticatedApp(user) {
     if (moduleItem.id === "absence") {
       loadEmployeeList();
       loadAbsenceRequests();
-      loadAbsenceApprovalRequests();
     }
     if (moduleItem.id === "fleet") {
       loadFleetVehicles();
@@ -57200,6 +57037,9 @@ async function submitAbsenceRequest(form) {
     absenceRequestDraft = null; absenceRequestDirty = false;
     mergeAbsenceRequest(result.request);
     absenceUiState.tab = "my";
+    absenceUiState.typeFilter = "";
+    absenceUiState.employeeFilter = "";
+    absenceUiState.monthFilter = dateFrom.slice(0, 7);
     const isApprovalRequest = requestStatusLabel(result.request) === "Čeká na schválení";
     setAbsenceNotice(
       requestStatusLabel(result.request) === "Evidováno"
@@ -57209,7 +57049,8 @@ async function submitAbsenceRequest(form) {
         ? absenceNotificationWarning(result.notification, "e-mail nadřízenému", user)
         : ""
     );
-    navigateToUrl(routeHref(absenceRouteForTab("my")));
+    const target = !personalRequest(result.request, user) && canBrowseTeam(user) ? "?prehled=tym" : "";
+    navigateToUrl(routeHref(absenceRouteForTab("my") + target));
     return true;
   } catch (error) {
     setAbsenceNotice("", error.payload?.error || "Žádost se nepodařilo uložit přes cloud API.");
@@ -57395,7 +57236,7 @@ async function approveAbsenceRequest(requestId) {
     setAbsenceNotice("", error.payload?.error || "Žádost se nepodařilo schválit.");
   } finally {
     absenceUiState.actionLoadingId = "";
-    await loadAbsenceApprovalRequests({ force: true, renderAfter: false });
+    absenceInbox.clear();
     await loadAbsenceRequests({ force: true, renderAfter: false });
     render();
   }
@@ -57438,7 +57279,7 @@ async function rejectAbsenceRequest(requestId) {
     setAbsenceNotice("", error.payload?.error || "Žádost se nepodařilo zamítnout.");
   } finally {
     absenceUiState.actionLoadingId = "";
-    await loadAbsenceApprovalRequests({ force: true, renderAfter: false });
+    absenceInbox.clear();
     await loadAbsenceRequests({ force: true, renderAfter: false });
     render();
   }
@@ -62428,6 +62269,15 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
+  if (event.target.closest("[data-absence-refresh]")) {
+    absenceInbox.clear();
+    if (absenceUiState.tab === "dashboard" || absenceListScope(currentUser()) === "team") {
+      void loadAbsenceRequests({ force: true });
+    }
+    render();
+    return;
+  }
+
   const absenceDetail = event.target.closest("[data-absence-detail]");
   if (absenceDetail) {
     event.preventDefault();
@@ -62435,6 +62285,9 @@ document.addEventListener("click", async (event) => {
     if (linkedAbsenceId() && !absenceUiState.detailRequestId) {
       const url = new URL(location.href); url.searchParams.delete("request");
       history.replaceState({}, "", url); lastRenderedUrl = location.href;
+      linkedAbsence = { key: "", loading: false, request: null, error: "" };
+      absenceUiState.rejectRequestId = "";
+      absenceUiState.rejectReason = "";
     }
     render();
     return;

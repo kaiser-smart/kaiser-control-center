@@ -119,6 +119,11 @@ function compactTables(shell, state) {
     if (table.querySelector('th[colspan], th[rowspan]') || /calendar/.test(table.className)) return;
     const headers = [...table.querySelectorAll('thead th, [role="columnheader"]')].map(node => node.textContent.trim());
     const rows = [...table.querySelectorAll('tbody > tr, .fleet-table__row, .fleet-work-table__row')].filter(row => row.closest('table, .fleet-table, .fleet-work-table') === table && !row.querySelector('td[colspan]'));
+    // The absence inbox has a single, permission-checked detail link per row.
+    if (table.matches('.absence-table--inbox')) {
+      paginate(table, rows, `table-${tableIndex}`, state);
+      return;
+    }
     table.classList.add('mobile-records');
     rows.forEach((row, rowIndex) => {
       const cells = [...row.children].filter(cell => cell.matches('td, [role="cell"]'));
@@ -367,6 +372,8 @@ export function applyMobileWorkspace(app, { userId, activeModuleId, render }) {
   if (activeModuleId === 'settings') {
     [...shell.children].filter(node=>node.matches('section')).forEach((node,i)=>fold(node,node.querySelector('h2,h3')?.textContent || 'Nastavení',`settings-${i}`,state));
   }
+  const absenceActions = shell.querySelector('.absence-page--central .absence-command-actions--hero');
+  if (absenceActions) shell.querySelector('.mobile-section-select')?.after(absenceActions);
   shell.querySelectorAll('.absence-hero, .tyres-header').forEach((node,i)=>{fold(node,'Informace a akce',`module-info-${i}`,state); dialog.append(node.closest('.mobile-fold'));});
   const overview = shell.querySelector('.fleet-overview');
   if (overview) overview.querySelectorAll('.fleet-work-block').forEach((node,i)=>fold(node,node.querySelector('h3')?.textContent || 'Podrobnosti',`fleet-overview-${i}`,state));

@@ -311,8 +311,8 @@ try {
         ...extraCards.get(requestedId)
       };
     };
-    const ownRequest = { id: "own-request", employeeId: "test-person", employeeName: "Testovací Zaměstnanec", type: "vacation", status: "pending_approval", dateFrom: "2026-12-20", dateTo: "2026-12-20", daysCount: 1, createdAt: "2026-12-14T08:00:00Z", accessScope: "self", canApprove: false, canCancel: role !== "readonly" };
-    const teamRequest = { ...ownRequest, id: "team-request", employeeId: "test-report", employeeName: "Přímý podřízený", managerId: "test-person", accessScope: companyRoles.has(role) ? "company" : "team", canApprove: approvalRoles.has(role), canCancel: false };
+    const ownRequest = { id: "own-request", managerName: "Vedoucí A", employeeId: "test-person", employeeName: "Testovací Zaměstnanec", type: "vacation", status: "pending_approval", dateFrom: "2026-12-20", dateTo: "2026-12-20", daysCount: 1, createdAt: "2026-12-14T08:00:00Z", accessScope: "self", canApprove: false, canCancel: role !== "readonly" };
+    const teamRequest = { ...ownRequest, id: "team-request", employeeId: "test-report", employeeName: "Přímý podřízený", managerId: "test-person", managerName: "Testovací Zaměstnanec", accessScope: companyRoles.has(role) ? "company" : "team", canApprove: approvalRoles.has(role), canCancel: false };
     await page.route("**/*", async route => {
       const request = route.request();
       const url = new URL(request.url());
@@ -323,6 +323,8 @@ try {
       let body = { apiStatus: "ready", settings: {}, items: [], requests: [], users: [], messages: [], show: false };
       if (url.pathname === "/api/me") body = { user: actor() };
       else if (url.pathname === "/api/employees") body = { employees: ["test-person", "test-report", "test-peer", ...extraCards.keys()].filter(canSee).map(card), apiStatus: "ready" };
+      else if (url.pathname === "/api/absence-requests/own-request") body = { request: ownRequest };
+      else if (url.pathname === "/api/absence-requests/team-request" && approvalRoles.has(role)) body = { request: teamRequest };
       else if (url.pathname === "/api/absence-requests/pending") body = { requests: approvalRoles.has(role) ? [teamRequest] : [], apiStatus: "ready" };
       else if (url.pathname === "/api/absence-requests") body = { requests: url.searchParams.get("mine") === "1" || !approvalRoles.has(role) ? [ownRequest] : [ownRequest, teamRequest], apiStatus: "ready" };
       else if (url.pathname === "/api/users") body = { users: directory, apiStatus: "ready" };
@@ -536,6 +538,41 @@ try {
       await page.locator(".absence-tabs").waitFor({ state: "attached" });
       assert.equal(await page.locator('.absence-tabs a[href*="zamestnanci"]').count(), 0);
       assert.equal(await page.locator("main[data-ui-module]").getAttribute("data-ui-module"), "absence");
+      if (role === "admin" || (width === 375 && ["dispecer", "pracovnik", "readonly"].includes(role))) {
+        await page.goto(`${origin}/dovolena-nemoc/moje-zadosti`);
+        const mine = page.locator('[data-absence-queue="own"]');
+        const assigned = page.locator('[data-absence-queue="assigned"]');
+        await mine.locator('[data-count="1"]').waitFor();
+        assert.equal(await assigned.count(), approvalRoles.has(role) ? 1 : 0);
+        if (approvalRoles.has(role)) await assigned.locator('[data-count="1"]').waitFor();
+        assert.equal(await page.locator(".absence-detail-panel").count(), 0, "no automatic selection");
+        assert.equal(await page.locator('[data-absence-list="own"]').count(), 1);
+        assert.equal(await page.locator('[data-absence-list] a[href*="team-request"]').count(), 0);
+        assert.equal(await page.locator('[data-absence-list] a[href*="prehled=tym"]').count(), companyRoles.has(role) || supervisorRoles.has(role) ? 1 : 0);
+        await mine.click();
+        await page.locator('[data-absence-list="waiting"] .absence-decision').waitFor();
+        assert.match(await page.locator(".absence-decision").innerText(), /Schvaluje Vedoucí A/);
+        assert.equal(await page.locator("[data-absence-approve], [data-absence-reject-toggle]").count(), 0);
+        assert.equal(await page.locator("[data-absence-open]").count(), 1, "one detail action, including on mobile");
+        assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".absence-table-wrap, .absence-inbox, .absence-panel")].every(el => el.scrollWidth <= el.clientWidth + 1)), `absence overflow ${role} ${width}`);
+        if (role === "admin") await page.screenshot({ path: path.join(output, `absence-inbox-${width}.png`) });
+        await page.locator("[data-absence-open]").click();
+        await page.locator(".absence-detail-panel").waitFor();
+        assert.equal(await page.locator("[data-absence-approve], [data-absence-reject-toggle]").count(), 0, "never offer self-approval");
+        await page.locator('[data-absence-detail=""]').click();
+        await page.locator('[data-absence-list="waiting"]').waitFor();
+        assert.equal(await page.locator(".absence-detail-panel").count(), 0);
+        if (approvalRoles.has(role)) {
+          await assigned.click();
+          await page.locator('[data-absence-list="assigned"] [data-absence-open]').click();
+          await page.locator('[data-absence-approve="team-request"]').waitFor();
+          await page.locator('[data-absence-reject-toggle="team-request"]').click();
+          await page.locator("[data-absence-reject-reason]").waitFor();
+          await page.locator("[data-absence-reject-cancel]").click();
+          assert.equal(await page.locator("[data-absence-reject-reason]").count(), 0);
+        }
+        uiChecks.push({ role, width, scenario: "Separate own, assigned and team queues, explicit detail, no self-approval", status: "passed" });
+      }
       results.push({ role, width, status: "passed" });
     }
 

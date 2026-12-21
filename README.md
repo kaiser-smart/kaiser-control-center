@@ -253,6 +253,15 @@ Pokud D1 binding v produkci chybí, čtení výchozích uživatelů dál funguje
 
 ## Schvalování Dovolená / Nemoc
 
+### Přehled žádostí
+
+- **Čeká na mě** zahrnuje jen cizí čekající žádosti, u kterých aktuální nadřízený odpovídá přihlášenému uživateli a API povoluje rozhodnutí. Zbývající oprávněné žádosti jsou v části **Mohu také vyřídit**.
+- **Moje čekající žádosti** vychází z osobního seznamu bez měsíčního filtru. Po kliknutí se otevřou pouze čekající položky. Řádek ukazuje aktuálního schvalovatele. Pokud termín nepřítomnosti uplynul, žádost zůstává otevřená až do skutečné změny stavu.
+- Záložka **Žádosti** otevírá osobní měsíční přehled. Přepnutí na širší přehled respektuje rozsah vrácený API. Rozhodnutí a zrušení jsou dostupné až po otevření detailu.
+- Obě fronty se načítají samostatně. Při dosažení limitu 200 položek je uveden rozsah načtených dat. Při chybě lze použít **Obnovit**.
+
+### Uložení a schvalování
+
 Žádosti z modulu Dovolená / Nemoc se ukládají přes cloud API do D1 tabulky `absence_requests`.
 
 Nastavení měsíčního reportu Dovolená / Nemoc se ukládá přes:
