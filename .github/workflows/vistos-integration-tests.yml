@@ -48,6 +48,8 @@ jobs:
           npm run lint
           node scripts/generate-database-table-domains.mjs
           git diff --exit-code -- functions/_lib/database-table-domains.js
+      - name: Read-only API discovery and audit regressions
+        run: node --test scripts/vistos-api-discovery.test.mjs scripts/vistos-read-audit.test.mjs
       - name: Contact selection, shared writer and CSV safety
         run: npm run test:vistos-contacts
       - name: Invoice synchronization recovery and customer pagination
