@@ -14,8 +14,10 @@ async function fixture(options,run){
  }}};
  globalThis.fetch=async(url,init)=>{
   assert.equal(new URL(url).origin,'https://synthetic.example.test');
-  const body=JSON.parse(init.body),method=Object.keys(body).find(k=>['LoginParam','GetSchemaEntity','GetPageParam'].includes(k));
+  const body=JSON.parse(init.body),method=Object.keys(body).find(k=>['LoginParam','GetSchemaEntity','GetPageParam','RefreshAuthTokenParam'].includes(k));
   assert.ok(method,'No business detail or mutation method');calls.push({method,payload:body[method],signal:init.signal});
+  if(method==='RefreshAuthTokenParam')return Response.json({status:'OK'});
+  if(options.refresh&&method==='GetSchemaEntity'&&(options.refresh==='always'||calls.filter(c=>c.method==='GetSchemaEntity').length===1))return Response.json({status:'Unauthenticated'},{status:214});
   if(options.fail===method)return Response.json({status:'Failed',message:'NEVER_DISCLOSE private@example.test',exception:'NEVER_DISCLOSE'},{status:options.failHttpStatus??220});
   if(method==='LoginParam')return Response.json({status:'OK'},{headers:{'Set-Cookie':'VistosAccessToken=fixture; Path=/'}});
   if(method==='GetSchemaEntity')return Response.json({status:'OK',data:{
@@ -129,4 +131,15 @@ test('existing admin protection runs before both metadata views',async()=>{
   }
   assert.equal(calls.length,0);
  });
+});
+
+test('expired source sessions allow one bounded refresh and preserve shared request accounting',async()=>{
+ for(const refresh of ['once','always']){
+  await fixture({refresh},async(env,calls,budgets)=>{
+   if(refresh==='once')assert.equal((await auditVistosApiDiscovery(env,{view:'schema',entity:'Payment'})).status,'schema_read');
+   else await assert.rejects(auditVistosApiDiscovery(env,{view:'schema',entity:'Payment'}),e=>e.stage==='schema'&&e.upstreamStatus===214);
+   assert.deepEqual(calls.map(c=>c.method),['LoginParam','GetSchemaEntity','RefreshAuthTokenParam','GetSchemaEntity']);
+   assert.equal(budgets.length,4);
+  });
+ }
 });
