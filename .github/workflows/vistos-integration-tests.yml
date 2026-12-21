@@ -52,6 +52,8 @@ jobs:
         run: npm run test:vistos-contacts
       - name: Invoice synchronization recovery and customer pagination
         run: npm run test:receivables
+      - name: Read-only API discovery and audit regressions
+        run: node --test scripts/vistos-api-discovery.test.mjs scripts/vistos-read-audit.test.mjs
       - name: Jobs, payments and tracking evidence
         run: npm run test:vistos-jobs-payments
       - name: Jobs capacity recovery and scheduler diagnostics
