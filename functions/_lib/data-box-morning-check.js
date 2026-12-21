@@ -92,14 +92,18 @@ async function countNewMessages(env, report, previous) {
   // are newly stored received records, not unread totals or new delivery dates.
   if (!previous?.checkedAt || syncTimestamp(previous.checkedAt) >= syncTimestamp(report.checkedAt)) return { since: null, count: null, byMailbox: [], baseline: true };
   const db = getMessagesDatabase(env, { required: true });
+  // SQLite default timestamps have one-second precision. Half-open, whole-second
+  // boundaries defer the current second and cannot drop or double-count rows.
+  const since = previous.messageCutoffAt || iso(Math.floor(syncTimestamp(previous.checkedAt) / 1000) * 1000);
+  const until = iso(Math.floor(syncTimestamp(report.checkedAt) / 1000) * 1000);
   const byMailbox = [];
   for (const box of report.mailboxes) {
     const row = await db.prepare(`SELECT COUNT(*) AS count FROM data_box_plus_messages
-      WHERE mailbox_id = ? AND direction = 'received' AND julianday(stored_at) > julianday(?) AND julianday(stored_at) <= julianday(?)`)
-      .bind(box.id, previous.checkedAt, report.checkedAt).first();
+      WHERE mailbox_id = ? AND direction = 'received' AND julianday(stored_at) >= julianday(?) AND julianday(stored_at) < julianday(?)`)
+      .bind(box.id, since, until).first();
     byMailbox.push({ mailboxId: box.id, count: Number(row.count) });
   }
-  return { since: previous.checkedAt, count: byMailbox.reduce((sum, b) => sum + b.count, 0), byMailbox, baseline: false };
+  return { since, until, count: byMailbox.reduce((sum, b) => sum + b.count, 0), byMailbox, baseline: false };
 }
 const issueText = {
   completed_sync_stale: "Chybí dokončené načtení za posledních 45 minut.",
@@ -163,7 +167,7 @@ export async function runDataBoxMorningCheck(env, { now = Date.now(), fetchImpl 
     // Establish the first new-message baseline during commissioning, without
     // pretending that an out-of-window check was the scheduled 08:00 run.
     if (!window.due && report.status !== "unverifiable") {
-      await put(bucket, `${MORNING_PREFIX}/last-completed.json`, { checkedAt: report.checkedAt, runDate: null }, { etagDoesNotMatch: "*" });
+      await put(bucket, `${MORNING_PREFIX}/last-completed.json`, { checkedAt: report.checkedAt, messageCutoffAt: iso(Math.floor(now / 1000) * 1000), runDate: null }, { etagDoesNotMatch: "*" });
     }
     return { ...report, dailyFinalized: false };
   }
@@ -188,7 +192,7 @@ export async function runDataBoxMorningCheck(env, { now = Date.now(), fetchImpl 
   }
   // An unavailable audit must not advance the count baseline past unseen data.
   if (report.status !== "unverifiable" && !report.issues.includes("messages_unavailable")) {
-    await put(bucket, `${MORNING_PREFIX}/last-completed.json`, { checkedAt: report.checkedAt, runDate: report.runDate });
+    await put(bucket, `${MORNING_PREFIX}/last-completed.json`, { checkedAt: report.checkedAt, messageCutoffAt: iso(Math.floor(now / 1000) * 1000), runDate: report.runDate });
   }
   await put(bucket, MORNING_LATEST_KEY, report);
   return { ...report, dailyFinalized: true };

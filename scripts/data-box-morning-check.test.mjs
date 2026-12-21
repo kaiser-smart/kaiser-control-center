@@ -153,3 +153,14 @@ test("production notification path uses provider acceptance and communication au
   assert.equal(payload.from.email, "sarlota@kaiserservis.cz");
   assert.equal(f.db.prepare("SELECT status FROM communication_messages").get().status, "accepted");
 });
+test("second-precision storage uses half-open boundaries without dropping the baseline second", async t => {
+  const f = fixture(t); await f.seed();
+  f.db.exec(`INSERT INTO data_box_plus_messages VALUES
+    ('at-start','active','received','2026-12-21 07:05:00','2026-12-21 07:05:00'),
+    ('at-end','active','received','2026-12-22 07:05:00','2026-12-22 07:05:00');`);
+  const report = await runDataBoxMorningCheck(f.env, { now: NOW + 900, send: f.send });
+  assert.equal(report.newMessages.count, 1);
+  assert.equal(report.newMessages.until, "2026-12-22T07:05:00.000Z");
+  const baseline = await (await f.bucket.get("monitoring/data-box-plus/last-completed.json")).json();
+  assert.equal(baseline.messageCutoffAt, report.newMessages.until);
+});
