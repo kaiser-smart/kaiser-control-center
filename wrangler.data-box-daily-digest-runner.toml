@@ -8,9 +8,15 @@ APP_BASE_URL = "https://smart-odpady.ai"
 # Enable explicitly only after Pages migrations, provider, five recipients,
 # scoped links and the shared dedicated secret have been configured and checked.
 DATA_BOX_DAILY_DIGEST_ENABLED = "false"
+DATA_BOX_MORNING_CHECK_ENABLED = "false"
 
 [triggers]
-# UTC 07/08 covers 09:00 Prague in both DST seasons. The worker AND endpoint
-# enforce Prague weekdays and the 09:00–09:59 window. Later ticks only retry
-# failures before SendGrid; accepted/sending/unknown states cannot resend.
-crons = ["*/5 7-8 * * MON-FRI"]
+# A health snapshot every five minutes. The endpoint finalizes one daily check
+# at 08:00 Prague after sync completion, including weekends and DST changes.
+# The separate weekday 09:00 digest still uses its existing local-time gate.
+crons = ["*/5 * * * *"]
+
+[[services]]
+binding = "DATA_BOX_SYNC_RECOVERY"
+service = "kaiser-data-box-plus-sync-runner"
+entrypoint = "DataBoxSyncRecovery"

@@ -1,3 +1,4 @@
+import { runDataBoxMorningCheck } from "../../_lib/data-box-morning-check.js";
 import { DataBoxDailyDigestError, runDataBoxDailyDigest } from "../../_lib/data-box-daily-digest.js";
 
 function json(body, status = 200, headers = {}) {
@@ -21,7 +22,10 @@ export async function onRequest({ request, env }) {
   // The trusted server clock determines the interval. No caller-supplied date,
   // recipient, URL, sender, force flag or resend override is accepted.
   try {
-    const result = await runDataBoxDailyDigest(env);
+    const body = await request.json().catch(() => ({}));
+    const result = body?.mode === "morning-check"
+      ? await runDataBoxMorningCheck(env)
+      : await runDataBoxDailyDigest(env);
     return json(result, result.status === "failed" ? 503 : result.status === "unknown" ? 202 : 200);
   } catch (error) {
     return json({ error: "Denní přehled se nepodařilo připravit.", code: error instanceof DataBoxDailyDigestError ? error.code : "digest_unavailable" }, error instanceof DataBoxDailyDigestError ? error.status : 503);
