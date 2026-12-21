@@ -34,7 +34,16 @@ globalThis.fetch = async (url, options) => {
 };
 
 try {
-  const env = { APP_BASE_URL: "https://smart-odpady.ai", DATA_BOX_PLUS_SYNC_TOKEN: "test-token" };
+  const leaseObjects = new Map(); let leaseSequence = 0;
+  const bucket = {
+    async get(key) { const item = leaseObjects.get(key); return item ? { etag: item.etag, async json() { return JSON.parse(item.body); } } : null; },
+    async put(key, body, { onlyIf = {} } = {}) {
+      const item = leaseObjects.get(key);
+      if (onlyIf.etagDoesNotMatch === "*" && item || onlyIf.etagMatches && item?.etag !== onlyIf.etagMatches) return null;
+      const result = { body, etag: String(++leaseSequence) }; leaseObjects.set(key, result); return { etag: result.etag };
+    }
+  };
+  const env = { APP_BASE_URL: "https://smart-odpady.ai", DATA_BOX_PLUS_SYNC_TOKEN: "test-token", SMART_ODPADY_DOCUMENTS: bucket };
   async function tick(time) {
     const pending = [];
     await worker.scheduled({ scheduledTime: Date.parse(time) }, env, { waitUntil(p) { pending.push(p); } });

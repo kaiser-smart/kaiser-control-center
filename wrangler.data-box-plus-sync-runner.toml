@@ -1,5 +1,5 @@
 name = "kaiser-data-box-plus-sync-runner"
-main = "workers/data-box-plus-sync-runner.js"
+main = "workers/data-box-plus-sync-service.js"
 compatibility_date = "2026-07-08"
 workers_dev = false
 

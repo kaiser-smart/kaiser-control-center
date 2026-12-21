@@ -15,3 +15,8 @@ DATA_BOX_MORNING_CHECK_ENABLED = "false"
 # at 08:00 Prague after sync completion, including weekends and DST changes.
 # The separate weekday 09:00 digest still uses its existing local-time gate.
 crons = ["*/5 * * * *"]
+
+[[services]]
+binding = "DATA_BOX_SYNC_RECOVERY"
+service = "kaiser-data-box-plus-sync-runner"
+entrypoint = "DataBoxSyncRecovery"

@@ -11,7 +11,7 @@ Europe/Prague for the morning server synchronization to finish. It verifies
 the completed audit, scheduler freshness and each currently active credential's
 mailbox status. Inactive and removed mailboxes are excluded. Running work is
 reported as waiting; an unavailable audit is unverifiable, not proof of failed
-ISDS synchronization. No additional ISDS sync is launched by this monitor.
+ISDS synchronization. If the scheduler has no attempt for over 45 minutes and no active run, the\nmonitor requests one supported recovery sync through a private Worker service\nbinding. A shared atomic R2 lease prevents overlap with normal scheduled sync,\nand a daily recovery claim prevents repeated or uncertain recovery attempts.\nThe existing sync runner keeps its own secret, processes mailboxes separately\nand continues after a mailbox error. An unavailable audit cannot trigger recovery.
 
 Private R2 evidence in `SMART_ODPADY_DOCUMENTS`:
 - `monitoring/data-box-plus/latest.json`: latest actual health check.
@@ -39,7 +39,7 @@ ISDS synchronization are preserved. No new ChatGPT scheduled task is used.
 
 1. Merge the reviewed branch only after the morning, digest, database and
    full build checks pass. Verify the Cloudflare Pages production commit.
-2. Upload the reviewed digest runner and its digest-window module, retaining
+2. Upload the reviewed sync service, recovery/lease helper and sync module,\n   preserving its existing bindings and schedule. Then upload the digest runner\n   and its digest-window module with a named DataBoxSyncRecovery service binding,\n   retaining
    the existing secret binding, APP_BASE_URL, digest enable flag and logging.
    Set the monitor flag true, and the cron to `*/5 * * * *`.
 3. Read back the live source, bindings and schedule. Observe at least two
@@ -49,7 +49,7 @@ ISDS synchronization are preserved. No new ChatGPT scheduled task is used.
    delete it. Read back PAUSED. The first 08:00 run is a future acceptance
    milestone if commissioning occurs outside the window; do not claim it ran.
 
-Tests use SQLite and an in-memory conditional R2 implementation. They forbid
+The private service probe is read-only and allows live commissioning to verify\nthe recovery connection without simulating an outage or running another sync.\n\nTests use SQLite and an in-memory conditional R2 implementation. They forbid
 real network access and test DST, weekends, active scope, counts, running and
 stale work, audit outage, authentication, competing claims and provider
 acceptance without delivery claims.
