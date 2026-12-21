@@ -1,3 +1,4 @@
+import { withDataBoxSyncLease } from "./data-box-sync-recovery.js";
 function appBaseUrl(env) {
   return String(env.APP_BASE_URL || "https://smart-odpady.ai").replace(/\/+$/, "");
 }
@@ -21,13 +22,13 @@ async function postInternal(env, path, token, body = undefined) {
   });
 }
 
-async function syncDataBoxPlus(env, token, scheduledAt) {
+export async function syncDataBoxPlus(env, token, scheduledAt) {
   const path = "/api/data-box-plus/internal-sync";
   const planResponse = await postInternal(env, path, token, { mode: "plan", scheduledAt });
   const plan = await planResponse.json().catch(() => ({}));
   if (!planResponse.ok || !Array.isArray(plan.mailboxIds)) {
     console.error("data_box_plus_sync.plan_failed", { status: planResponse.status });
-    return;
+    return { status: "failed" };
   }
   const results = [];
   // One HTTP request per mailbox keeps independent ISDS/attachment work out of
@@ -48,7 +49,7 @@ async function syncDataBoxPlus(env, token, scheduledAt) {
       status: response.status,
       error: summary.error || "Načtení Datových schránek Plus se nepodařilo."
     });
-    return;
+    return { status: "failed" };
   }
   console.log("data_box_plus_sync.completed", {
     status: summary.status,
@@ -59,6 +60,7 @@ async function syncDataBoxPlus(env, token, scheduledAt) {
     attachmentsDownloaded: summary.attachmentsDownloaded,
     errors: summary.errors?.length || 0
   });
+  return summary;
 }
 
 async function archiveDataBoxPlus(env, token, scheduledAt) {
@@ -91,7 +93,7 @@ export default {
     const scheduledAt = new Date(controller.scheduledTime).toISOString();
     let sync = Promise.resolve();
     if (isDataBoxDue(controller.scheduledTime)) {
-      sync = syncDataBoxPlus(env, token, scheduledAt);
+      sync = withDataBoxSyncLease(env, () => syncDataBoxPlus(env, token, scheduledAt));
       ctx.waitUntil(sync);
     }
     if (isArchiveDue(controller.scheduledTime)) {
