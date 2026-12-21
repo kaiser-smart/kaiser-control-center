@@ -8641,7 +8641,7 @@ function absenceInboxSummary(user, inbox, activeTab) {
     </a>`;
   };
   const directNote = assigned.length
-    ? "K vašemu rozhodnutí"
+    ? "Rozhodujete vy"
     : approvals?.limited ? "V načtených žádostech vám nic není přiděleno"
       : otherCount ? "Nemáte přidělené žádosti" : "Nemáte co schvalovat";
   const ownNote = waiting.length
@@ -8650,10 +8650,10 @@ function absenceInboxSummary(user, inbox, activeTab) {
     : own.limited ? "Mezi načtenými žádná nečeká" : "Žádná vaše žádost nečeká";
   return `<section class="absence-inbox" aria-label="Čekající žádosti" aria-live="polite">
     <div class="employee-home-summary__grid">
-      ${approvals ? card("assigned", approvals, "Čeká na mě", assigned.length,
-        otherCount ? `${directNote} · Mohu vyřídit i další (${otherCount})` : directNote,
+      ${approvals ? card("assigned", approvals, "Žádosti, které mám schválit", assigned.length,
+        otherCount ? `${directNote} · Můžete rozhodnout i o dalších žádostech (${otherCount})` : directNote,
         "access-approve", routeHref(absenceRouteForTab("approval")), activeTab === "approval") : ""}
-      ${card("own", own, "Moje čekající žádosti", waiting.length, ownNote, "calendar",
+      ${card("own", own, "Moje žádosti čekající na schválení", waiting.length, ownNote, "calendar",
         routeHref(absenceRouteForTab("my") + "?stav=ceka"), activeTab === "my" && absenceListScope(user) === "waiting")}
     </div>
     <div class="absence-inbox-meta"><span>Čekající žádosti za všechna období</span>
@@ -8664,7 +8664,7 @@ function absenceInboxSummary(user, inbox, activeTab) {
 
 function absenceListScope(user) {
   const params = new URLSearchParams(location.search);
-  if (params.get("prehled") === "tym" && canBrowseTeam(user)) return "team";
+  if (["zamestnanci", "tym"].includes(params.get("prehled")) && canBrowseTeam(user)) return "team";
   return params.get("stav") === "ceka" ? "waiting" : "own";
 }
 
@@ -8898,8 +8898,9 @@ function absenceMyRequests(user, inbox) {
     month: absenceUiState.monthFilter
   });
   requests.sort((a, b) => Number(awaitingDecision(b)) - Number(awaitingDecision(a)) || b.dateFrom.localeCompare(a.dateFrom));
-  const title = team ? (canSeeAllAbsences(user) ? "Všechny žádosti" : "Žádosti týmu a moje")
-    : waiting ? "Moje čekající žádosti" : "Moje žádosti";
+  const widerScope = canSeeAllAbsences(user) ? "Žádosti všech zaměstnanců" : "Moje žádosti a žádosti podřízených";
+  const title = team ? widerScope
+    : waiting ? "Moje žádosti čekající na schválení" : "Moje žádosti";
   const path = routeHref(absenceRouteForTab("my"));
   const limited = team ? absenceApiState.requests.length >= INBOX_LIMIT : inbox.own.limited;
   return `
@@ -8910,8 +8911,14 @@ function absenceMyRequests(user, inbox) {
           <p>${waiting ? "Všechna období" : escapeHtml(formatAbsenceMonth(absenceUiState.monthFilter))}${limited ? ` · Z posledních ${INBOX_LIMIT} žádostí` : ""}</p>
         </div>
         <div class="absence-list-links">
-          ${scope !== "own" ? `<a class="secondary-link" href="${path}" data-link>Moje žádosti za měsíc</a>` : ""}
-          ${canBrowseTeam(user) && !team ? `<a class="secondary-link" href="${path}?prehled=tym" data-link>${canSeeAllAbsences(user) ? "Všechny žádosti" : "Tým a já"}</a>` : ""}
+          ${waiting ? `<a class="secondary-link" href="${path}" data-link>Moje žádosti za měsíc</a>` : canBrowseTeam(user) ? `
+            <label class="absence-scope">
+              <span>Zobrazit</span>
+              <select data-absence-scope>
+                <option value="own" ${team ? "" : "selected"}>Pouze moje žádosti</option>
+                <option value="employees" ${team ? "selected" : ""}>${widerScope}</option>
+              </select>
+            </label>` : ""}
         </div>
       </div>
       ${waiting ? "" : absenceFilterPanel(user, team ? "calendar" : "own")}
@@ -9131,12 +9138,12 @@ function absenceApproval(user, inbox) {
   return `
     <section class="absence-panel absence-panel--worklist" data-absence-list="assigned">
       <div class="absence-panel__head">
-        <div><h2>Čeká na mě</h2><p>${queue.limited ? `Z prvních ${INBOX_LIMIT} žádostí` : "Všechna období"}</p></div>
+        <div><h2>Žádosti, které mám schválit</h2><p>${queue.limited ? `Z prvních ${INBOX_LIMIT} žádostí` : "Všechna období"}</p></div>
       </div>
       ${absenceRequestsTable(assigned, user, queue.limited ? "Mezi načtenými vám není nic přiděleno." : "Nemáte žádnou žádost přidělenou ke schválení.", true, queue)}
       ${others.length ? `
         <div class="absence-panel__head">
-          <div><h2>Mohu také vyřídit</h2><p>Tyto žádosti vám nejsou přidělené.</p></div>
+          <div><h2>Další žádosti, o kterých mohu rozhodnout</h2><p>Tyto žádosti nejsou přidělené vám.</p></div>
         </div>
         ${absenceRequestsTable(others, user, "", true, queue)}` : ""}
     </section>
@@ -57049,7 +57056,7 @@ async function submitAbsenceRequest(form) {
         ? absenceNotificationWarning(result.notification, "e-mail nadřízenému", user)
         : ""
     );
-    const target = !personalRequest(result.request, user) && canBrowseTeam(user) ? "?prehled=tym" : "";
+    const target = !personalRequest(result.request, user) && canBrowseTeam(user) ? "?prehled=zamestnanci" : "";
     navigateToUrl(routeHref(absenceRouteForTab("my") + target));
     return true;
   } catch (error) {
@@ -59792,6 +59799,14 @@ document.addEventListener("change", async (event) => {
       employeeCardState.medicalExamDraft = normalizeEmployeeMedicalExamFormData(employeeMedicalExamFormData(form));
       render();
     }
+    return;
+  }
+
+  const absenceScope = event.target.closest("[data-absence-scope]");
+  if (absenceScope && canBrowseTeam(currentUser())) {
+    const query = absenceScope.value === "employees" ? "?prehled=zamestnanci" : "";
+    absenceUiState.employeeFilter = "";
+    navigateToUrl(routeHref(absenceRouteForTab("my") + query));
     return;
   }
 

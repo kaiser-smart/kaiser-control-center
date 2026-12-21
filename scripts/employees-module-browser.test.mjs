@@ -554,7 +554,18 @@ try {
         assert.equal(await page.locator(".absence-detail-panel").count(), 0, "no automatic selection");
         assert.equal(await page.locator('[data-absence-list="own"]').count(), 1);
         assert.equal(await page.locator('[data-absence-list] a[href*="team-request"]').count(), 0);
-        assert.equal(await page.locator('[data-absence-list] a[href*="prehled=tym"]').count(), companyRoles.has(role) || supervisorRoles.has(role) ? 1 : 0);
+        const scope = page.locator('[data-absence-scope]');
+        const canSwitch = companyRoles.has(role) || supervisorRoles.has(role);
+        assert.equal(await scope.count(), canSwitch ? 1 : 0);
+        assert.match(await mine.innerText(), /Moje žádosti čekající na schválení/);
+        if (approvalRoles.has(role)) assert.match(await assigned.innerText(), /Žádosti, které mám schválit/);
+        assert.doesNotMatch(await page.locator('[data-absence-list]').textContent(), /tým/i);
+        if (canSwitch) {
+          assert.equal(await scope.inputValue(), "own");
+          assert.equal(await scope.locator('option:checked').innerText(), "Pouze moje žádosti");
+          assert.equal(await scope.locator('[value="employees"]').innerText(),
+            companyRoles.has(role) ? "Žádosti všech zaměstnanců" : "Moje žádosti a žádosti podřízených");
+        }
         await mine.click();
         await page.locator('[data-absence-list="waiting"] .absence-decision').waitFor();
         assert.match(await page.locator(".absence-decision").innerText(), /Schvaluje Vedoucí A/);
@@ -595,12 +606,16 @@ try {
           assert.equal(await page.locator(".absence-detail-panel").count(), 0);
           assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".absence-inbox, .absence-filters, .absence-panel, .absence-table-wrap")].every(el => el.scrollWidth <= el.clientWidth + 1)), `personal list overflow ${width}`);
           await page.screenshot({ path: path.join(output, `absence-my-requests-${width}.png`) });
-          await personalList.locator('a[href*="prehled=tym"]').click();
+          await scope.selectOption("employees");
           const companyList = page.locator('[data-absence-list="team"]');
           await companyList.locator('[href*="team-request"]').waitFor();
           assert.match(await companyList.innerText(), /Zamítnuto/i);
           assert.equal(await companyList.locator("[data-absence-open]").count(), 2);
           assert.equal(await page.locator(".absence-detail-panel").count(), 0);
+          assert.equal(await companyList.locator("h2").innerText(), "Žádosti všech zaměstnanců");
+          await scope.selectOption("own");
+          await personalList.locator("[data-absence-open]").waitFor();
+          assert.equal(await personalList.locator('[href*="team-request"]').count(), 0);
           emptyAssignmentExample = null;
           uiChecks.push({ role, width, scenario: "No assigned approvals, one personal pending request and a colleague's rejection only in the company view", status: "passed" });
         }

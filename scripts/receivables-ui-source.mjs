@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 // Keep both whole-file hashes pinned. Any unrelated app edit requires an
 // explicitly reviewed rebase of this patch, never fuzzy or partial application.
 export const RECEIVABLES_UI_SOURCE_VERSION = "receivables-finance-vistos-nan22-ui-20261214-v8";
-export const RECEIVABLES_UI_BASE_SHA256 = "a8ec9672ceeef5ee16412148b05c78f7842855b490849b8d9a9cf6a80180cc92";
-export const RECEIVABLES_UI_TARGET_SHA256 = "49d095c2325ade89a287d725d6b29022476e97c448315739491dabcbbaf4c6f5";
+export const RECEIVABLES_UI_BASE_SHA256 = "26604726e31b38c6bb0542d0c74c041d130e8393be66d934fd560a26afad54e1";
+export const RECEIVABLES_UI_TARGET_SHA256 = "29cb88146123f4b2efe2d453fcf97cf147418d6544b4ceb1667d46843a255b49";
 export const RECEIVABLES_UI_PATCH_URL = new URL("../patches/receivables-current-finance.patch", import.meta.url);
 
 function sha256(value) {
