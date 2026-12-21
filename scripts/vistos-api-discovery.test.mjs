@@ -16,7 +16,7 @@ async function fixture(options,run){
   assert.equal(new URL(url).origin,'https://synthetic.example.test');
   const body=JSON.parse(init.body),method=Object.keys(body).find(k=>['LoginParam','GetSchemaEntity','GetPageParam'].includes(k));
   assert.ok(method,'No business detail or mutation method');calls.push({method,payload:body[method],signal:init.signal});
-  if(options.fail===method)return Response.json({status:220,message:'NEVER_DISCLOSE private@example.test',exception:'NEVER_DISCLOSE'});
+  if(options.fail===method)return Response.json({status:'Failed',message:'NEVER_DISCLOSE private@example.test',exception:'NEVER_DISCLOSE'},{status:options.failHttpStatus??220});
   if(method==='LoginParam')return Response.json({status:'OK'},{headers:{'Set-Cookie':'VistosAccessToken=fixture; Path=/'}});
   if(method==='GetSchemaEntity')return Response.json({status:'OK',data:{
    EntityName:options.declared??body[method].EntityName,
@@ -92,10 +92,10 @@ test('catalog rejects duplicate IDs, wrong types, leaked values and overlong pag
  }
 });
 test('errors identify login/schema/catalog without disclosing upstream body',async()=>{
- for(const [view,method,stage] of [['schema','LoginParam','login'],['schema','GetSchemaEntity','schema'],['catalog','GetPageParam','catalog']]){
-  await fixture({fail:method},async(env,calls)=>{
+ for(const [view,method,stage] of [['schema','LoginParam','login'],['schema','GetSchemaEntity','schema'],['catalog','GetPageParam','catalog']])for(const failHttpStatus of [220,200]){
+  await fixture({fail:method,failHttpStatus},async(env,calls)=>{
    await assert.rejects(auditVistosApiDiscovery(env,{view,...(view==='schema'?{entity:'Payment'}:{})}),e=>{
-    assert.equal(e.stage,stage);assert.equal(e.upstreamStatus,220);assert.equal(e.code,'vistos_discovery_source_unavailable');
+    assert.equal(e.stage,stage);assert.equal(e.upstreamStatus,failHttpStatus);assert.equal(e.code,'vistos_discovery_source_unavailable');
     assert.ok(!JSON.stringify(e).includes('NEVER_DISCLOSE'));assert.ok(!e.message.includes('private@'));return true;
    });
    assert.equal(calls.at(-1).method,method);
