@@ -328,8 +328,8 @@ try {
       else if (url.pathname === "/api/absence-requests/team-request" && approvalRoles.has(role)) body = { request: teamRequest };
       else if (url.pathname === "/api/absence-requests/pending") body = { requests: !emptyAssignmentExample && approvalRoles.has(role) ? [teamRequest] : [], apiStatus: "ready" };
       else if (url.pathname === "/api/absence-requests" && emptyAssignmentExample) {
-        const own = { ...ownRequest, dateFrom: emptyAssignmentExample, dateTo: emptyAssignmentExample };
-        const closed = { ...teamRequest, dateFrom: emptyAssignmentExample, dateTo: emptyAssignmentExample, status: "rejected", canApprove: false };
+        const own = { ...ownRequest, ...emptyAssignmentExample };
+        const closed = { ...teamRequest, ...emptyAssignmentExample, status: "rejected", canApprove: false };
         body = { requests: url.searchParams.get("mine") === "1" ? [own] : [closed, own], apiStatus: "ready" };
       }
       else if (url.pathname === "/api/absence-requests") body = { requests: url.searchParams.get("mine") === "1" || !approvalRoles.has(role) ? [ownRequest] : [ownRequest, teamRequest], apiStatus: "ready" };
@@ -557,13 +557,15 @@ try {
         const scope = page.locator('[data-absence-scope]');
         const canSwitch = companyRoles.has(role) || supervisorRoles.has(role);
         assert.equal(await scope.count(), canSwitch ? 1 : 0);
-        assert.match(await mine.innerText(), /Moje žádosti čekající na schválení/);
+        assert.match(await mine.innerText(), /Moje žádosti/);
+        assert.match(await mine.innerText(), /1 čeká/);
+        if (approvalRoles.has(role)) assert.match(await page.locator(".leave-approvals").innerText(), /Moje schvalování/);
         if (approvalRoles.has(role)) assert.match(await assigned.innerText(), /Žádosti, které mám schválit/);
         assert.doesNotMatch(await page.locator('[data-absence-list]').textContent(), /tým/i);
         if (canSwitch) {
           assert.equal(await scope.inputValue(), "own");
-          assert.equal(await scope.locator('option:checked').innerText(), "Pouze moje žádosti");
-          assert.equal(await scope.locator('[value="employees"]').innerText(),
+          assert.equal(await scope.locator('option:checked').textContent(), "Pouze moje žádosti");
+          assert.equal(await scope.locator('[value="employees"]').textContent(),
             companyRoles.has(role) ? "Žádosti všech zaměstnanců" : "Moje žádosti a žádosti podřízených");
         }
         await mine.click();
@@ -593,7 +595,11 @@ try {
           // A colleague's rejection must not look like the viewer's own status.
           emptyAssignmentExample = await page.evaluate(() => {
             const now = new Date();
-            return now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-01";
+            const month = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-";
+            const first = new Date(now.getFullYear(), now.getMonth(), 1);
+            const tuesday = 1 + (9 - first.getDay()) % 7;
+            const iso = day => month + String(day).padStart(2, "0");
+            return { dateFrom: iso(tuesday), dateTo: iso(tuesday + 1), daysCount: 2, createdAt: iso(tuesday - 1 || 1) + "T08:24:00Z" };
           });
           await page.goto(origin + "/dovolena-nemoc/moje-zadosti");
           await assigned.locator('[data-count="0"]').waitFor();
@@ -604,8 +610,30 @@ try {
           assert.doesNotMatch(await personalList.innerText(), /Zamítnuto|Přímý podřízený/i);
           assert.equal(await personalList.locator("[data-absence-open]").count(), 1);
           assert.equal(await page.locator(".absence-detail-panel").count(), 0);
-          assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".absence-inbox, .absence-filters, .absence-panel, .absence-table-wrap")].every(el => el.scrollWidth <= el.clientWidth + 1)), `personal list overflow ${width}`);
-          await page.screenshot({ path: path.join(output, `absence-my-requests-${width}.png`) });
+          assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".leave-main, .leave-request, .leave-side, .leave-week, .leave-overview, .absence-panel, .absence-table-wrap")].every(el => el.scrollWidth <= el.clientWidth + 1)), `personal list overflow ${width}`);
+          const days = personalList.locator(".leave-days");
+          assert.equal(await days.locator("time").count(), 7);
+          assert.deepEqual(await days.locator(".is-selected time").evaluateAll(items => items.map(el => el.dateTime)),
+            [emptyAssignmentExample.dateFrom, emptyAssignmentExample.dateTo]);
+          assert.equal(await page.locator('.leave-overview [data-count="0"]').count(), 1);
+          await page.screenshot({ path: path.join(output, `absence-my-requests-${width}.png`), fullPage: true });
+          await page.locator('[data-week-step="1"]').click();
+          assert.equal(await days.locator(".is-selected").count(), 0);
+          await page.locator('[data-week-step="0"]').click();
+          assert.equal(await days.locator(".is-selected").count(), 2);
+          await personalList.locator("[data-request-toggle]").click();
+          assert.equal(await personalList.locator("[data-absence-open]").count(), 0);
+          await personalList.locator("[data-request-toggle]").click();
+          assert.equal(await personalList.locator("[data-absence-open]").count(), 1);
+          if (width === 1440) {
+            await page.locator(".leave-bell").click();
+            await page.locator("#leave-alerts:popover-open").waitFor();
+            await page.keyboard.press("Escape");
+            await page.locator(".leave-profile").click();
+            await page.locator("#leave-account:popover-open").waitFor();
+            await page.keyboard.press("Escape");
+          }
+          await page.locator(".leave-filters:not([open]) summary").click();
           await scope.selectOption("employees");
           const companyList = page.locator('[data-absence-list="team"]');
           await companyList.locator('[href*="team-request"]').waitFor();

@@ -188,6 +188,7 @@ import {
 import {
   INBOX_LIMIT, assignedToMe, awaitingDecision, canBrowseTeam, createAbsenceInbox, decisionText, personalRequest
 } from "./components/AbsenceInbox.js";
+import { createAbsenceRequestsView } from "./components/AbsenceRequests.js";
 import {
   MEDICAL_EXAM_CATEGORY_OPTIONS,
   MEDICAL_EXAM_RULES,
@@ -1451,6 +1452,7 @@ const absenceUiState = {
   departmentFilter: "",
   problemOnly: false,
   monthFilter: currentMonthKey(),
+  requestView: null,
   detailRequestId: "",
   actionLoadingId: "",
   rejectRequestId: "",
@@ -1473,6 +1475,11 @@ const absenceApiState = {
   loadedAt: ""
 };
 const absenceInbox = createAbsenceInbox({ request: apiJson, onChange: () => render() });
+const absenceRequestsView = createAbsenceRequestsView({
+  escapeHtml, durationLabel: absenceDurationLabel, timeLabel: absenceTimeRangeLabel,
+  detailHref: absenceDetailHref, queueNotice: absenceQueueNotice,
+  route: tab => routeHref(absenceRouteForTab(tab))
+});
 const moduleRulesState = {
   moduleKey: "absence",
   rules: [],
@@ -8899,32 +8906,34 @@ function absenceMyRequests(user, inbox) {
   });
   requests.sort((a, b) => Number(awaitingDecision(b)) - Number(awaitingDecision(a)) || b.dateFrom.localeCompare(a.dateFrom));
   const widerScope = canSeeAllAbsences(user) ? "Žádosti všech zaměstnanců" : "Moje žádosti a žádosti podřízených";
-  const title = team ? widerScope
-    : waiting ? "Moje žádosti čekající na schválení" : "Moje žádosti";
-  const path = routeHref(absenceRouteForTab("my"));
-  const limited = team ? absenceApiState.requests.length >= INBOX_LIMIT : inbox.own.limited;
+  const switcher = canBrowseTeam(user) ? `<label class="absence-scope">
+    <span>Zobrazit</span>
+    <select data-absence-scope>
+      <option value="own" ${team ? "" : "selected"}>Pouze moje žádosti</option>
+      <option value="employees" ${team ? "selected" : ""}>${widerScope}</option>
+    </select>
+  </label>` : "";
+  const month = formatAbsenceMonth(absenceUiState.monthFilter);
+  if (!team) {
+    return absenceRequestsView.personal({
+      user, inbox, requests, waiting, state: absenceUiState.requestView,
+      period: [month, absenceUiState.typeFilter].filter(Boolean).join(" · "),
+      canCreate: canUseAbsenceTab(user, "new"),
+      filters: waiting ? "" : switcher + absenceFilterPanel(user, "own")
+    });
+  }
+  const limited = absenceApiState.requests.length >= INBOX_LIMIT;
   return `
-    <section class="absence-panel absence-panel--worklist" aria-labelledby="absence-list-title" data-absence-list="${scope}">
+    <section class="absence-panel absence-panel--worklist" aria-labelledby="absence-list-title" data-absence-list="team">
       <div class="absence-panel__head">
         <div>
-          <h2 id="absence-list-title">${title}</h2>
-          <p>${waiting ? "Všechna období" : escapeHtml(formatAbsenceMonth(absenceUiState.monthFilter))}${limited ? ` · Z posledních ${INBOX_LIMIT} žádostí` : ""}</p>
+          <h2 id="absence-list-title">${widerScope}</h2>
+          <p>${escapeHtml(month)}${limited ? ` · Z posledních ${INBOX_LIMIT} žádostí` : ""}</p>
         </div>
-        <div class="absence-list-links">
-          ${waiting ? `<a class="secondary-link" href="${path}" data-link>Moje žádosti za měsíc</a>` : canBrowseTeam(user) ? `
-            <label class="absence-scope">
-              <span>Zobrazit</span>
-              <select data-absence-scope>
-                <option value="own" ${team ? "" : "selected"}>Pouze moje žádosti</option>
-                <option value="employees" ${team ? "selected" : ""}>${widerScope}</option>
-              </select>
-            </label>` : ""}
-        </div>
+        <div class="absence-list-links">${switcher}</div>
       </div>
-      ${waiting ? "" : absenceFilterPanel(user, team ? "calendar" : "own")}
-      ${absenceRequestsTable(requests, user, waiting
-        ? (limited ? "V načtených žádostech žádná nečeká." : "Žádná vaše žádost nečeká na schválení.")
-        : "Pro zvolené období a filtry tu nejsou žádné žádosti.", true, team ? null : inbox.own, !team)}
+      ${absenceFilterPanel(user, "calendar")}
+      ${absenceRequestsTable(requests, user, "Pro zvolené období a filtry tu nejsou žádné žádosti.")}
     </section>
   `;
 }
@@ -11654,6 +11663,15 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
     "absence-page",
     isQuickTab ? "absence-page--quick" : "absence-page--central"
   ].filter(Boolean).join(" ");
+
+  if (activeTab === "my" && inbox && absenceListScope(user) !== "team") {
+    return `<main class="${pageClass} absence-page--personal" ${moduleThemeStyleAttribute()}>
+      ${absenceRequestsView.header(user, userBar(user), routeHref("/"), tabs, inbox)}
+      ${absenceUiState.message ? `<p class="module-feedback__notice" role="status">${escapeHtml(absenceUiState.message)}</p>` : ""}
+      ${absenceUiState.error ? `<p class="module-feedback__error" role="alert">${escapeHtml(absenceUiState.error)}</p>` : ""}
+      ${absenceMyRequests(user, inbox)}
+    </main>`;
+  }
 
   return `
     <main class="${pageClass}" ${moduleThemeStyleAttribute()}>
@@ -54865,6 +54883,7 @@ function clearSensitiveHrState() {
   Object.assign(employeeCardState, JSON.parse(JSON.stringify(initialEmployeeCardState)));
   Object.assign(absenceApiState, { requests: [], loaded: false, loading: false, error: "", apiStatus: "waiting", loadedAt: "" });
   absenceInbox.clear();
+  absenceUiState.requestView = null;
   Object.assign(absenceUiState, { detailRequestId: "", rejectRequestId: "", rejectReason: "", actionLoadingId: "", employeeFilter: "", typeFilter: "", message: "", error: "", monthFilter: currentMonthKey() });
   accessState = loadAccessState();
   adminUsersState.users = [];
@@ -55670,6 +55689,7 @@ function render() {
   const draftOwner = authState.status === "authenticated" ? authState.user?.id : null;
   if (formDraftOwner !== draftOwner) {
     absenceRequestDraft = null; absenceRequestDirty = false; tyresServiceDirty = false; fuelModuleFilters.clear();
+    absenceUiState.requestView = null;
     fleetUiState.assignmentDraft = null; fleetUiState.assignmentDirty = false; fleetUiState.assignmentEditorId = "";
     formDraftOwner = draftOwner;
     linkedAbsence = { key: "", loading: false, request: null, error: "" };
@@ -57047,6 +57067,7 @@ async function submitAbsenceRequest(form) {
     absenceUiState.typeFilter = "";
     absenceUiState.employeeFilter = "";
     absenceUiState.monthFilter = dateFrom.slice(0, 7);
+    absenceUiState.requestView = { id: result.request.id, weeks: 0 };
     const isApprovalRequest = requestStatusLabel(result.request) === "Čeká na schválení";
     setAbsenceNotice(
       requestStatusLabel(result.request) === "Evidováno"
@@ -57110,6 +57131,7 @@ function applyAbsenceFilters(form) {
   absenceUiState.departmentFilter = form.elements.department?.value || "";
   absenceUiState.problemOnly = Boolean(form.elements.problemOnly?.checked);
   absenceUiState.monthFilter = form.elements.month?.value || currentMonthKey();
+  absenceUiState.requestView = null;
   render();
 }
 
@@ -59806,6 +59828,7 @@ document.addEventListener("change", async (event) => {
   if (absenceScope && canBrowseTeam(currentUser())) {
     const query = absenceScope.value === "employees" ? "?prehled=zamestnanci" : "";
     absenceUiState.employeeFilter = "";
+    absenceUiState.requestView = null;
     navigateToUrl(routeHref(absenceRouteForTab("my") + query));
     return;
   }
@@ -62281,6 +62304,23 @@ document.addEventListener("click", async (event) => {
     absenceUiState.problemOnly = Boolean(filter.problemOnly);
     absenceUiState.detailRequestId = "";
     render();
+    return;
+  }
+
+  const requestControl = event.target.closest(".leave-request :is([data-request-toggle], [data-week-step])");
+  if (requestControl) {
+    const id = requestControl.closest(".leave-request").dataset.requestId;
+    const step = requestControl.dataset.weekStep;
+    const previous = absenceUiState.requestView;
+    const weeks = previous?.id === id ? previous.weeks : 0;
+    absenceUiState.requestView = {
+      id, weeks: step === "0" ? 0 : weeks + Number(step || 0),
+      collapsed: step === undefined && requestControl.getAttribute("aria-expanded") === "true"
+    };
+    render();
+    const card = app.querySelector(`.leave-request[data-request-id="${CSS.escape(id)}"]`);
+    const target = step === undefined || step === "0" ? "[data-request-toggle]" : `[data-week-step="${step}"]`;
+    card?.querySelector(target)?.focus({ preventScroll: true });
     return;
   }
 

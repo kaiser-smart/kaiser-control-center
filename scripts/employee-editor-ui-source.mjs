@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 // Apply only the reviewed NAN-22 employee-card serializer correction after
 // finance source materialization. A different input or repeat application fails.
 export const EMPLOYEE_EDITOR_UI_SOURCE_VERSION = "nan22-employee-editor-20261216-v1";
-export const EMPLOYEE_EDITOR_UI_BASE_SHA256 = "29cb88146123f4b2efe2d453fcf97cf147418d6544b4ceb1667d46843a255b49";
-export const EMPLOYEE_EDITOR_UI_TARGET_SHA256 = "f6bedbf3737bee4975d2debfd56a7438942d4912015c7cb40a86c8c0d9c55210";
+export const EMPLOYEE_EDITOR_UI_BASE_SHA256 = "ee7c2acd5bdcd7111f046a59ed5f88d57952359a73357511f00e91bfcce93785";
+export const EMPLOYEE_EDITOR_UI_TARGET_SHA256 = "1fe521e83af961a2f0e49a6cea53a962e141376458f9e05435e3ae58eb3ab302";
 
 const before = '    profile[field.key] = employeeCardFormValue(form, `hrProfile.${field.key}`);\n';
 const after = '    const input = employeeCardFormField(form, `hrProfile.${field.key}`);\n'

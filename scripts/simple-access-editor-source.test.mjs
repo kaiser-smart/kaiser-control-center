@@ -20,7 +20,7 @@ test("the employee correction follows the unchanged finance step and produces th
   assert.equal(EMPLOYEE_EDITOR_UI_BASE_SHA256, RECEIVABLES_UI_TARGET_SHA256);
   assert.equal(hash(financeSource), EMPLOYEE_EDITOR_UI_BASE_SHA256);
   const target = materializeEmployeeEditorUiSource(financeSource);
-  assert.equal(hash(target), "f6bedbf3737bee4975d2debfd56a7438942d4912015c7cb40a86c8c0d9c55210");
+  assert.equal(hash(target), "1fe521e83af961a2f0e49a6cea53a962e141376458f9e05435e3ae58eb3ab302");
   assert.equal(hash(target), EMPLOYEE_EDITOR_UI_TARGET_SHA256);
   const oldLines = financeSource.split("\n");
   const newLines = target.split("\n");
