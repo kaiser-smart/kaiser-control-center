@@ -2261,7 +2261,7 @@ body:has(.ui-system-v2) {
   gap: .55em;
   min-height: 40px;
 }
-.absence-page--personal .leave-header :is(.leave-brand, h1) {
+.absence-page--personal .leave-header :where(.leave-brand, h1) {
   color: inherit;
   font-weight: 700;
   letter-spacing: -.025em;
@@ -2271,6 +2271,7 @@ body:has(.ui-system-v2) {
 .absence-page--personal .leave-header .leave-brand { font-size: 1.4em; }
 .leave-header .leave-art--brand { color: var(--leave-lime); width: 1.45em; height: 1.45em; }
 .absence-page--personal .leave-header h1 { font-size: 1.24em; margin-right: auto; }
+.leave-header :is(.leave-brand, h1) { white-space: nowrap; flex-shrink: 0; }
 .leave-header h1::before, .leave-header .leave-profile::before {
   content: "";
   height: 1.25em;
@@ -2418,6 +2419,7 @@ body:has(.ui-system-v2) {
 .leave-toggle > span:first-of-type { flex: 1; min-width: 0; }
 .leave-toggle .leave-type { display: block; font-size: 1.36em; font-weight: 700; color: #3c4650; }
 .leave-toggle strong { display: block; font-size: 1.58em; letter-spacing: -.03em; margin-top: .13em; }
+.leave-duration { display: inline-block; }
 .leave-toggle[aria-expanded="false"] strong { font-size: 1.05em; }
 .leave-toggle[aria-expanded="false"] .leave-type { font-size: 1em; }
 #app .leave-toggle > svg:first-child { width: 3.2em; height: 3.2em; }
@@ -2574,7 +2576,7 @@ body:has(.ui-system-v2) {
 @container (max-width: 610px) {
   .leave-week-head { flex-wrap: wrap; margin: 0 0 9px; }
   .leave-week-head h3 { width: 100%; }
-  .leave-week-head span { flex: 1; margin: 0; }
+  .leave-week-head span { flex: 1; margin: 0; text-wrap: balance; }
   .leave-days small .leave-art { display: none; }
   .leave-actions { gap: 6px; }
   .leave-days { gap: 4px; }
@@ -2630,6 +2632,9 @@ body:has(.ui-system-v2) {
   .leave-emblem { width: 3em; font-size: 1.42em; }
   .leave-art--done { width: 1.85em; height: 1.85em; }
   .leave-actions { font-size: 14px; }
+  .absence-page--personal .leave-header { gap: 12px; }
+  .absence-page--personal .leave-header .leave-brand { font-size: 1.16em; }
+  .absence-page--personal .leave-header h1 { font-size: 1.08em; }
   .leave-header .leave-profile { max-width: 27%; }
 }
 @media (max-width:720px), (pointer:coarse) and (max-height:500px) and (max-width:1000px) {
@@ -2637,7 +2642,8 @@ body:has(.ui-system-v2) {
   .leave-side { display: contents; }
   .leave-approvals { order: -1; padding: 12px; }
   #app .leave-approvals .leave-heading { align-items: center; gap: 8px; }
-  #app .leave-approvals .leave-heading p, #app .leave-assigned .leave-clear { display: none; }
+  #app .leave-approvals .leave-heading p, #app .leave-assigned .leave-clear,
+  #app .leave-main[data-absence-list="own"] .leave-heading p { display: none; }
   #app .leave-approvals .leave-assigned {
     display: grid;
     grid-template-columns: 32px minmax(0, 1fr);

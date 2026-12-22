@@ -42,7 +42,7 @@ function when(value) {
 }
 
 const requestCount = n => `${n} ${n === 1 ? "žádost" : n > 1 && n < 5 ? "žádosti" : "žádostí"}`;
-const tabIcons = { dashboard: "calendar", calendar: "absence", my: "jobs", approval: "access-approve", reports: "reports" };
+const tabIcons = { dashboard: "calendar", calendar: "absence", my: "jobs", approval: "check", reports: "reports" };
 
 // The shared catalog supplies controls. These small drawings identify the brand,
 // a personal request, vacation and the empty approval queue in this view.
@@ -144,7 +144,7 @@ export function createAbsenceRequestsView({
       <button type="button" class="leave-toggle" data-request-toggle aria-expanded="${open}" aria-controls="leave-body-${index}">
         ${vacation ? drawing("palm") : SmartIcon("health")}
         <span><span class="leave-type">${esc(title)}</span>
-          <strong>${esc(period)} (${esc(durationLabel(item))})</strong></span>
+          <strong>${esc(period)} <span class="leave-duration">(${esc(durationLabel(item))})</span></strong></span>
         ${!open ? `<span class="leave-status">${esc(item.status)}</span>` : ""}
         ${SmartIcon("chevron-down")}
       </button>
@@ -167,7 +167,7 @@ export function createAbsenceRequestsView({
     const extra = queue.rows.length - assigned.length;
     const clear = !assigned.length && !extra && !queue.limited;
     return `<section class="leave-panel leave-approvals" aria-labelledby="leave-approval-title">
-      <div class="leave-heading">${SmartIcon("access-approve")}
+      <div class="leave-heading">${SmartIcon("check")}
         <div><h2 id="leave-approval-title">Moje schvalování</h2><p>Žádosti, které čekají na vaše schválení.</p></div>
       </div>
       ${queueNotice(queue) || `<a data-absence-queue="assigned" class="leave-assigned" href="${esc(route("approval"))}" data-link>
@@ -198,7 +198,7 @@ export function createAbsenceRequestsView({
     return `<div class="leave-links">
       ${link(own, own.rows.filter(awaitingDecision).length, "Moje žádosti", route("my") + "?stav=ceka", drawing("bed"), true)}
       ${approvals ? link(approvals, approvals.rows.filter(item => assignedToMe(item, user)).length,
-        "K rozhodnutí", route("approval"), SmartIcon("access-approve"), false) : ""}
+        "K rozhodnutí", route("approval"), SmartIcon("check"), false) : ""}
     </div>`;
   }
 

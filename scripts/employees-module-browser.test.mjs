@@ -593,25 +593,31 @@ try {
         uiChecks.push({ role, width, scenario: "Separate own, assigned and team queues, explicit detail, no self-approval", status: "passed" });
         if (role === "admin") {
           // A colleague's rejection must not look like the viewer's own status.
-          emptyAssignmentExample = await page.evaluate(() => {
-            const now = new Date();
-            const month = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-";
-            const first = new Date(now.getFullYear(), now.getMonth(), 1);
-            const tuesday = 1 + (9 - first.getDay()) % 7;
-            const iso = day => month + String(day).padStart(2, "0");
-            return { dateFrom: iso(tuesday), dateTo: iso(tuesday + 1), daysCount: 2, createdAt: iso(tuesday - 1 || 1) + "T08:24:00Z" };
-          });
+          emptyAssignmentExample = {
+            dateFrom: "2027-01-05", dateTo: "2027-01-06", daysCount: 2, createdAt: "2027-01-04T09:24:00Z"
+          };
           await page.goto(origin + "/dovolena-nemoc/moje-zadosti");
           await assigned.locator('[data-count="0"]').waitFor();
           await mine.locator('[data-count="1"]').waitFor();
           assert.match(await assigned.innerText(), /Nemáte co schvalovat/);
           const personalList = page.locator('[data-absence-list="own"]');
+          const month = personalList.locator('input[name="month"]');
+          if (await month.inputValue() !== "2027-01") {
+            assert.equal(await personalList.locator(".leave-request").count(), 0);
+            await month.evaluate(input => {
+              input.value = "2027-01";
+              input.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+          }
+          await personalList.locator(".leave-request").waitFor();
           assert.match(await personalList.innerText(), /Schvaluje Vedoucí A/);
           assert.doesNotMatch(await personalList.innerText(), /Zamítnuto|Přímý podřízený/i);
           assert.equal(await personalList.locator("[data-absence-open]").count(), 1);
           assert.equal(await page.locator(".absence-detail-panel").count(), 0);
           assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".leave-main, .leave-request, .leave-side, .leave-week, .leave-overview, .absence-panel, .absence-table-wrap")].every(el => el.scrollWidth <= el.clientWidth + 1)), `personal list overflow ${width}`);
           const days = personalList.locator(".leave-days");
+          assert.equal(await days.locator("time").first().getAttribute("datetime"), "2027-01-04");
+          assert.equal(await days.locator("time").last().getAttribute("datetime"), "2027-01-10");
           assert.equal(await days.locator("time").count(), 7);
           assert.deepEqual(await days.locator(".is-selected time").evaluateAll(items => items.map(el => el.dateTime)),
             [emptyAssignmentExample.dateFrom, emptyAssignmentExample.dateTo]);
