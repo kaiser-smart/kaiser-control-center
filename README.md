@@ -253,6 +253,17 @@ Pokud D1 binding v produkci chybí, čtení výchozích uživatelů dál funguje
 
 ## Schvalování Dovolená / Nemoc
 
+### Přehled žádostí
+
+- **Žádosti, které mám schválit** zahrnují jen cizí čekající žádosti, u kterých aktuální nadřízený odpovídá přihlášenému uživateli a API povoluje rozhodnutí. Zbývající oprávněné žádosti jsou v části **Další žádosti, o kterých mohu rozhodnout**.
+- **Moje žádosti čekající na schválení** vycházejí z osobního seznamu bez měsíčního filtru. Po kliknutí se otevřou pouze čekající položky. V osobním pohledu na ně vede odkaz **Moje žádosti** v části **Rychlý přehled**. Pokud termín nepřítomnosti uplynul, žádost zůstává otevřená až do skutečné změny stavu.
+- V záložce **Žádosti** se otevře osobní měsíční přehled. Rozbalená žádost ukazuje termín, průběh schvalování, aktuálního schvalovatele a týdenní kalendář s možností přejít na další týden a zpět na termín žádosti. **Detail žádosti** se vztahuje k rozbalené položce.
+- **Moje schvalování** ukazuje jen vlastní úkoly schvalovatele a upozorní na případné další možnosti rozhodnout. Stav **Nemáte co schvalovat.** je možný i při čekající vlastní dovolené. **Rychlý přehled** zahrnuje všechna období. Na mobilu se stav schvalování zobrazuje před osobními žádostmi.
+- V části **Filtry a historie** má filtr **Zobrazit** výchozí volbu **Pouze moje žádosti**. Oprávněný uživatel může zvolit **Žádosti všech zaměstnanců**, případně **Moje žádosti a žádosti podřízených** podle rozsahu přístupu. Přehled zaměstnanců zahrnuje i uzavřené žádosti. Rozhodnutí a zrušení jsou dostupné až po otevření detailu.
+- Obě fronty se načítají samostatně. Při dosažení limitu 200 položek je uveden rozsah načtených dat. Při chybě lze použít **Obnovit**.
+
+### Uložení a schvalování
+
 Žádosti z modulu Dovolená / Nemoc se ukládají přes cloud API do D1 tabulky `absence_requests`.
 
 Nastavení měsíčního reportu Dovolená / Nemoc se ukládá přes:
