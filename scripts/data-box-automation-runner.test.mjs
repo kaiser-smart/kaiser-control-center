@@ -76,10 +76,12 @@ assert.match(appSource, /Další běh je v následující celou nebo půl hodinu
 
 const response = await worker.fetch();
 const readiness = await response.json();
-assert.equal(readiness.emailSending, "manual_confirmation_only");
-assert.equal(readiness.dataBoxSending, "manual_confirmation_only");
+assert.equal(response.status, 503);
+assert.equal(readiness.previewOnly, true);
+assert.equal(readiness.emailSending, "disabled");
+assert.equal(readiness.dataBoxSending, "disabled");
 assert.equal(readiness.sentMessageAiProcessing, "disabled");
-assert.equal(readiness.automaticArchive, "explicit_informational_allowlist_only");
+assert.equal(readiness.automaticArchive, "disabled");
 assert.match(readiness.message, /sám je neodesílá/);
 
 console.log("data-box safe automation runner tests passed");
