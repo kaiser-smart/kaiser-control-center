@@ -4,7 +4,7 @@ compatibility_date = "2026-06-29"
 workers_dev = false
 
 [vars]
-DATA_BOX_AUTOMATION_MODE = "live"
+DATA_BOX_AUTOMATION_MODE = "dry-run"
 
 [[d1_databases]]
 binding = "DB_CORE"
@@ -15,6 +15,11 @@ database_id = "7babb37a-dc19-4bbc-b4f8-3346f4e1aa23"
 binding = "DB_AUDIT"
 database_name = "SMART_ODPADY_AUDIT"
 database_id = "5abc8fa4-c155-4bf0-9c46-2db73d6d98e0"
+
+[[d1_databases]]
+binding = "DB_MESSAGES"
+database_name = "SMART_ODPADY_MESSAGES"
+database_id = "8aeb65e8-9f53-4c93-869e-1f58484b1319"
 
 [triggers]
 crons = ["*/30 * * * *"]

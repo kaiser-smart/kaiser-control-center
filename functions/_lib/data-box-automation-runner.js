@@ -2,7 +2,7 @@ import { getModuleDatabase } from "./databases.js";
 const DB_BINDING = "DB_AUDIT / DB_CORE";
 import { listDataBoxMessages } from "./data-box-store.js";
 import { archiveDataBoxMessage, prepareDataBoxAction } from "./data-box-actions-store.js";
-import { listModuleRules } from "./module-rules-store.js";
+import { listModuleRules, normalizeModuleRuleModuleKey } from "./module-rules-store.js";
 
 // Pravidla Datových schránek jsou autorizována pod kanonickým modulem.
 // "data-box" je jen historický interní prefix pro idempotency klíče.
@@ -373,6 +373,87 @@ async function runSingleRule(env, db, rule, messages, options) {
   };
 }
 
+// Scheduler-only preview. Never pass DS+ record IDs into the legacy action store.
+function previewError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+function previewRule(row) {
+  const conditions = parseJson(row.conditions_json, null);
+  const actions = parseJson(row.actions_json, null);
+  const strings = (list) => Array.isArray(list)
+    && list.every((item) => typeof item === "string" && item.trim());
+  // An unknown predicate must not silently become a match-all.
+  const allowed = ["anySender", "anyText", "mailboxIds", "dataBoxIds"];
+  if (!conditions || !Object.keys(conditions).length
+    || !Object.entries(conditions).every(([key, value]) => allowed.includes(key) && strings(value))
+    || !(conditions.anySender?.length || conditions.anyText?.length)
+    || (conditions.mailboxIds && conditions.dataBoxIds)
+    || conditions.mailboxIds?.length === 0 || conditions.dataBoxIds?.length === 0
+    || !["ARCHIVE", "SEND_EMAIL"].includes(actions?.type)
+    || Object.keys(actions).some((key) => !["type", "recipients"].includes(key))
+    || (actions.type === "SEND_EMAIL" && (!strings(actions.recipients) || !actions.recipients.length))) {
+    throw previewError("data_box_rule_unsupported", "Pravidlo nelze jednoznačně vyhodnotit. Zkontrolujte podmínky a akce.");
+  }
+  return { conditions, actions };
+}
+
+async function previewScheduledRules(env, db) {
+  const canonical = normalizeModuleRuleModuleKey(MODULE_KEY);
+  // One snapshot. The legacy alias is a read filter, never a permission module.
+  const { results: rows } = await db.prepare(`
+    SELECT module_key, conditions_json, actions_json, trigger_type, cloud_runner, schedule_cron
+    FROM module_rules
+    WHERE module_key IN (?, ?) AND status = 'active' AND is_automation = 1
+    LIMIT 101
+  `).bind(canonical, "data-box").all();
+  if (rows.length > 100) {
+    throw previewError("data_box_rule_overflow", "Přes 100 pravidel. Částečný náhled byl zastaven.");
+  }
+  if (new Set(rows.map((row) => row.module_key)).size > 1) {
+    throw previewError("data_box_rules_overlap", "Aktivní pravidla jsou pod oběma klíči. Před vyhodnocením je nutná kontrola překryvu.");
+  }
+  if (rows.some((row) => row.trigger_type !== "time"
+    || row.cloud_runner !== RUNNER_NAME || row.schedule_cron !== DEFAULT_CRON)) {
+    throw previewError("data_box_schedule_unsupported", "Ověřte plán a cílový program u aktivních pravidel.");
+  }
+  const rules = rows.map(previewRule);
+  const messages = getModuleDatabase(env, {
+    moduleName: "data-box-automation-runner", allowedDomains: ["messages"]
+  });
+  const { results: inbox } = await messages.prepare(`
+    SELECT id, direction, mailbox_id AS dataBoxId, isds_message_id AS isdsMessageId,
+      sender_name AS senderName, sender_box_id AS senderBoxId,
+      recipient_name AS recipientName, recipient_box_id AS recipientBoxId, subject
+    FROM data_box_plus_messages
+    WHERE direction = 'received'
+    ORDER BY COALESCE(delivered_at, received_at, stored_at) DESC, stored_at DESC, id DESC
+    LIMIT 100
+  `).all();
+
+  const proposed = new Set();
+  let matches = 0;
+  for (const rule of rules) {
+    const action = normalizeAction(rule);
+    for (const item of inbox) {
+      if (!messageMatchesRule(item, rule)) continue;
+      matches++;
+      if (action.type === "ARCHIVE") {
+        proposed.add(dataBoxAutomationDedupeKey("archive", item.id));
+      } else {
+        for (const recipient of action.recipients) {
+          proposed.add(dataBoxAutomationDedupeKey("email", item.id, recipient));
+        }
+      }
+    }
+  }
+  const source = rows[0]?.module_key;
+  const message = source
+    ? `DS+ náhled (${source}): pravidla ${rules.length}, přijaté zprávy ${inbox.length}, shody ${matches}, unikátní akce ${proposed.size}. Žádné akce neprovedeny.`
+    : "Žádné aktivní pravidlo pro tento půlhodinový plán.";
+  return { count: rules.length, message };
+}
+
 export async function runDataBoxAutomation(env, options = {}) {
   const db = database(env);
   const mode = cleanString(options.mode || "dry-run") === "live" ? "live" : "dry-run";
@@ -393,11 +474,12 @@ export async function runDataBoxAutomation(env, options = {}) {
     skippedCount: 0,
     failedCount: 0,
     message: mode === "live"
-      ? "DS runner spuštěn v potvrzeném režimu."
+      ? "DS runner ověřuje podmínky ostrého režimu."
       : "DS runner spuštěn v dry-run režimu. E-maily ani DS zprávy se neodesílají.",
     createdAt: startedAt
   });
 
+  let previewCount = 0;
   let rules = [];
   let results = [];
   let status = "dry_run";
@@ -405,47 +487,62 @@ export async function runDataBoxAutomation(env, options = {}) {
   let errorCode = "";
 
   try {
-    rules = (await listModuleRules(env, MODULE_KEY))
-      .filter((rule) => rule.status === "active" && rule.isAutomation);
-    const messages = await listDataBoxMessages(env, { limit: 100, direction: "received" });
-    results = [];
-
-    for (const rule of rules) {
-      results.push(await runSingleRule(env, db, rule, messages, {
-        mode,
-        confirmed,
-        triggeredBy,
-        currentUser: options.currentUser || {}
-      }));
-    }
-
-    const matches = results.reduce((sum, item) => sum + Number(item.matches || 0), 0);
-    const waitingConfirmations = results.filter((item) => item.status === "requires_confirmation").length;
-    if (!rules.length) {
-      status = "skipped";
-      message = "V cloud DB nejsou aktivní DS automatizace.";
-    } else if (mode === "live" && confirmed) {
-      status = waitingConfirmations ? "requires_confirmation" : "processed";
-      message = `DS runner zpracoval ${rules.length} pravidel, ${matches} shod. ${waitingConfirmations} pravidel má akce čekající na ruční potvrzení. Automatické odesílání e-mailů a DS odpovědí je vypnuté.`;
+    if (triggeredBy === "cloudflare-cron") {
+      if (mode !== "dry-run" || confirmed) {
+        throw previewError("data_box_live_not_enabled", "DS+ plán podporuje pouze náhled. Ostré akce nejsou povoleny.");
+      }
+      const preview = await previewScheduledRules(env, db);
+      previewCount = preview.count;
+      message = preview.message;
+      status = previewCount ? "dry_run" : "skipped";
     } else {
-      status = "dry_run";
-      message = `DS runner ověřil ${rules.length} pravidel, ${matches} shod. Ostré akce neprovedeny.`;
+      rules = (await listModuleRules(env, MODULE_KEY))
+        .filter((rule) => rule.status === "active" && rule.isAutomation);
+      const messages = await listDataBoxMessages(env, { limit: 100, direction: "received" });
+      results = [];
+
+      for (const rule of rules) {
+        results.push(await runSingleRule(env, db, rule, messages, {
+          mode,
+          confirmed,
+          triggeredBy,
+          currentUser: options.currentUser || {}
+        }));
+      }
+
+      const matches = results.reduce((sum, item) => sum + Number(item.matches || 0), 0);
+      const waitingConfirmations = results.filter((item) => item.status === "requires_confirmation").length;
+      if (!rules.length) {
+        status = "skipped";
+        message = "V cloud DB nejsou aktivní DS automatizace.";
+      } else if (mode === "live" && confirmed) {
+        status = waitingConfirmations ? "requires_confirmation" : "processed";
+        message = `DS runner zpracoval ${rules.length} pravidel, ${matches} shod. ${waitingConfirmations} pravidel má akce čekající na ruční potvrzení. Automatické odesílání e-mailů a DS odpovědí je vypnuté.`;
+      } else {
+        status = "dry_run";
+        message = `DS runner ověřil ${rules.length} pravidel, ${matches} shod. Ostré akce neprovedeny.`;
+      }
     }
   } catch (error) {
     status = "error";
-    message = cleanString(error?.message || "DS runner selhal.");
-    errorCode = cleanString(error?.code || "data_box_runner_failed");
+    if (triggeredBy === "cloudflare-cron" && !String(error?.code || "").startsWith("data_box_")) {
+      message = "Nepodařilo se ověřit vstupy náhledu DS+.";
+      errorCode = error?.code === "database_binding_missing" ? "database_binding_missing" : "data_box_preview_failed";
+    } else {
+      message = cleanString(error?.message || "DS runner selhal.");
+      errorCode = cleanString(error?.code || "data_box_runner_failed");
+    }
   }
 
   const finishedAt = new Date().toISOString();
   const failedCount = status === "error" ? 1 : results.filter((item) => item.status === "partial_error" || item.status === "error").length;
-  const dryRunCount = results.filter((item) => item.status === "dry_run").length;
+  const dryRunCount = previewCount || results.filter((item) => item.status === "dry_run").length;
   const skippedCount = results.filter((item) => item.status === "skipped").length;
 
   await updateRunnerRun(db, runnerRunId, {
     finishedAt,
     status,
-    rulesTotal: rules.length,
+    rulesTotal: previewCount || rules.length,
     dryRunCount,
     skippedCount,
     failedCount,
@@ -463,7 +560,7 @@ export async function runDataBoxAutomation(env, options = {}) {
     message,
     startedAt,
     finishedAt,
-    rulesTotal: rules.length,
+    rulesTotal: previewCount || rules.length,
     dryRunCount,
     skippedCount,
     failedCount,
