@@ -104,10 +104,17 @@ console.log("Capacity bands, inventory cadence, R2 integrity, retention, race an
 const receipts = sql.prepare("SELECT * FROM archive_runs ORDER BY id DESC").all();
 const expectedRanges = {};
 const expectedRows = {};
+// Legacy access events use the wall clock, independent of the simulated monitor timestamps.
+// The writer stops at the first unexpired row, even when a later row has an older date.
+const auditCutoff = new Date(later - 90 * 86400000).toISOString();
+const stopAt = sql.prepare("SELECT MIN(rowid) AS id FROM audit_events WHERE created_at >= ?")
+  .get(auditCutoff).id;
 for (const table of ["database_capacity_snapshots", "database_capacity_objects", "audit_events",
   "vistos_integration_events", "vistos_sync_runs"]) {
-  const eligible = table === "vistos_sync_runs" ? " WHERE id != 'new'" : "";
-  const { last, n } = sql.prepare("SELECT MAX(rowid) AS last, COUNT(*) AS n FROM " + table + eligible).get();
+  const source = "SELECT MAX(rowid) AS last, COUNT(*) AS n FROM " + table;
+  const { last, n } = table === "audit_events" && stopAt !== null
+    ? sql.prepare(source + " WHERE rowid < ?").get(stopAt)
+    : sql.prepare(source + (table === "vistos_sync_runs" ? " WHERE id != 'new'" : "")).get();
   assert.ok(n > 0);
   expectedRanges[table] = [0, last];
   expectedRows[table] = n;
@@ -117,6 +124,10 @@ const verify = (changes = {}) => verifyAuditRestore({
 });
 assert.deepEqual(await verify(), { pages: receipts.length, rows: expectedRows });
 assert.equal(expectedRows.vistos_sync_runs, 501);
+assert.ok(expectedRows.audit_events >= 2);
+if (stopAt !== null) {
+  await assert.rejects(verify({ ranges: { ...expectedRanges, audit_events: [0, stopAt] } }), /incomplete/);
+}
 await assert.rejects(verify({ readObject: () => undefined }), /missing_object/);
 await assert.rejects(verify({ readObject: key => {
   const bytes = objects.get(key).slice();
