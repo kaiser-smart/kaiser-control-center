@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 import { __inferCollectionRouteContainerForTest } from "../functions/_lib/collection-route-optimization-preview.js";
 import {
+  compareKaiserSourceRows,
   __addressPlaceQualityIssuesForTest,
   __buildVistosKommunalPreviewForTest,
   __buildVistosSvozKaiserWatchdogForTest,
@@ -842,4 +843,43 @@ function derive(originalText) {
   assert.equal(payload.rows[0].wasteCode, "200101");
   assert.equal(payload.rows[0].containerVolume, 1100);
   assert.equal(payload.rows[0].containerCount, 1);
+}
+
+// S20: count presence in original page and preview without exposing source values.
+{
+  const field = columnName => ({ confirmed: true, columns: [{ entityName: "ContractRow", columnName }] });
+  const fields = { addressPlace: field("PickupAddressRuian"), pickupDays: field("CollectionDay_FK") };
+  const page = (Id, extra = {}) => ({ Id, Contract_FK_RecordId: "contract", ...extra });
+  const row = (contractRowId, extra = {}) => ({ contractId: "contract", contractRowId,
+    sourceEntity: "ContractRow", svozKaiserIncluded: true, serviceMode: "regular", ...extra });
+  const source = [
+    page("1", { PickupAddressRuian: "private-place", CollectionDay_FK_Caption: "Mon", Intervalodvozu_FK: "7" }),
+    page("2"), page("3"), page("4"), page("5"), page("5"), page("6")
+  ];
+  const preview = { metadata: { consistencyFields: { fields } }, rows: [
+    row("1", { pickupDaysText: "Mon", issues: [{ type: "possible-site-duplicate" }] }),
+    row("2", { addressPlaceRaw: "private-filled", frequency: "weekly" }),
+    row("3", { serviceMode: "on_demand" }), row("4", { svozKaiserIncluded: false }),
+    row("5"), row("6"), row("6"), row("8")
+  ] };
+  const original = JSON.stringify({ source, preview });
+  const check = compareKaiserSourceRows(source, preview);
+  assert.equal(check.matched, 3);
+  assert.equal(check.possibleDuplicateRows, 1);
+  assert.equal(check.ambiguous, 3);
+  assert.equal(check.missingInPreview, 1);
+  assert.equal(check.missingOnPage, 1);
+  assert.equal(check.nonRegular, 1);
+  assert.deepEqual(check.address, { presentBoth: 0, pageOnly: 1, previewOnly: 1, absentBoth: 1, unavailable: 0 });
+  assert.equal(check.days.presentBoth, 1);
+  assert.equal(check.days.absentBoth, 1);
+  assert.equal(check.interval.previewOnly, 1);
+  assert.equal(check.interval.pageOnly, 1);
+  assert.ok(!JSON.stringify(check).includes("private-"));
+  assert.equal(JSON.stringify({ source, preview }), original);
+  preview.metadata.consistencyFields.readFailed = true;
+  const incomplete = compareKaiserSourceRows(source, preview);
+  assert.equal(incomplete.address.unavailable, 3);
+  assert.equal(incomplete.days.unavailable, 2);
+  assert.equal(incomplete.days.absentBoth, 0);
 }
