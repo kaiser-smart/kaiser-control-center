@@ -179,6 +179,42 @@ async function callPages(env, action, scheduledAt) {
   return { ok: true, payload };
 }
 
+// Keep each Pages invocation bounded to its existing 20 x 50 row ceiling.
+// Only the dedicated quarter-hour worker can continue a publication; never
+// repeat a Vistos import or replay an uncertain commit in the same slot.
+const MAX_PUBLICATION_CALLS = 5;
+const CONTINUE_BEFORE_MS = 100_000;
+
+async function callScheduledPages(env, action, scheduledAt, triggeredBy) {
+  const started = Date.now();
+  let reply = await callPages(env, action, scheduledAt);
+  if (action !== "publish" || triggeredBy !== "invoice-cloudflare-cron") return reply;
+  let previous = null;
+  let wrote = false;
+  for (let calls = 1; ; calls++) {
+    if (!reply.ok) return { ...reply, writesLedger: wrote };
+    const payload = reply.payload;
+    const result = payload.result;
+    const p = payload.ledgerPublication;
+    const committed = payload.writesLedger === true && result?.writesLedger === true;
+    wrote ||= payload.writesLedger === true || result?.writesLedger === true;
+    const progressing = committed && payload.action === "publish" && payload.apiStatus === "ready"
+      && result.persisted === true && result.done === false && result.overloadRecoveries === 0
+      && result.recoveredPages === 0 && result.pages > 0 && result.pages === result.attempts
+      && p?.status === "publishing" && p.resumeRequired === true && p.publishing === true
+      && !p.lastError && !p.waitingReason && p.currentSourceVersion
+      && Number.isSafeInteger(p.processedRows) && Number.isSafeInteger(p.totalRows)
+      && p.processedRows > 0 && p.processedRows < p.totalRows
+      && (!previous || (previous.currentSourceVersion === p.currentSourceVersion
+        && previous.totalRows === p.totalRows && p.processedRows > previous.processedRows));
+    if (!progressing || calls >= MAX_PUBLICATION_CALLS || Date.now() - started >= CONTINUE_BEFORE_MS) {
+      return { ...reply, payload: { ...payload, writesLedger: wrote } };
+    }
+    previous = p;
+    reply = await callPages(env, "publish", scheduledAt);
+  }
+}
+
 export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
   const now = new Date(Number(options.scheduledTime || Date.now()));
   if (bulkWritesBlocked(env)) {
@@ -245,7 +281,7 @@ export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
   }
 
   try {
-    const pages = await callPages(env, action, now.toISOString());
+    const pages = await callScheduledPages(env, action, now.toISOString(), options.triggeredBy);
     const finishedAt = new Date().toISOString();
     if (!pages.ok) {
       await finishRuns(db, run, {
@@ -256,7 +292,7 @@ export async function runReceivablesInvoiceSyncAutomation(env, options = {}) {
       });
       return {
         mode: "staging-only", status: "error", moduleKey: MODULE_KEY, action,
-        runnerRunId: run.runnerRunId, message: pages.message, errorCode: pages.code
+        runnerRunId: run.runnerRunId, message: pages.message, errorCode: pages.code, writesLedger: pages.writesLedger === true
       };
     }
 
