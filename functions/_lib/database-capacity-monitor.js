@@ -1,4 +1,4 @@
-import { capacityState, estimateDaysToFull } from "./database-capacity.js";
+import { CAPACITY_THRESHOLDS, capacityState, estimateDaysToFull } from "./database-capacity.js";
 import {
   COLLECTION_ARCHIVE_REFRESH_CEILING, COLLECTION_ROUTES_REFRESH_MAX_BYTES
 } from "./collection-routes-refresh-capacity.js";
@@ -78,8 +78,40 @@ async function indexInventory(db) {
   }));
 }
 
-async function persistSnapshot(auditDb, snapshot, objects) {
-  await auditDb.prepare(`
+// S13 records individual crossings, independently of Vistos job admission.
+// Only local audit events here. A consumer must confirm delivery separately.
+function crossingStatements(db, snapshot) {
+  const { domain, databaseId, sizeBytes, maxBytes, recordedAt } = snapshot;
+  const statements = [];
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 ||
+      !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) return statements;
+  for (const threshold of [CAPACITY_THRESHOLDS.accelerateArchive, CAPACITY_THRESHOLDS.critical]) {
+    if (sizeBytes * 100 < maxBytes * threshold) continue;
+    const key = ["s13", domain, databaseId, threshold, recordedAt].join(":");
+    // Run before the snapshot in the same D1 batch. The indexed last sample
+    // suppresses sustained pressure, stale ticks and retries, even at midnight.
+    statements.push(db.prepare(`
+      INSERT INTO audit_events (id, event_type, module_key, severity, idempotency_key, detail, metadata_json, created_at)
+      SELECT ?, 'database_capacity_crossing', 'database-capacity', ?, ?, ?, ?, ?
+      WHERE COALESCE((
+        SELECT CASE WHEN recorded_at >= ? THEN 0
+                    WHEN max_bytes > 0 AND size_bytes * 100 >= max_bytes * ? THEN 0
+                    ELSE 1 END
+        FROM database_capacity_snapshots
+        WHERE database_domain = ? AND database_id = ?
+        ORDER BY recorded_at DESC, rowid DESC LIMIT 1
+      ), 1) = 1
+      ON CONFLICT(id) DO NOTHING
+    `).bind(key, threshold === CAPACITY_THRESHOLDS.critical ? "error" : "warning", key,
+      "Databáze " + domain + " dosáhla hranice " + threshold + " %.",
+      JSON.stringify({ domain, threshold, sizeBytes, maxBytes }), recordedAt,
+      recordedAt, threshold, domain, databaseId));
+  }
+  return statements;
+}
+
+async function persistSnapshot(auditDb, snapshot, objects, verifiedLimit) {
+  const insert = auditDb.prepare(`
     INSERT INTO database_capacity_snapshots (
       id, database_domain, database_name, database_id, size_bytes, max_bytes,
       usage_percent, level, growth_bytes_24h, estimated_days_to_full,
@@ -90,7 +122,10 @@ async function persistSnapshot(auditDb, snapshot, objects) {
     snapshot.sizeBytes, snapshot.maxBytes, snapshot.percent, snapshot.level,
     snapshot.growthBytes24h, snapshot.estimatedDaysToFull,
     snapshot.pageCount, snapshot.freePageCount, snapshot.recordedAt
-  ).run();
+  );
+  const notices = verifiedLimit ? crossingStatements(auditDb, snapshot) : [];
+  if (notices.length) await auditDb.batch([...notices, insert]);
+  else await insert.run();
 
   const statements = objects.slice(0, 100).map((object, position) => auditDb.prepare(`
     INSERT INTO database_capacity_objects (
@@ -208,7 +243,7 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
         growthBytes24h: pages.sizeBytes - firstSize,
         estimatedDaysToFull
       };
-      await persistSnapshot(auditDb, snapshot, indexes);
+      await persistSnapshot(auditDb, snapshot, indexes, !audit || allowance !== null);
       if (pressure) await notifyPressure(auditDb, snapshot, pressure);
       results.push({ ok: true, ...snapshot, objectCount: indexes.length,
         payloadProbeDeferred: true, indexInventoryDeferred: !legacyProbeDue, jobsCapacityBand: pressure?.band });
@@ -229,4 +264,4 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
   };
 }
 
-export const __test = { DATABASES, pageStats, legacyDailyProbeDue };
+export const __test = { persistSnapshot, DATABASES, pageStats, legacyDailyProbeDue };
