@@ -5025,7 +5025,60 @@ export async function createCollectionRoutesManualImportPreview(env, user, { tex
   });
 }
 
-async function loadVistosKommunalPreviewData(env) {
+// Compare field presence in the unmodified Vistos page with its enriched
+// preview. No raw identifiers, address data or proposed routes leave this check.
+export function compareKaiserSourceRows(sourceRows, preview) {
+  const key = (contract, row) => cleanString(contract) && cleanString(row)
+    ? JSON.stringify([cleanString(contract), cleanString(row)]) : null;
+  const index = (rows, keyOf) => {
+    const byKey = new Map();
+    for (const row of rows) {
+      const id = keyOf(row);
+      if (id) byKey.set(id, byKey.has(id) ? null : row);
+    }
+    return byKey;
+  };
+  const pageKey = r => key(r.Contract_FK_RecordId || r.Contract_FK || r.Contract_FK_Id || r.ContractId, r.Id || r.RecordId);
+  const mappedKey = r => key(r.contractId, r.contractRowId);
+  const rows = preview.rows.filter(r => r.svozKaiserIncluded === true && r.sourceEntity === "ContractRow");
+  const source = index(sourceRows, pageKey);
+  const mapped = index(rows, mappedKey);
+  const field = () => ({ presentBoth: 0, pageOnly: 0, previewOnly: 0, absentBoth: 0, unavailable: 0 });
+  const result = {
+    pageRows: sourceRows.length, previewRows: rows.length, matched: 0, ambiguous: 0, missingInPreview: 0,
+    missingOnPage: rows.filter(r => !source.has(mappedKey(r))).length,
+    address: field(), days: field(), interval: field(), nonRegular: 0, possibleDuplicateRows: 0
+  };
+  const compare = (target, raw, value) => {
+    if (raw === null) target.unavailable++;
+    else if (cleanString(raw)) target[cleanString(value) ? "presentBoth" : "pageOnly"]++;
+    else target[cleanString(value) ? "previewOnly" : "absentBoth"]++;
+  };
+  const fields = preview.metadata?.consistencyFields;
+  function pageValue(row, name) {
+    const spec = fields?.fields?.[name];
+    if (fields?.readFailed || !spec?.confirmed) return null;
+    const columns = (spec.columns || []).filter(c => c.entityName === "ContractRow" && c.columnName);
+    return columns.length ? firstNonEmpty(...columns.map(c => readVistosColumnValue(row, c.columnName))) : null;
+  }
+  for (const raw of sourceRows) {
+    const id = pageKey(raw);
+    if (!id || !source.get(id) || mapped.get(id) === null) { result.ambiguous++; continue; }
+    const row = mapped.get(id);
+    if (!row) { result.missingInPreview++; continue; }
+    result.matched++;
+    compare(result.address, pageValue(raw, "addressPlace"), row.addressPlaceRaw);
+    if (row.issues?.some(issue => issue.type === "possible-site-duplicate")) result.possibleDuplicateRows++;
+    // A frequency can also come from a product or text alias. Do not treat
+    // that fallback as a source defect, or require days on on-demand rows.
+    if (row.serviceMode !== "regular") { result.nonRegular++; continue; }
+    compare(result.days, pageValue(raw, "pickupDays"), row.pickupDaysText);
+    compare(result.interval, readVistosColumnValue(raw, "Intervalodvozu_FK"), row.frequency);
+  }
+  return result;
+}
+
+async function loadVistosKommunalPreviewData(env, compareSource = false) {
   if (!isVistosExecuteConfigured(env)) {
     return {
       configured: false,
@@ -5244,50 +5297,52 @@ async function loadVistosKommunalPreviewData(env) {
     throw new CollectionRoutesStoreError("Vistos nevrátil úplné podklady nebo ověřený filtr Svoz Kaiser. Poslední úplný snímek zůstává zachovaný.", 503, "collection_routes_vistos_source_incomplete");
   }
 
+  const preview = buildVistosKommunalPreview({
+    contracts: kommunalContracts,
+    contractRows: relevantContractRows,
+    products: relevantProducts,
+    today,
+    filterDiagnostics,
+    detailEnrichment,
+    svozKaiserField,
+    consistencyFields,
+    totals: {
+      contracts: {
+        total: contractsPage.total,
+        filtered: contractsPage.filtered,
+        loaded: contractsPage.rows.length,
+        dateValid: contractsInDateRange.length,
+        dateExcluded: Math.max(0, kommunalContracts.length - contractsInDateRange.length),
+        withMatchedContractRows: matchedContractIds.size,
+        usedForPreview: kommunalContracts.length,
+        capped: contractsPage.capped
+      },
+      contractRows: {
+        total: contractRowsPage.total,
+        filtered: contractRowsPage.filtered,
+        loaded: contractRowsPage.rows.length,
+        matchedToContracts: contractRowsForKommunalContracts.length,
+        passingIsActiveFlag: contractRowsWithActiveFlag.length,
+        passingDateRange: contractRowsInDateRange.length,
+        passingStrictActiveDateRange: contractRowsInStrictActiveDateRange.length,
+        usedForPreview: relevantContractRows.length,
+        relevant: relevantContractRows.length,
+        capped: contractRowsPage.capped
+      },
+      products: {
+        total: productsPage.total,
+        filtered: productsPage.filtered,
+        loaded: productsPage.rows.length,
+        relevant: relevantProducts.length,
+        capped: productsPage.capped
+      }
+    }
+  });
   return {
     configured: true,
     apiStatus: "ready",
-    preview: buildVistosKommunalPreview({
-      contracts: kommunalContracts,
-      contractRows: relevantContractRows,
-      products: relevantProducts,
-      today,
-      filterDiagnostics,
-      detailEnrichment,
-      svozKaiserField,
-      consistencyFields,
-      totals: {
-        contracts: {
-          total: contractsPage.total,
-          filtered: contractsPage.filtered,
-          loaded: contractsPage.rows.length,
-          dateValid: contractsInDateRange.length,
-          dateExcluded: Math.max(0, kommunalContracts.length - contractsInDateRange.length),
-          withMatchedContractRows: matchedContractIds.size,
-          usedForPreview: kommunalContracts.length,
-          capped: contractsPage.capped
-        },
-        contractRows: {
-          total: contractRowsPage.total,
-          filtered: contractRowsPage.filtered,
-          loaded: contractRowsPage.rows.length,
-          matchedToContracts: contractRowsForKommunalContracts.length,
-          passingIsActiveFlag: contractRowsWithActiveFlag.length,
-          passingDateRange: contractRowsInDateRange.length,
-          passingStrictActiveDateRange: contractRowsInStrictActiveDateRange.length,
-          usedForPreview: relevantContractRows.length,
-          relevant: relevantContractRows.length,
-          capped: contractRowsPage.capped
-        },
-        products: {
-          total: productsPage.total,
-          filtered: productsPage.filtered,
-          loaded: productsPage.rows.length,
-          relevant: relevantProducts.length,
-          capped: productsPage.capped
-        }
-      }
-    })
+    preview,
+    ...(compareSource ? { sourceComparison: compareKaiserSourceRows(svozKaiserRowsForDetail, preview) } : {})
   };
 }
 
@@ -5375,7 +5430,7 @@ export async function createCollectionRoutesVistosKommunalPreview(env, user, opt
 export async function createCollectionRoutesVistosSvozKaiserWatchdog(env) {
   let loaded;
   try {
-    loaded = await loadVistosKommunalPreviewData(env);
+    loaded = await loadVistosKommunalPreviewData(env, true);
   } catch (error) {
     if (error instanceof CollectionRoutesStoreError && error.code?.startsWith("vistos_api")) {
       return {
@@ -5429,7 +5484,9 @@ export async function createCollectionRoutesVistosSvozKaiserWatchdog(env) {
     };
   }
 
-  return buildVistosSvozKaiserWatchdog(loaded.preview, loaded.apiStatus || "ready");
+  const watchdog = buildVistosSvozKaiserWatchdog(loaded.preview, loaded.apiStatus || "ready");
+  watchdog.summary.sourceComparison = loaded.sourceComparison;
+  return watchdog;
 }
 
 export async function createCollectionRoutesVistosKommunalPreviewExport(env, {
