@@ -1,3 +1,4 @@
+import { verifyAuditRestore } from "./database-audit-restore.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -97,3 +98,55 @@ for(const receipt of sql.prepare("SELECT * FROM archive_runs").all()) {
 assert.ok(!queries.some(q=>/\b(DELETE|UPDATE|DROP)\b/i.test(q)));
 Date.now = originalNow;
 console.log("Capacity bands, inventory cadence, R2 integrity, retention, race and retry passed.");
+
+// Prove that the actual writer's five v1 exports can be restored into a separate empty SQLite.
+// Use source rowids for the expected windows, independent of the copied receipts.
+const receipts = sql.prepare("SELECT * FROM archive_runs ORDER BY id DESC").all();
+const expectedRanges = {};
+const expectedRows = {};
+// Legacy access events use the wall clock, independent of the simulated monitor timestamps.
+// The writer stops at the first unexpired row, even when a later row has an older date.
+const auditCutoff = new Date(later - 90 * 86400000).toISOString();
+const stopAt = sql.prepare("SELECT MIN(rowid) AS id FROM audit_events WHERE created_at >= ?")
+  .get(auditCutoff).id;
+for (const table of ["database_capacity_snapshots", "database_capacity_objects", "audit_events",
+  "vistos_integration_events", "vistos_sync_runs"]) {
+  const source = "SELECT MAX(rowid) AS last, COUNT(*) AS n FROM " + table;
+  const { last, n } = table === "audit_events" && stopAt !== null
+    ? sql.prepare(source + " WHERE rowid < ?").get(stopAt)
+    : sql.prepare(source + (table === "vistos_sync_runs" ? " WHERE id != 'new'" : "")).get();
+  assert.ok(n > 0);
+  expectedRanges[table] = [0, last];
+  expectedRows[table] = n;
+}
+const verify = (changes = {}) => verifyAuditRestore({
+  receipts, ranges: expectedRanges, readObject: key => objects.get(key), ...changes
+});
+assert.deepEqual(await verify(), { pages: receipts.length, rows: expectedRows });
+assert.equal(expectedRows.vistos_sync_runs, 501);
+assert.ok(expectedRows.audit_events >= 2);
+if (stopAt !== null) {
+  await assert.rejects(verify({ ranges: { ...expectedRanges, audit_events: [0, stopAt] } }), /incomplete/);
+}
+await assert.rejects(verify({ readObject: () => undefined }), /missing_object/);
+await assert.rejects(verify({ readObject: key => {
+  const bytes = objects.get(key).slice();
+  bytes[bytes.length - 1] ^= 1;
+  return bytes;
+} }), /checksum/);
+const changeFirst = patch => [ { ...receipts[0], ...patch }, ...receipts.slice(1) ];
+await assert.rejects(verify({ receipts: changeFirst({ selected_rows: 0 }) }), /count/);
+await assert.rejects(verify({ receipts: changeFirst({ status: "failed" }) }), /receipt/);
+await assert.rejects(verify({ receipts: changeFirst({ checksum_target: "" }) }), /checksum/);
+await assert.rejects(verify({ receipts: changeFirst({ source_table: "unrelated" }) }), /receipt/);
+await assert.rejects(verify({ receipts: [...receipts, receipts[0]] }), /gap_or_overlap/);
+const syncPages = receipts.filter(r => r.source_table === "vistos_sync_runs").reverse();
+assert.equal(syncPages.length, 2);
+await assert.rejects(verify({ receipts: receipts.filter(r => r !== syncPages[0]) }), /gap_or_overlap/);
+await assert.rejects(verify({ receipts: receipts.filter(r => r !== syncPages[1]) }), /incomplete/);
+await assert.rejects(verify({
+  receipts: receipts.filter(r => r.source_table === "database_capacity_objects"),
+  ranges: { database_capacity_objects: expectedRanges.database_capacity_objects }
+}), /missing_snapshot/);
+assert.deepEqual(await verify(), { pages: receipts.length, rows: expectedRows });
+console.log("Isolated audit restore, checksums, ranges, broken references and retry passed.");
