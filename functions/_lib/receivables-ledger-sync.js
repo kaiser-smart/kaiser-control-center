@@ -3,7 +3,7 @@ import { invoiceAmounts, invoiceStatus, invoiceFlags, invoiceQuality, VISTOS_INV
 import { getReceivablesFinanceReferences, receivablesFinanceReferenceOptions } from "./receivables-finance-references.js";
 import { withReceivablesVistosInvoiceSnapshotLease } from "./receivables-vistos-invoice-snapshot.js";
 import { getReceivablesPendingVistosSource } from "./receivables-vistos-source-state.js";
-import { isPublicationOverload, publicationPageOutcome, PUBLICATION_OVERLOAD_RECOVERIES } from "./receivables-publication-recovery.js";
+import { isPublicationOverload, publicationPageOutcome, PUBLICATION_OVERLOAD_RECOVERIES, PUBLICATION_OVERLOAD_BASE_DELAY_MS } from "./receivables-publication-recovery.js";
 export { invoiceAmounts, invoiceStatus, invoiceFlags } from "./receivables-invoice-finance.js";
 export const RECEIVABLES_LEDGER_FINANCE_REVISION = "ledger-finance-20261206-v2";
 const VISTOS_IMPORT_KIND = "vistos_invoice_snapshot";
@@ -443,7 +443,7 @@ async function publishVistosLedger(env, payload, lease) {
         state = observed;
         if (outcome === "committed") { wrote = true; pages += 1; recoveredPages += 1; }
         if (state.processed_rows === source.totalRows) break;
-        const delay = 500 * 2 ** overloadRecoveries;
+        const delay = PUBLICATION_OVERLOAD_BASE_DELAY_MS * 2 ** overloadRecoveries;
         if (overloadRecoveries >= PUBLICATION_OVERLOAD_RECOVERIES || attempts >= maxPages
             || Date.now() - start + delay >= PUBLICATION_BUDGET_MS) {
           if (outcome === "committed") break;

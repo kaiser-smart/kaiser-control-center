@@ -53,6 +53,10 @@ function fixture(count = 1, migration = true) {
         if (this.overloadsRemaining && statement.sql.includes('UPDATE receivable_invoices')) {
           this.overloadsRemaining--; throw Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
         }
+        if (this.overloadedUntil && Date.now() < this.overloadedUntil && statement.sql.includes('UPDATE receivable_invoices')) {
+          this.windowRejections = (this.windowRejections || 0) + 1;
+          throw Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
+        }
       }
       sqlite.exec('COMMIT');
       if (this.afterCommit) { const f = this.afterCommit; this.afterCommit = null; f(); }
@@ -389,8 +393,8 @@ console.log('Durable invoice publication: cursor, atomicity, leases, raw finance
 {
   const f = fixture(10); f.db.overloadsRemaining = 99;
   await assert.rejects(run(f, { limit: 8 }));
-  assert.equal(f.db.transactions, 3, 'two bounded recoveries, never infinite retry');
-  assert.deepEqual(f.db.sourcePages.map(rows => rows.length), [8, 4, 2]);
+  assert.equal(f.db.transactions, 2, 'the unchanged 20s budget cannot accommodate a second exponential cooldown');
+  assert.deepEqual(f.db.sourcePages.map(rows => rows.length), [8, 4]);
   assert.equal((await status(f.env)).processedRows, 0);
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 0);
   f.db.overloadsRemaining = 0;
@@ -429,6 +433,32 @@ console.log('Durable invoice publication: cursor, atomicity, leases, raw finance
   assert.equal(f.db.transactions, 1); f.close();
 }
 console.log('Publication overload recovery: rollback, committed reply loss, read failure, bounded retries, source and ownership changes passed.');
+
+{
+  const f = fixture(10); f.db.overloadedUntil = Date.now() + 10_000;
+  const result = await run(f, { limit: 8 });
+  assert.equal(result.done, true);
+  assert.equal(result.overloadRecoveries, 1);
+  assert.equal(f.db.windowRejections, 1, 'no repeat write enters the same 10s rejection window');
+  assert.equal(result.publication.processedRows, 10);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 10);
+  assert.deepEqual(f.db.sourcePages.map(rows => rows.length), [8, 4, 4, 2]);
+  f.close();
+}
+{
+  const f = fixture(10); f.db.overloadsRemaining = 1;
+  const now = Date.now;
+  f.db.afterRollback = () => { const late = now() + 19_000; Date.now = () => late; };
+  try {
+    await assert.rejects(run(f, { limit: 8 }));
+    assert.equal(f.db.transactions, 1, 'insufficient time budget defers rather than sleeping past the deadline');
+  } finally { Date.now = now; }
+  assert.equal((await status(f.env)).processedRows, 0);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM receivable_invoices').get().n, 0);
+  assert.equal((await run(f)).done, true, 'the next invocation resumes without duplicate or skipped rows');
+  f.close();
+}
+console.log('Overload cooldown: same-window suppression, unchanged deadline and durable next-invocation resume passed.');
 
 {
   const f = fixture(101); f.db.overloadSourceRead = true;
