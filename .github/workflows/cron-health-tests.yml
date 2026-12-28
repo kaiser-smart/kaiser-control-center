@@ -24,5 +24,6 @@ jobs:
           node-version: '24'
       - run: node --test scripts/cron-health.test.mjs
       - run: node scripts/system-check-modular-status.test.mjs
+      - run: node --test scripts/receivables-ui-source.test.mjs
       - run: npm run lint
       - run: npm run build
