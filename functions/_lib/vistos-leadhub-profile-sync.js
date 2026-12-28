@@ -672,17 +672,28 @@ function modifiedDate(row) {
   return validDate(row?.Modified || row?.modified || row?.Updated || row?.updated);
 }
 
-function assertModifiedWindow(rows, from, to) {
-  const lower = validDate(from);
-  const upper = validDate(to);
-  const invalid = rows.filter((row) => {
-    const modified = modifiedDate(row);
-    return !modified || modified < lower || modified > new Date(upper.getTime() + 60 * 1000);
-  });
-  if (invalid.length) {
+function assertModifiedWindow(rows, from, to, phase = "delta") {
+  // The actual Modified_From filter is transmitted at whole-second precision.
+  // Validate that exact boundary without changing the saved checkpoint.
+  const start = from == null ? null : validDate(from);
+  const lower = start && validDate(vistosDateTime(start));
+  const upper = to == null ? null : validDate(to);
+  const invalidWindow = !lower || !upper || start > upper;
+  const counts = { phase: phase === "control" ? "control" : "delta", invalidWindow,
+    checked: rows.length, missing: 0, before: 0, after: 0 };
+  if (!invalidWindow) {
+    for (const row of rows) {
+      const modified = modifiedDate(row);
+      if (!modified) counts.missing++;
+      else if (modified < lower) counts.before++;
+      else if (modified.getTime() > upper.getTime() + 60 * 1000) counts.after++;
+    }
+  }
+  if (invalidWindow || counts.missing || counts.before || counts.after) {
     const error = new Error("Vistos nepotvrdil Modified filtr pro Contact; checkpoint nebyl posunut.");
     error.status = 502;
     error.code = "vistos_contact_modified_filter_unreliable";
+    error.modifiedWindow = counts;
     throw error;
   }
 }
@@ -720,7 +731,7 @@ async function verifyModifiedPositiveControl(env, snapshot) {
   if (!page.rows.length || !Number.isInteger(page.filtered) || page.filtered < 1) {
     throw syncError("vistos_modified_positive_control_failed", "Změnový filtr nevrátil řádky pro známý existující čas změny.");
   }
-  assertModifiedWindow(page.rows, from, to);
+  assertModifiedWindow(page.rows, from, to, "control");
   if (!page.rows.some(row => clean(row.Id) === clean(known.Id))) {
     throw syncError("vistos_modified_positive_identity_unverified", "Pozitivní kontrola filtru nepotvrdila známé Contact ID.");
   }

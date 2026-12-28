@@ -108,7 +108,13 @@ async function assertUsersPageEndsWithContent(page) {
 
 async function assertUsersTableFits(page) {
   if (page.viewportSize().width <= 720) return;
-  await page.evaluate(() => document.fonts.ready);
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(document.getAnimations().filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+      .map(animation => animation.finished.catch(() => {})));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
   const layout = await page.locator("[data-access-users-panel] .users-table-wrap").evaluate(wrap => {
     const box = node => {
       const rect = node.getBoundingClientRect();
@@ -549,6 +555,8 @@ try {
         const mine = page.locator('[data-absence-queue="own"]');
         const assigned = page.locator('[data-absence-queue="assigned"]');
         await mine.locator('[data-count="1"]').waitFor();
+        await page.locator('[data-absence-list="own"]').waitFor({ state: "attached" });
+        if (approvalRoles.has(role)) await assigned.waitFor({ state: "attached" });
         assert.equal(await assigned.count(), approvalRoles.has(role) ? 1 : 0);
         if (approvalRoles.has(role)) await assigned.locator('[data-count="1"]').waitFor();
         assert.equal(await page.locator(".absence-detail-panel").count(), 0, "no automatic selection");
