@@ -7,7 +7,8 @@ attempt becoming old is not sufficient evidence that the controller stopped.
 
 The Worker now wraps its existing action in an awaited heartbeat lifecycle.
 It uses the existing AUDIT `module_automation_runner_runs` table with a distinct
-runner name, `receivables-vistos-invoice-heartbeat`. A stable primary key derived
+runner name, `receivables-vistos-invoice-heartbeat`. Binding metadata identifies
+`DB_AUDIT` / `SMART_ODPADY_AUDIT` explicitly. A stable primary key derived
 from the exact scheduled instant bounds the standard schedule to 96 new rows
 per day and makes duplicate tick metadata idempotent. Only the invocation that
 inserted a running row may finish it. A duplicate cannot overwrite a live or
@@ -38,7 +39,7 @@ During rollout, absent heartbeat rows retain the existing work-evidence behavior
 and explicitly show an unknown heartbeat; a Pages flag is still not authority
 for enabling the separate Worker.
 
-This is the tick-evidence portion of NAN-7, tracked as NAN-26. It does not add
+This is the tick-evidence portion of NAN-7, tracked as KAI-6 (formerly NAN-26). It does not add
 notifications, an independent controller, automatic recovery, a new import,
 new source API calls, a migration, capacity settings or a new schedule. Those
 remain separate acceptance work. Existing permissions guard the status endpoint.

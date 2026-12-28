@@ -47,7 +47,7 @@ export async function onRequestGet({ request, env, params }) {
 }
 
 export async function onRequestPatch({ request, env, params }) {
-  const { user, response } = await requireUserPermission(env, request, "absence", "view");
+  const { user, response } = await requireUserPermission(env, request, "absence", "edit");
 
   if (response) {
     return response;

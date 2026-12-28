@@ -193,8 +193,7 @@ try {
     assert.equal(apiCalls.slice(beforeDashboard).filter(call=>call.path==="/api/vistos/dashboard").length,1);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Full app dashboard must fit mobile and desktop");
     await page.screenshot({path:path.join(output,`app-vistos-dashboard-${width}.png`)});
-    if(width<=720)await page.locator("[data-vsm-nav]").selectOption("/vistos?entity=ServiceList");
-    else await page.locator('.vsm-tabs a[href="/vistos?entity=ServiceList"]').click();
+    await page.getByRole("navigation", { name: "Datové oblasti Vistosu", exact: true }).getByRole("link", { name: "Zakázkové listy", exact: true }).click();
     await page.locator(".vsm-table").waitFor();
     assert.equal(await page.locator(".vsm-record").count(),4);
     assert.equal(await page.locator(".vsm-table.mobile-records").count(),0,"Vistos owns mobile records without a second UI layer");

@@ -4,6 +4,7 @@ import {
   canEditEmployee,
   employeeApiStatus,
   getEmployeeCard,
+  requireEmployeePrivateDetails,
   listEmployeeWorkHistory,
   saveEmployeeWorkHistory
 } from "../../../_lib/employees-store.js";
@@ -31,6 +32,7 @@ export async function onRequestGet({ request, env, params }) {
   try {
     const users = await getUsers(env);
     const employee = await getEmployeeCard(env, users, user, employeeId(request, params));
+    requireEmployeePrivateDetails(user, employee);
     const items = await listEmployeeWorkHistory(env, employee.id);
     return json({
       items,
@@ -42,7 +44,7 @@ export async function onRequestGet({ request, env, params }) {
 }
 
 export async function onRequestPost({ request, env, params }) {
-  const { user, response } = await requireUserPermission(env, request, "absence", "view");
+  const { user, response } = await requireUserPermission(env, request, "absence", "edit");
 
   if (response) {
     return response;

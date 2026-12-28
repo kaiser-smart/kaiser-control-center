@@ -56,8 +56,24 @@ export function normalizeAccessUser(user) {
     deniedModules: Array.isArray(user?.deniedModules) ? [...user.deniedModules] : undefined,
     createdAt: user?.createdAt || new Date().toISOString(),
     updatedAt: user?.updatedAt || new Date().toISOString(),
-    lastLoginAt: user?.lastLoginAt || null
+    lastLoginAt: user?.lastLoginAt || null,
+    accessScopeVersion: user?.accessScopeVersion
   };
+}
+
+export function accessUserPatchPayload(user, savedUser) {
+  if (!savedUser?.id) return user;
+  const accessFields = (value) => {
+    const {
+      name, email, phone, createdAt, updatedAt, lastLoginAt, accessScopeVersion,
+      ...fields
+    } = normalizeAccessUser(value);
+    return fields;
+  };
+  // Compare with the saved directory record, never the editable draft. A contact
+  // update must not resubmit or silently discard a changed access assignment.
+  if (JSON.stringify(accessFields(user)) !== JSON.stringify(accessFields(savedUser))) return user;
+  return { name: user.name, email: user.email, phone: user.phone };
 }
 
 export function defaultAccessState() {

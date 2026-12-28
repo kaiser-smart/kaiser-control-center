@@ -1,11 +1,12 @@
-import { json, requireUserPermission } from "../../_lib/auth.js";
+import { json } from "../../_lib/auth.js";
+import { requireAssistantPermission } from "../../_lib/assistant-access.js";
 import { searchNavigation } from "../../../src/data/globalSearch.js";
 import { recordAiAction } from "../../_lib/ai-action-log-store.js";
 import { searchRecords } from "../../_lib/global-search-store.js";
 
 export async function onRequestGet(context) {
   const { request, env } = context;
-  const { user, response } = await requireUserPermission(env, request, "dashboard", "view");
+  const { user, response } = await requireAssistantPermission(env, request);
   if (response) return response;
   const url = new URL(request.url);
   const query = (url.searchParams.get("q") || "").trim().slice(0, 100);

@@ -115,9 +115,16 @@ export async function writeAttempt(storage, attempt) {
 }
 
 export function attemptSummary(writer, result = {}, error) {
+  const window = error?.code === "vistos_contact_modified_filter_unreliable" && error.modifiedWindow;
+  // Persist aggregate counts only, never raw Contact rows or timestamps.
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
   return { batchId: writer.owner, kind: writer.kind || "sync", startedAt: writer.startedAt,
     finishedAt: new Date().toISOString(), expiresAt: writer.expiresAt,
     status: error ? "RETRY_WAIT" : result.status || result.syncStatus || "completed",
+    ...(window ? { modifiedWindow: {
+      phase: window.phase === "control" ? "control" : "delta", invalidWindow: window.invalidWindow === true,
+      checked: count(window.checked), missing: count(window.missing), before: count(window.before), after: count(window.after)
+    } } : {}),
     found: result.batchSize ?? result.sourceRows ?? null, sourceRows: result.sourceRows ?? null,
     successful: result.readbackConfirmed ?? result.profilesConfirmed ?? 0,
     skipped: result.skipped || 0, failed: result.failed || (error ? 1 : 0),

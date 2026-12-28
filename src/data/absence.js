@@ -194,6 +194,7 @@ export function absenceTypeLabel(type) {
 }
 
 export function employeeIdForUser(user) {
+  if (String(user?.id || "").trim()) return String(user.id).trim();
   const fallback = user?.email || user?.name || "uzivatel";
   return String(user?.id || fallback)
     .toLowerCase()
@@ -285,7 +286,7 @@ export function absenceEmployeeOptions(state, user) {
   const currentEmployee = currentUserEmployee(user);
 
   employees.set(currentEmployee.id, currentEmployee);
-  state.requests.forEach((request) => {
+  visibleAbsenceRequests(state, user).forEach((request) => {
     employees.set(request.employeeId, {
       id: request.employeeId,
       name: request.employeeName,
@@ -300,11 +301,7 @@ export function absenceEmployeeOptions(state, user) {
 }
 
 export function canSeeAllAbsences(user) {
-  return (
-    hasPermission(user, "absence", "edit") ||
-    hasPermission(user, "absence", "export") ||
-    normalizeRole(user?.role) === "readonly"
-  );
+  return hasPermission(user, "absence", "view") && ["admin", "management", "kancelar"].includes(normalizeRole(user?.role));
 }
 
 export function canApproveAbsences(user) {
@@ -312,7 +309,7 @@ export function canApproveAbsences(user) {
 }
 
 export function canSubmitAbsenceForOthers(user) {
-  return hasPermission(user, "absence", "edit") || hasPermission(user, "absence", "manage");
+  return canSeeAllAbsences(user) && hasPermission(user, "absence", "create") && hasPermission(user, "absence", "edit");
 }
 
 export function canCancelAbsence(request, user) {
@@ -320,12 +317,14 @@ export function canCancelAbsence(request, user) {
   const status = absenceStatusLabel(request.statusLabel || request.status);
   const cancellableStatus = ["Rozpracováno", "Nová žádost", "Čeká na schválení"].includes(status);
 
-  return cancellableStatus && (ownRequest || canSeeAllAbsences(user));
+  if (!hasPermission(user, "absence", "view") || !cancellableStatus) return false;
+  if (typeof request.canCancel === "boolean") return request.canCancel;
+  return ownRequest && hasPermission(user, "absence", "create");
 }
 
 export function canApproveAbsence(request, user) {
   const status = absenceStatusLabel(request.statusLabel || request.status);
-  if (status !== "Čeká na schválení") {
+  if (status !== "Čeká na schválení" || !canApproveAbsences(user)) {
     return false;
   }
 
@@ -334,19 +333,14 @@ export function canApproveAbsence(request, user) {
     return false;
   }
 
-  if (canSeeAllAbsences(user) && canApproveAbsences(user)) {
-    return true;
-  }
-
-  if (request.approverUserId === employeeId || request.managerId === user?.id || request.managerId === employeeId) {
-    return true;
-  }
-
-  return canApproveAbsences(user) && (request.team === user?.department || request.department === user?.department);
+  // The backend checks the current directory and returns the same decision used
+  // by approve/reject. Old department text and historic manager IDs are not grants.
+  return request.canApprove === true;
 }
 
 export function visibleAbsenceRequests(state, user) {
-  const requests = [...state.requests].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  if (!hasPermission(user, "absence", "view")) return [];
+  const requests = [...state.requests].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
 
   if (canSeeAllAbsences(user)) {
     return requests;
@@ -354,16 +348,8 @@ export function visibleAbsenceRequests(state, user) {
 
   const employeeId = employeeIdForUser(user);
 
-  if (canApproveAbsences(user)) {
-    return requests.filter((request) => (
-      request.employeeId === employeeId ||
-      request.approverUserId === employeeId ||
-      request.team === user?.department ||
-      request.department === user?.department
-    ));
-  }
-
-  return requests.filter((request) => request.employeeId === employeeId);
+  const supervisor = ["garazmistr", "dispecer"].includes(normalizeRole(user?.role));
+  return requests.filter((request) => request.employeeId === employeeId || (supervisor && request.accessScope === "team"));
 }
 
 export function approvalAbsenceRequests(state, user) {

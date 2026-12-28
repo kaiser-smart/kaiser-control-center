@@ -14,10 +14,11 @@ const NOW = "2026-12-02T10:15:00.000Z";
 const REQUEST_ID = "11111111-1111-4111-8111-111111111111";
 const SECOND_ID = "22222222-2222-4222-8222-222222222222";
 const TEST_RECIPIENTS = Array.from({length:5}, (_, index) => `digest-fixture-${index + 1}@kaiserservis.cz`);
-const manager = {id:"resend-manager",email:"manager@example.invalid",role:"readonly",active:true,
+const manager = {id:"resend-manager",email:"manager@example.invalid",role:"management",active:true,
   permissions:[{moduleId:"data-box-plus",action:"manage",allowed:true}]};
 const reader = {id:"resend-reader",email:"reader@example.invalid",role:"readonly",active:true,
   permissions:[{moduleId:"data-box-plus",action:"view",allowed:true}]};
+const legacyManager = {...manager,id:"resend-legacy-manager",email:"legacy@example.invalid",role:"readonly"};
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async () => { throw new Error("Actual network is forbidden in resend tests"); };
 after(() => { globalThis.fetch = originalFetch; });
@@ -119,7 +120,7 @@ function originalUnchanged(f) {
 function installUsers(f) {
   const contents = readFileSync(new URL("../migrations/modular/core/0003_remaining_core_schema.sql", import.meta.url), "utf8");
   f.core.exec(contents.match(/CREATE TABLE IF NOT EXISTS users \([\s\S]*?\);/)[0]);
-  Object.assign(f.env, {APP_ENV:"production",AUTH_SESSION_SECRET:"synthetic-resend-session-secret",AUTH_USERS_JSON:JSON.stringify([manager,reader])});
+  Object.assign(f.env, {APP_ENV:"production",AUTH_SESSION_SECRET:"synthetic-resend-session-secret",AUTH_USERS_JSON:JSON.stringify([manager,reader,legacyManager])});
 }
 
 async function requestFor(env, actor, options = {}) {
@@ -328,6 +329,8 @@ test("route requires signed current manage permission, origin and bounded explic
   const f = await resendFixture(t, {installSchema:false}); installUsers(f);
   assert.equal((await onRequest({env:f.env,request:await requestFor(f.env,null)})).status, 401);
   assert.equal((await onRequest({env:f.env,request:await requestFor(f.env,reader)})).status, 403);
+  assert.equal((await onRequest({env:f.env,request:await requestFor(f.env,legacyManager)})).status, 403,
+    "Readonly cannot resend through a legacy positive grant");
   const authorized = await onRequest({env:f.env,request:await requestFor(f.env,manager)});
   assert.equal(authorized.status, 200); assert.equal(authorized.headers.get("cache-control"), "no-store");
   for (const options of [

@@ -11,8 +11,8 @@ on:
       - 'migrations/modular/messages/**'
       - 'scripts/data-box-*.test.mjs'
       - 'src/data/dataBoxPlus*'
-      - 'workers/data-box-daily-digest-runner.js'
-      - 'wrangler.data-box-daily-digest-runner.toml'
+      - 'workers/data-box-*.js'
+      - 'wrangler.data-box-*.toml'
       - 'package.json'
   workflow_dispatch:
 
@@ -34,6 +34,8 @@ jobs:
           sudo apt-get install -y ripgrep
       - name: Digest and scoped links
         run: npm run test:data-box-daily-digest
+      - name: Cloud morning check
+        run: node --test scripts/data-box-morning-check.test.mjs scripts/data-box-morning-recovery.test.mjs
       - name: Existing data box behavior
         run: npm run test:data-box-plus
       - name: Database architecture

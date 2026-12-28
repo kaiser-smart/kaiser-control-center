@@ -5,6 +5,9 @@ import { hasPermission } from "../../src/permissions.js";
 import {
   SELF_REPAIR_ATTACHMENT_ACCEPT,
   SELF_REPAIR_ATTACHMENT_MAX_SIZE_BYTES,
+  canReadUserFeedbackCase,
+  feedbackReporterIds,
+  isPersonalFeedbackUser,
   SelfRepairStoreError
 } from "./self-repair-store.js";
 
@@ -142,10 +145,7 @@ function userIdentity(user) {
 }
 
 function sameReporter(user, item) {
-  const candidates = [user?.id, user?.email]
-    .map((value) => cleanText(value, 200).toLowerCase())
-    .filter(Boolean);
-  return candidates.includes(cleanText(item?.reporterUserId, 200).toLowerCase());
+  return feedbackReporterIds(user).includes(cleanText(item?.reporterUserId, 200).toLowerCase());
 }
 
 function canManage(user) {
@@ -379,11 +379,13 @@ function listFilters(items, filters = {}, user) {
 
 export async function listFeedbackCases(env, user, filters = {}) {
   const db = database(env, true);
+  const reporterIds = isPersonalFeedbackUser(user) ? feedbackReporterIds(user) : null;
   try {
     const result = await db.prepare(`
       SELECT *
       FROM self_repair_cases
       WHERE source = 'user_feedback'
+        ${reporterIds ? `AND LOWER(TRIM(reporter_user_id)) IN (${reporterIds.map(() => "?").join(",") || "NULL"})` : ""}
       ORDER BY
         CASE workflow_status
           WHEN 'needs_details' THEN 1
@@ -395,8 +397,8 @@ export async function listFeedbackCases(env, user, filters = {}) {
         END,
         updated_at DESC
       LIMIT 500
-    `).all();
-    const all = (result.results || []).map(rowToCase).filter(Boolean).filter(item => !item.technicalContext?.repairModule || canManage(user) || sameReporter(user, item));
+    `).bind(...(reporterIds || [])).all();
+    const all = (result.results || []).map(rowToCase).filter(item => canReadUserFeedbackCase(user, item));
     const filtered = listFilters(all, filters, user);
     return {
       cases: filtered.map((item) => caseForUser(item, user)),
@@ -425,7 +427,7 @@ export async function getFeedbackCase(env, user, caseId) {
     }
     const item = rowToCase(row);
     const manager = canManage(user);
-    if (item.technicalContext?.repairModule && !manager && !sameReporter(user,item)) throw new SelfRepairStoreError("Hlášení neexistuje nebo k němu nemáte přístup.",404,"feedback_case_not_found");
+    if (!canReadUserFeedbackCase(user, item)) throw new SelfRepairStoreError("Hlášení neexistuje nebo k němu nemáte přístup.",404,"feedback_case_not_found");
     const [messagesResult, attachmentResult, auditResult, jobsResult] = await Promise.all([
       db.prepare(`
         SELECT * FROM self_repair_case_messages

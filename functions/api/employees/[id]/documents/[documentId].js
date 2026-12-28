@@ -5,6 +5,7 @@ import {
   deleteEmployeeDocument,
   employeeDocumentsBucket,
   getEmployeeCard,
+  requireEmployeePrivateDetails,
   getEmployeeDocument
 } from "../../../../_lib/employees-store.js";
 import { logEmployeeDocumentAction } from "../../../../_lib/employee-document-audit-store.js";
@@ -42,6 +43,7 @@ export async function onRequestGet({ request, env, params }) {
   try {
     const users = await getUsers(env);
     const employee = await getEmployeeCard(env, users, user, requestEmployeeId(request, params));
+    requireEmployeePrivateDetails(user, employee);
     const document = await getEmployeeDocument(env, employee.id, requestDocumentId(request, params));
     const object = await employeeDocumentsBucket(env, true).get(document.storageKey);
 

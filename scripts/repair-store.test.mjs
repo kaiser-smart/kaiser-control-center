@@ -113,6 +113,10 @@ const manager = {
   name: "Správce hlášení",
   email: "manager@example.test",
   role: "management",
+  permissions: [
+    { moduleId: "self-repair", action: "view", allowed: true },
+    { moduleId: "self-repair", action: "manage", allowed: true }
+  ],
   active: true
 };
 
@@ -123,6 +127,7 @@ assert.equal(sqlite.prepare('SELECT state FROM repair_queue WHERE case_id=?').ge
 assert.equal((await listFeedbackCases(env,anotherUser)).cases.length,0);
 await assert.rejects(()=>getFeedbackCase(env,anotherUser,result.case.id),e=>e.status===404);
 assert.equal((await getFeedbackCase(env,reporter,result.case.id)).repair.state,'queued');
+await assert.rejects(()=>getFeedbackCase(env,{...manager,permissions:[]},result.case.id),e=>e.status===404);
 assert.equal((await getFeedbackCase(env,manager,result.case.id)).repair.state,'queued');
 const retry=await createUserReportedSelfRepairCase(env,reporter,input,{repair:{dedupeKey:'private-key'}});
 assert.equal(retry.case.id,result.case.id);

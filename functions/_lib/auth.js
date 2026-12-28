@@ -1,8 +1,9 @@
 import { DEFAULT_USERS } from "./default-users.js";
 import { CONTACT_USERS } from "./contact-users.js";
-import { listStoredUsers } from "./users-store.js";
-import { hasPermission, isUserActive } from "../../src/permissions.js";
+import { listStoredUsers, UserStoreError } from "./users-store.js";
+import { canManageUserAccess, hasPermission, isUserActive } from "../../src/permissions.js";
 import { smartConnectorActor } from "./smart-connector-actor.js";
+import { getCoreDatabase } from "./databases.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -75,6 +76,8 @@ export function publicUser(user) {
     managerId: user.managerId,
     managerName: user.managerName,
     createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+    accessScopeVersion: user.accessScopeVersion,
     lastLoginAt: user.lastLoginAt,
     modules: user.modules,
     allowedModules: user.allowedModules,
@@ -110,8 +113,13 @@ function userIdKey(user) {
 
 function mergeUser(baseUser, configuredUser) {
   const mergedUser = { ...baseUser };
+  const authorityFields = new Set(["role", "managerId", "managerName", "department", "position", "active", "status", "permissions", "modules", "allowedModules", "deniedModules"]);
 
   for (const [key, value] of Object.entries(configuredUser || {})) {
+    if (authorityFields.has(key)) {
+      mergedUser[key] = value;
+      continue;
+    }
     if (value === undefined || value === null) {
       continue;
     }
@@ -179,20 +187,23 @@ function mergeConfiguredUsers(configuredUsers) {
 
 export async function getUsers(env, options = {}) {
   const configuredUsers = [];
+  // Live browser and connector authorization must not recover deleted grants
+  // from seed/configuration data when D1 is unavailable.
+  const directoryOptions = { ...options, strict: !isMockEnabled(env) || options.strict === true };
 
   if (env.AUTH_USERS_JSON) {
     try {
       const users = JSON.parse(env.AUTH_USERS_JSON);
       if (Array.isArray(users)) {
         configuredUsers.push(...users);
-      } else if(options.strict) throw new Error("Invalid configured user directory");
+      } else if(directoryOptions.strict) throw new UserStoreError("Adresář uživatelů není dostupný.", 503, "users_unavailable");
     } catch (error) {
-      if(options.strict) throw error;
+      if(directoryOptions.strict) throw new UserStoreError("Adresář uživatelů není dostupný.", 503, "users_unavailable");
       console.error("auth.users_json_invalid", { message: error.message });
     }
   }
 
-  const storedUsers = await listStoredUsers(env, options);
+  const storedUsers = await listStoredUsers(env, directoryOptions);
   return mergeConfiguredUsers([...configuredUsers, ...storedUsers]);
 }
 
@@ -205,7 +216,7 @@ export async function findAllowedUser(env, identifier) {
     return email === normalized || (phone && phone === normalized);
   }) || null;
 
-  return isUserActive(user) ? user : null;
+  return isUserActive(user) ? { ...user, accessScopeVersion: await liveAccessScopeVersion(env, users) } : null;
 }
 
 export function checkRateLimit(key, limit = 8, windowMs = 10 * 60 * 1000) {
@@ -331,24 +342,61 @@ export async function currentUser(env, request, options = {}) {
     return null;
   }
 
-  // Connector requests always re-read the live directory and fail closed. A role
-  // change or disabled user applies immediately, even while the OAuth token lives.
-  const users = await getUsers(env, connectorIdentity ? { ...options, strict: true } : options);
+  // Both entry points re-read the directory; the cookie/token never owns the role.
+  const users = await getUsers(env, { ...options, strict: true });
   const user = users.find((item) => item.id === session.sub);
 
   if (!isUserActive(user)) {
     return null;
   }
 
-  return user;
+  return { ...user, accessScopeVersion: await liveAccessScopeVersion(env, users) };
+}
+
+async function liveAccessScopeVersion(env, users) {
+  const db = getCoreDatabase(env, { required: false });
+  let personnelScope = [];
+  if (db) {
+    try {
+      const result = await db.prepare("SELECT id, user_id, manager_id FROM employee_cards ORDER BY id").all();
+      if (result.success === false || !Array.isArray(result.results)) throw new Error("Personnel scope query did not complete");
+      const directoryIds = new Set(users.map(user => String(user.id || "").toLowerCase()));
+      personnelScope = result.results.filter(row => !directoryIds.has(String(row.user_id || row.id || "").toLowerCase()))
+        .map(row => [row.id, row.user_id, row.manager_id]);
+    } catch (error) {
+      // Older/test installations may have no personnel module yet. Other D1
+      // failures must lock the session, never preserve an unverified team scope.
+      if (!/no such table:\s*employee_cards\b/i.test(String(error.message))) throw new UserStoreError("Rozsah zaměstnaneckých údajů není dostupný.", 503, "employee_scope_unavailable");
+    }
+  }
+  return accessScopeVersion(users, personnelScope);
+}
+
+export async function accessScopeVersion(users, personnelScope = []) {
+  const sortedList = values => Array.isArray(values) ? [...values].sort() : [];
+  const directory = users.map(user => [
+    user.id, user.role, user.active, user.status, user.department, user.managerId,
+    user.companyId, sortedList(user.companyIds), sortedList(user.modules),
+    sortedList(user.allowedModules), sortedList(user.deniedModules),
+    (user.permissions || []).map(p => [p.moduleId, p.action, p.allowed]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+  ]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify([directory, [...personnelScope].sort((a, b) => String(a[0]).localeCompare(String(b[0])))])));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export async function requireAdmin(env, request) {
-  return requireUserPermission(env, request, "*", "*");
+  const access = await requireUserPermission(env, request, "users", "edit");
+  if (!access.response && !canManageUserAccess(access.user)) return { user: access.user, response: json({ error: "Přístupy spravuje pouze Admin." }, 403) };
+  return access;
 }
 
 export async function requireUserPermission(env, request, moduleId, action = "view") {
-  const user = await currentUser(env, request);
+  let user;
+  try { user = await currentUser(env, request); }
+  catch (error) {
+    if (!(error instanceof UserStoreError)) throw error;
+    return { user: null, response: json({ error: "Ověření přístupu není dostupné. Zkuste to znovu." }, 503) };
+  }
 
   if (!user) {
     return { user: null, response: json({ error: "Nepřihlášeno." }, 401) };

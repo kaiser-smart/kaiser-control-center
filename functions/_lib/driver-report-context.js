@@ -2,6 +2,7 @@ import { getUsers, normalizeIdentifier } from "./auth.js";
 import { canCreateDriverPartRequest } from "./driver-part-requests-store.js";
 import { listEmployeeCards } from "./employees-store.js";
 import {
+  canViewDriverAssignedVehicles,
   fleetPayloadUsesMockData,
   fleetVehicleVoiceLabel,
   resolveFleetVehiclesForDriver
@@ -236,10 +237,11 @@ export async function driverReportContextForUser(env, user, options = {}) {
   const permissions = {
     canViewDriverReports: hasPermission(user, DRIVER_REPORT_MODULE_KEY, "view"),
     canCreateDriverReport: canCreateDriverPartRequest(user),
+    canViewAssignedVehicles: canViewDriverAssignedVehicles(user),
     canViewFleet: hasPermission(user, "fleet", "view")
   };
 
-  if (!permissions.canViewDriverReports || !permissions.canCreateDriverReport || !permissions.canViewFleet) {
+  if (!permissions.canViewDriverReports || !permissions.canCreateDriverReport || !permissions.canViewAssignedVehicles) {
     return driverReportContextErrorPayload("FORBIDDEN", "K tomu nemáš oprávnění.", 403, { permissions });
   }
 

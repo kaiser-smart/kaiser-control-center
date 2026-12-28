@@ -1,6 +1,7 @@
 import { getUsers, json, readJson, requireUserPermission } from "../_lib/auth.js";
 import {
   AbsenceRequestStoreError,
+  absenceRequestForNotification,
   createAbsenceRequestRecord,
   listAbsenceRequests
 } from "../_lib/absence-requests-store.js";
@@ -45,7 +46,7 @@ export async function onRequestPost({ request, env }) {
     const users = await getUsers(env);
     const payload = await readJson(request);
     const absenceRequest = await createAbsenceRequestRecord(env, users, user, payload);
-    const notification = await sendAbsenceApprovalRequestNotification(env, absenceRequest);
+    const notification = await sendAbsenceApprovalRequestNotification(env, absenceRequestForNotification(absenceRequest, users));
     return json({ request: absenceRequest, notification, apiStatus: "ready" }, 201);
   } catch (error) {
     return absenceRequestError(error);

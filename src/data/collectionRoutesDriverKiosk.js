@@ -51,6 +51,9 @@ export function collectionRoutesDriverKioskRedirectPath(user, pathname) {
     || path.startsWith("/zamestnanci/")
     || path === "/dovolena-nemoc"
     || path.startsWith("/dovolena-nemoc/")
+    || path === "/opravit"
+    || path === "/pripominky"
+    || path.startsWith("/pripominky/")
     || path === COLLECTION_ROUTES_DRIVER_REPORTS_ROUTE
     ? ""
     : COLLECTION_ROUTES_DRIVER_KIOSK_ROUTE;

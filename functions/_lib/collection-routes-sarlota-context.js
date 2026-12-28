@@ -10,7 +10,7 @@ import { currentSarlotaWeather } from "./sarlota-weather.js";
 import { currentSarlotaNews } from "./sarlota-news.js";
 import { getSarlotaUserMemory } from "./sarlota-user-memory.js";
 import { loadVerifiedTcarsFuelState } from "./tcars-client.js";
-import { hasPermission, isUserActive, normalizeRole, roleLabel } from "../../src/permissions.js";
+import { hasPermission, isSupervisorRole, isUserActive, normalizeRole, roleLabel } from "../../src/permissions.js";
 
 export class CollectionRoutesSarlotaContextError extends Error {
   constructor(message, status = 400, code = "collection_routes_sarlota_context_error") {
@@ -219,20 +219,67 @@ function availabilityByEmployee(items = []) {
   return result;
 }
 
-function safeAbsentDispatchers(users = [], availability = []) {
-  const unavailable = availabilityByEmployee(availability);
-  return users
-    .filter((user) => isUserActive(user) && normalizeRole(user.role) === "dispecer")
-    .map((user) => ({ user, absence: unavailable.get(cleanString(user.id).toLowerCase()) }))
-    .filter((item) => item.absence && item.absence.availability !== "available")
-    .map(({ user, absence }) => ({
-      id: cleanString(user.id),
+function companyIdsForUser(user) {
+  return new Set([user?.companyId, ...(Array.isArray(user?.companyIds) ? user.companyIds : [])]
+    .map(cleanString)
+    .filter(Boolean));
+}
+
+function sharesCompanyScope(actor, candidate) {
+  const actorCompanies = companyIdsForUser(actor);
+  const candidateCompanies = companyIdsForUser(candidate);
+  // Existing accounts without company fields belong to this installation's
+  // directory. A missing scope must not match an explicitly scoped account.
+  if (!actorCompanies.size && !candidateCompanies.size) return true;
+  return [...actorCompanies].some((id) => candidateCompanies.has(id));
+}
+
+function operationalContacts(users, operationalUser) {
+  const actorId = cleanString(operationalUser.id).toLowerCase();
+  const activeUsers = users.filter((item) => isUserActive(item) && cleanString(item.id) && cleanString(item.name));
+  const actor = activeUsers.find((item) => cleanString(item.id).toLowerCase() === actorId);
+  if (!actor) return { users: [], managerId: "", dispatcherIds: new Set() };
+  const scopedUsers = activeUsers.filter((item) => sharesCompanyScope({ ...operationalUser, ...actor }, item));
+  const managerId = cleanString(actor.managerId).toLowerCase();
+  const manager = scopedUsers.find((item) => cleanString(item.id).toLowerCase() === managerId
+    && managerId !== actorId && isSupervisorRole(item));
+  const dispatchers = scopedUsers.filter((item) => normalizeRole(item.role) === "dispecer"
+    && hasPermission(item, "collection-routes", "view")
+    && hasPermission(item, "collection-routes", "manage"));
+  const selected = [actor, ...(manager ? [manager] : []), ...dispatchers];
+  return {
+    users: [...new Map(selected.map((item) => [cleanString(item.id).toLowerCase(), item])).values()],
+    managerId: manager ? cleanString(manager.id).toLowerCase() : "",
+    dispatcherIds: new Set(dispatchers.map((item) => cleanString(item.id).toLowerCase()))
+  };
+}
+
+function operationalAvailability(absence, verified) {
+  if (!verified) return { status: "unknown", label: "Dostupnost neověřena" };
+  if (!absence) return { status: "available", label: "V práci" };
+  if (absence.availability === "vacation") return { status: "vacation", label: "Dovolená" };
+  if (absence.availability === "unavailable") return { status: "unavailable", label: "Mimo pracoviště" };
+  return { status: "unknown", label: "Dostupnost neověřena" };
+}
+
+function operationalDirectory(contacts, actorId, availability, availabilityVerified) {
+  const absencesById = availabilityByEmployee(availability);
+  const manager = contacts.users.find((item) => cleanString(item.id).toLowerCase() === contacts.managerId);
+  return contacts.users.map((user) => {
+    const id = cleanString(user.id);
+    const email = cleanString(user.email);
+    return {
+      id,
       name: cleanString(user.name),
-      status: cleanString(absence.availability || "unavailable"),
-      label: cleanString(absence.label || "Mimo pracoviště")
-    }))
-    .filter((item) => item.id && item.name)
-    .slice(0, 20);
+      workEmail: /@kaiser\.local$/i.test(email) ? "" : email,
+      workPhone: cleanString(user.phone),
+      function: cleanString(user.position) || roleLabel(user.role),
+      manager: id.toLowerCase() === actorId && manager
+        ? { id: cleanString(manager.id), name: cleanString(manager.name) }
+        : null,
+      availability: operationalAvailability(absencesById.get(id.toLowerCase()), availabilityVerified)
+    };
+  }).sort((left, right) => left.name.localeCompare(right.name, "cs"));
 }
 
 function weatherLocationForRoute(detail) {
@@ -332,12 +379,18 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
     );
   }
   const operationalUser = simulationAllowed ? simulatedUser : user;
+  if (!cleanString(operationalUser.id)) {
+    throw new CollectionRoutesSarlotaContextError("Chybí ověřená identita řidiče.", 403, "collection_routes_sarlota_forbidden");
+  }
   const date = dateValue(options.date) || pragueDate();
   const detail = options.detailOverride !== undefined
     ? options.detailOverride
     : await getMyCollectionDailyRoute(env, operationalUser, { scope });
   const users = options.usersOverride !== undefined ? options.usersOverride : await getUsers(env);
-  const userIds = users.map((item) => cleanString(item.id)).filter(Boolean);
+  const actorId = cleanString(operationalUser.id).toLowerCase();
+  const contacts = operationalContacts(users, operationalUser);
+  const userIds = contacts.users.map((item) => cleanString(item.id));
+  const scopedUserIds = new Set(userIds.map((id) => id.toLowerCase()));
   const [vehicleResult, weather, availability, memory, news] = await Promise.all([
     options.vehiclesOverride !== undefined
       ? options.vehiclesOverride
@@ -350,7 +403,9 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
       ),
     options.availabilityOverride !== undefined
       ? options.availabilityOverride
-      : safeLoad(() => listEmployeeAvailabilityForSarlota(env, { date, userIds }), null),
+      : userIds.length
+        ? safeLoad(() => listEmployeeAvailabilityForSarlota(env, { date, userIds }), null)
+        : null,
     options.memoryOverride !== undefined
       ? options.memoryOverride
       : getSarlotaUserMemory(env, operationalUser),
@@ -365,12 +420,22 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
         items: []
       })
   ]);
-  const availabilityRows = Array.isArray(availability) ? availability : [];
-  const availabilityVerified = Array.isArray(availability);
+  const availabilityVerified = userIds.length > 0 && Array.isArray(availability);
+  const availabilityRows = (Array.isArray(availability) ? availability : [])
+    .filter((item) => scopedUserIds.has(cleanString(item.employeeId).toLowerCase()));
   const route = safeRoute(detail, operationalUser);
   const vehicles = safeVehicles(vehicleResult);
-  const directory = sanitizeKaiserDirectoryForSarlota(users, availabilityRows);
-  const crew = safeCrew(detail, directory);
+  const directory = operationalDirectory(contacts, actorId, availabilityRows, availabilityVerified);
+  const dispatchers = directory.filter((item) => contacts.dispatcherIds.has(item.id.toLowerCase()));
+  const absentDispatchersVerified = availabilityVerified && dispatchers.length > 0
+    && dispatchers.every((item) => item.availability.status !== "unknown");
+  const absentDispatchers = absentDispatchersVerified
+    ? dispatchers.filter((item) => item.availability.status !== "available")
+      .map((item) => ({ id: item.id, name: item.name, label: item.availability.label }))
+    : [];
+  // The assigned route may name its crew. Their contacts and HR availability are
+  // not part of the driver's personal directory or voice context.
+  const crew = safeCrew(detail, sanitizeKaiserDirectoryForSarlota(users));
   const vehicle = options.trustTestRouteVehicle === true && scope === "test" && route.vehicleLabel
     ? {
         assigned: true,
@@ -405,7 +470,6 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
   const voiceRoute = voiceSafeRoute(route, vehicle);
   const voiceVehicle = voiceSafeVehicleAssignment(vehicle);
   const actorVariables = userDynamicVariablesForAi(operationalUser);
-  const absentDispatchers = safeAbsentDispatchers(users, availabilityRows);
   const voiceIntro = collectionDailyRouteVoiceIntroState(detail?.run || {}, {
     sessionId: options.tabletTestSessionId
   });
@@ -437,7 +501,7 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
       source: "T-Cars"
     },
     absentDispatchers,
-    absentDispatchersVerified: availabilityVerified,
+    absentDispatchersVerified,
     voiceIntro,
     readiness,
     vehicles,
@@ -447,7 +511,7 @@ export async function buildCollectionRoutesSarlotaContext(env, user, options = {
       summary: ""
     },
     directory,
-    directoryPolicy: "Pouze jméno, pracovní kontakt, funkce, nadřízený a bezpečný stav dostupnosti bez soukromého nebo zdravotního důvodu.",
+    directoryPolicy: "Adresář obsahuje řidiče, jeho ověřeného přímého nadřízeného a aktivní oprávněný dispečink v odpovídajícím firemním rozsahu. Obsahuje pouze pracovní kontakty a ověřený pracovní stav bez termínů nebo soukromých důvodů nepřítomnosti. Neověřená dostupnost je označená jako neznámá. U přidělené osádky se zobrazují pouze jména a pracovní funkce z potvrzené trasy.",
     news: news?.status === "ready" ? news : {
       ok: false,
       status: cleanString(news?.status || "unavailable"),

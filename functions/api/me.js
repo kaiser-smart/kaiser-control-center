@@ -1,7 +1,13 @@
 import { currentUser, json, publicUser, verifySession } from "../_lib/auth.js";
+import { UserStoreError } from "../_lib/users-store.js";
 
 export async function onRequestGet({ request, env }) {
-  const user = await currentUser(env, request);
+  let user;
+  try { user = await currentUser(env, request); }
+  catch (error) {
+    if (!(error instanceof UserStoreError)) throw error;
+    return json({ error: "Ověření přístupu není dostupné. Zkuste to znovu." }, 503);
+  }
 
   if (!user) {
     return json({ error: "Nepřihlášeno." }, 401);

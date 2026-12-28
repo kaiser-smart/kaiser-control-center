@@ -60,6 +60,16 @@ const STATUSES = new Set([
   "canceled"
 ]);
 const NOTIFICATION_DONE_STATUSES = new Set(["sent"]);
+const DRIVER_CREATE_INPUT_FIELDS = [
+  "reportedAt", "defectDescription", "description", "speechText", "defectType",
+  "vehicleId", "vehicle_id", "vehicleName", "vehicle", "vehicleLabel", "vehicleDisplayName",
+  "vehicleInternalNumber", "vehicleType", "vehicleBrand", "brand", "vin",
+  "licensePlate", "spz", "spzManual", "manualSpz", "spzValidated", "spz_validated",
+  "licensePlateUnverified", "licensePlateOverride", "licensePlateOverrideNote", "licensePlateExceptionNote",
+  "vehicleSelectionSource", "vehicle_selection_source", "source",
+  "note", "driverNote", "driver_note", "driverComment", "driver_comment", "additionalNote", "additional_note",
+  "damagePhotoNote"
+];
 
 export const DRIVER_PART_REQUEST_STATUS_LABELS = {
   new_report: "Nové hlášení",
@@ -885,6 +895,27 @@ export async function createDriverPartRequest(env, user, payload = {}) {
     throw new DriverPartRequestsStoreError("Nemáte oprávnění vytvořit hlášení řidiče.", 403, "driver_part_create_forbidden");
   }
 
+  if (!canManageDriverPartRequests(user)) {
+    if (cleanString(payload.driverUserId) && !sameId(payload.driverUserId, user?.id)) {
+      throw new DriverPartRequestsStoreError(
+        "Hlášení můžete vytvořit jen za sebe.", 403, "driver_part_identity_forbidden"
+      );
+    }
+    payload = {
+      // Creation does not grant service workflow management. Status, verified
+      // parts, orders, provider results and prices are derived or set later by
+      // the separately authorized actions, never accepted from this payload.
+      ...Object.fromEntries(DRIVER_CREATE_INPUT_FIELDS
+        .filter((key) => Object.hasOwn(payload, key))
+        .map((key) => [key, payload[key]])),
+      driverUserId: cleanString(user?.id),
+      driverName: cleanString(user?.name),
+      driver: cleanString(user?.name),
+      driverPhone: cleanString(user?.phone),
+      phone: cleanString(user?.phone)
+    };
+  }
+
   const db = database(env, true);
   const rawDescription = cleanString(payload.defectDescription || payload.description || payload.speechText);
   const voiceSource = cleanString(payload.source).startsWith("voice");
@@ -985,6 +1016,13 @@ export async function createDriverPartRequest(env, user, payload = {}) {
     }
 
     vehicle = plateValidation?.vehicle || vehicle;
+  }
+
+  if (!canManageDriverPartRequests(user) && explicitVehicleId &&
+      ![vehicle?.id, vehicle?.vehicleId, vehicle?.tcarsVehicleId].some(id => sameId(id, explicitVehicleId))) {
+    throw new DriverPartRequestsStoreError(
+      "Vozidlo neodpovídá ověřenému přiřazení.", 403, "driver_part_vehicle_forbidden"
+    );
   }
 
   const trustedKsoVehicleSelection = driverPartRequestHasTrustedKsoVehicleSelection(payload, explicitVehicleId);

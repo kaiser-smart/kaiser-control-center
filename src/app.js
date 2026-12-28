@@ -9,6 +9,7 @@ import { vehicleTrackingSvgIconSource } from "./data/vehicleTracking.js";
 import { SmartIcon, ModuleIcon } from "./components/icons/SmartIcon.js";
 import { applyMobileWorkspace, revealMobileTarget } from "./mobileWorkspace.js";
 import { createSessionGuard } from "./data/sessionGuard.js";
+import { createEmployeeHomeSummary } from "./components/EmployeeHomeSummary.js";
 import { mountForpsiAdmin, forpsiDirtyTarget, saveForpsiDraft, discardForpsiDraft } from "./components/ForpsiAdminPanel.js";
 import { mountForpsiMail } from "./components/ForpsiMailPanel.js";
 import { forpsiComposerDirtyTarget, saveForpsiComposer, discardForpsiComposer } from "./components/ForpsiComposer.js";
@@ -161,7 +162,6 @@ import {
   absenceSummary,
   absenceStatusLabel,
   absenceTypeLabel,
-  approvalAbsenceRequests,
   canApproveAbsence,
   canCancelAbsence,
   canSeeAllAbsences,
@@ -178,7 +178,6 @@ import {
   monthlyAbsenceReportToCsv,
   monthlyAbsenceTotals,
   normalizeAbsenceSettings,
-  ownAbsenceRequests,
   requestOverlapsDate,
   requestOverlapsMonth,
   saveAbsenceState,
@@ -186,6 +185,10 @@ import {
   toIsoDate,
   visibleAbsenceRequests
 } from "./data/absence.js";
+import {
+  INBOX_LIMIT, assignedToMe, awaitingDecision, canBrowseTeam, createAbsenceInbox, decisionText, personalRequest
+} from "./components/AbsenceInbox.js";
+import { createAbsenceRequestsView } from "./components/AbsenceRequests.js";
 import {
   MEDICAL_EXAM_CATEGORY_OPTIONS,
   MEDICAL_EXAM_RULES,
@@ -208,6 +211,9 @@ import {
 import {
   ACTIONS,
   ROLE_DEFINITIONS,
+  canManageUserAccess,
+  getRoleAccessSummary,
+  isSupervisorRole,
   canViewModule,
   filterModulesByUser,
   hasPermission,
@@ -217,6 +223,7 @@ import {
   roleLabel
 } from "./permissions.js";
 import {
+  accessUserPatchPayload,
   loadAccessState,
   makePermissionsFromMatrix,
   mergeAccessUsers,
@@ -932,6 +939,9 @@ let authState = {
   mockCode: false
 };
 
+let sessionDataEpoch = 0;
+const employeeHomeSummary = createEmployeeHomeSummary({ request: apiJson, onChange: () => render(), href: routeHref });
+
 const sessionGuard = createSessionGuard({
   root: app,
   getUser: () => authState.user,
@@ -945,6 +955,8 @@ const sessionGuard = createSessionGuard({
     window.location.replace(routeHref("/"));
   },
   onUserChanged: () => {
+    sessionDataEpoch += 1;
+    clearSensitiveHrState();
     authState.user = null;
     window.location.reload();
   }
@@ -1440,6 +1452,7 @@ const absenceUiState = {
   departmentFilter: "",
   problemOnly: false,
   monthFilter: currentMonthKey(),
+  requestView: null,
   detailRequestId: "",
   actionLoadingId: "",
   rejectRequestId: "",
@@ -1457,13 +1470,16 @@ const absenceApiState = {
   requests: [],
   loaded: false,
   loading: false,
-  pendingRequests: [],
-  pendingLoaded: false,
-  pendingLoading: false,
   error: "",
   apiStatus: "waiting",
   loadedAt: ""
 };
+const absenceInbox = createAbsenceInbox({ request: apiJson, onChange: () => render() });
+const absenceRequestsView = createAbsenceRequestsView({
+  escapeHtml, durationLabel: absenceDurationLabel, timeLabel: absenceTimeRangeLabel,
+  detailHref: absenceDetailHref, queueNotice: absenceQueueNotice,
+  route: tab => routeHref(absenceRouteForTab(tab))
+});
 const moduleRulesState = {
   moduleKey: "absence",
   rules: [],
@@ -2114,6 +2130,8 @@ const employeeCardState = {
   addMessage: ""
 };
 
+const initialEmployeeCardState = JSON.parse(JSON.stringify(employeeCardState));
+
 const fleetImportPreviewState = {
   loading: false,
   preview: null,
@@ -2437,9 +2455,9 @@ function visibleModules(user) {
 }
 
 function menuModules(user) {
-  const items = visibleModules(user);
+  const items = visibleModules(user).filter((item) => !collectionRoutesDriverKioskRedirectPath(user, item.route));
 
-  if (canViewModule(user, feedbackMenuItem.id)) {
+  if (canViewModule(user, feedbackMenuItem.id) && !collectionRoutesDriverKioskRedirectPath(user, feedbackMenuItem.route)) {
     return [...items, feedbackMenuItem];
   }
 
@@ -4320,7 +4338,12 @@ function moduleEventLogApiState(apiStatus = "", loaded = false, error = "") {
   return "čeká na ověření";
 }
 
+function canViewModuleOperations(user = currentUser()) {
+  return Boolean(user) && !["ridic", "pracovnik"].includes(normalizeRole(user.role));
+}
+
 function moduleEventLogBlock(config = {}) {
+  if (!canViewModuleOperations()) return "";
   const safeKey = moduleEventLogSafeKey(config.moduleKey);
   const moduleName = config.moduleName || "Modul";
   const statuses = Array.isArray(config.statuses) && config.statuses.length
@@ -5142,6 +5165,7 @@ function moduleEventLogForModule(moduleItem, options = {}) {
 }
 
 function genericModuleSettingsSection(moduleItem) {
+  if (!canViewModuleOperations()) return "";
   return `
     <section class="module-settings-panel" aria-labelledby="module-settings-${escapeHtml(moduleEventLogSafeKey(moduleItem?.id))}">
       <div class="module-settings-panel__head">
@@ -5187,7 +5211,7 @@ function optionList(options, selected, emptyLabel = "Vše") {
 
 function userBar(user) {
   const reportHref = `/opravit?page=${encodeURIComponent(window.location.pathname)}`;
-  const reportLink = hasPermission(user, "feedback", "create")
+  const reportLink = hasPermission(user, "feedback", "create") && !collectionRoutesDriverKioskRedirectPath(user, "/opravit")
     ? `<a class="user-bar__report" href="${escapeHtml(routeHref(reportHref))}" data-link>Opravit</a>`
     : "";
 
@@ -5404,6 +5428,7 @@ function comparableUser(user) {
     phone: String(user.phone || "").trim(),
     role,
     department: String(user.department || "").trim(),
+    managerId: String(user.managerId || "").trim(),
     active,
     permissions: comparablePermissions(permissions, role)
   };
@@ -5536,17 +5561,31 @@ function employeeNameLink(employeeId, employeeName) {
 }
 
 function canEditEmployeeCards(user = currentUser()) {
-  const role = normalizeRole(user?.role);
-  return isFullAccessRole(user) || role === "kancelar";
+  return hasPermission(user, "absence", "edit") && ["admin", "management", "kancelar"].includes(normalizeRole(user?.role));
 }
 
 function canSeeEmployeeInternalNote(user = currentUser()) {
-  const role = normalizeRole(user?.role);
-  return isFullAccessRole(user) || role === "kancelar";
+  return hasPermission(user, "absence", "view") && ["admin", "management", "kancelar"].includes(normalizeRole(user?.role));
+}
+
+function canViewEmployeePrivateDetails(employee = employeeCardState.employee, user = currentUser()) {
+  if (!employee || !hasPermission(user, "absence", "view")) return false;
+  if (typeof employee.access?.canViewPrivateDetails === "boolean") return employee.access.canViewPrivateDetails;
+  return employee.id === user?.id || ["admin", "management", "kancelar"].includes(normalizeRole(user?.role));
+}
+
+function canViewEmployeeDocuments(employee = employeeCardState.employee, user = currentUser()) {
+  return canViewEmployeePrivateDetails(employee, user) && employee?.access?.canViewDocuments !== false;
+}
+
+function canViewEmployeeMedicalExam(employee = employeeCardState.employee, user = currentUser()) {
+  if (!employee || !hasPermission(user, "absence", "view")) return false;
+  if (typeof employee.access?.canViewMedicalExam === "boolean") return employee.access.canViewMedicalExam;
+  return employee.id === user?.id || ["admin", "management"].includes(normalizeRole(user?.role));
 }
 
 function canManageEmployeeMedicalExams(user = currentUser()) {
-  return isFullAccessRole(user);
+  return hasPermission(user, "absence", "edit") && ["admin", "management"].includes(normalizeRole(user?.role));
 }
 
 function currentEmployeeCardId() {
@@ -5578,19 +5617,16 @@ function normalizeAbsenceEmployeeOption(employee) {
     role: employee?.role || "",
     department: employee?.department || "",
     team: employee?.team || employee?.department || "",
+    managerId: employee?.managerId || "",
+    userId: employee?.userId || "",
+    isHrOnly: employee?.isHrOnly === true,
+    access: employee?.access || null,
     employmentStatus: employee?.employmentStatus || "active"
   };
 }
 
 function absenceSelectableEmployees(user = currentUser()) {
   const employees = new Map();
-
-  absenceEmployeeOptions(absenceState, user).forEach((employee) => {
-    const normalized = normalizeAbsenceEmployeeOption(employee);
-    if (normalized) {
-      employees.set(normalized.id, normalized);
-    }
-  });
 
   employeeCardState.employees.forEach((employee) => {
     const normalized = normalizeAbsenceEmployeeOption(employee);
@@ -5603,16 +5639,17 @@ function absenceSelectableEmployees(user = currentUser()) {
 }
 
 function employeeManagerOptions(employee, selectedId) {
-  const targetId = String(employee?.id || "").trim().toLowerCase();
+  const targetId = String(employee?.userId || employee?.id || "").trim().toLowerCase();
   const options = employeeCardState.employees.filter((item) => (
-    String(item.id || "").trim().toLowerCase() !== targetId &&
-    item.employmentStatus !== "inactive"
+    String(item.userId || "").trim().toLowerCase() !== targetId &&
+    item.hasLogin === true && item.userId && isSupervisorRole(item) && item.employmentStatus !== "inactive"
   ));
 
   return [
     `<option value="" ${!selectedId ? "selected" : ""}>Bez nadřízeného</option>`,
+    ...(selectedId && !options.some((item) => item.userId === selectedId) ? [`<option value="${escapeHtml(selectedId)}" selected>${escapeHtml(employee?.managerName || "Aktuální nadřízený")}</option>`] : []),
     ...options.map((item) => `
-      <option value="${escapeHtml(item.id)}" ${item.id === selectedId ? "selected" : ""}>
+      <option value="${escapeHtml(item.userId)}" ${item.userId === selectedId ? "selected" : ""}>
         ${escapeHtml(employeeFullName(item))}
       </option>
     `)
@@ -5755,7 +5792,7 @@ function employeeCardFormData(form) {
   const used = Number(employeeCardFormValue(form, "vacationUsedDays") || 0);
   const pending = Number(employeeCardFormValue(form, "vacationPendingDays") || 0);
   const managerId = employeeCardFormValue(form, "managerId");
-  const manager = managerId ? employeeCardState.employees.find((item) => item.id === managerId) : null;
+  const manager = managerId ? employeeCardState.employees.find((item) => item.userId === managerId) : null;
   const hrProfile = form.querySelector("[data-employee-hr-profile-fields]")
     ? employeeHrProfileFormData(form)
     : null;
@@ -5772,7 +5809,9 @@ function employeeCardFormData(form) {
     address: employeeCardFormValue(form, "address").trim() || employeeResidenceAddress(source),
     workplace: employeeCardFormValue(form, "workplace").trim(),
     managerId,
-    managerName: managerId ? employeeFullName(manager) : "",
+    managerName: managerId === String(source.managerId || "")
+      ? String(source.managerName || "")
+      : managerId ? employeeFullName(manager) : "",
     employmentStatus: employeeCardFormValue(form, "employmentStatus") || "active",
     startDate: employeeCardFormValue(form, "startDate"),
     employmentType: employeeCardFormValue(form, "employmentType").trim(),
@@ -6012,11 +6051,12 @@ function accessUserFormData(form, options = {}) {
     email: form.elements.email.value.trim(),
     phone: form.elements.phone.value.trim(),
     role,
+    managerId: String(form.elements.managerId?.value || "").trim(),
     department: form.elements.department.value.trim(),
     position: sourceUser.position || "",
     active,
     status: active ? "active" : "disabled",
-    permissions: options.permissions || permissionsFromMatrix(form, "userperm", role),
+    permissions: options.permissions || sourceUser.permissions || [],
     createdAt: sourceUser.createdAt || now,
     updatedAt: now,
     lastLoginAt: sourceUser.lastLoginAt || null
@@ -6375,7 +6415,7 @@ function statusPill(user) {
 }
 
 function canEditManagers() {
-  return isFullAccessRole(currentUser());
+  return canManageUserAccess(currentUser());
 }
 
 function managerLabel(user, users) {
@@ -6393,6 +6433,7 @@ function managerSelectOptions(targetUser, users) {
   const selectedManagerId = String(targetUser?.managerId || "");
   const targetUserId = String(targetUser?.id || "").trim().toLowerCase();
   const options = users.filter((user) => (
+    isSupervisorRole(user) &&
     user.active !== false &&
     String(user.status || "active").toLowerCase() !== "disabled" &&
     String(user.id || "").trim().toLowerCase() !== targetUserId
@@ -6400,6 +6441,7 @@ function managerSelectOptions(targetUser, users) {
 
   return [
     `<option value="" ${!selectedManagerId ? "selected" : ""}>Bez nadřízeného</option>`,
+    ...(selectedManagerId && !options.some((item) => item.id === selectedManagerId) ? [`<option value="${escapeHtml(selectedManagerId)}" selected>${escapeHtml(targetUser?.managerName || "Aktuální nadřízený")}</option>`] : []),
     ...options.map((user) => {
       const selected = String(user.id || "") === selectedManagerId ? "selected" : "";
       return `<option value="${escapeHtml(user.id)}" ${selected}>${escapeHtml(user.name || user.email || "Bez jména")}</option>`;
@@ -6651,150 +6693,86 @@ function currentAccessUserFormFor(userId) {
   return String(form.dataset.userId || "").trim().toLowerCase() === normalizedId ? form : null;
 }
 
+function renderAccessUserDraft(draft, focusName = "") {
+  render();
+  const form = currentAccessUserFormFor(draft.id);
+  if (!form || !canEditAccessUsers()) return;
+  for (const name of ["name", "email", "phone", "role", "managerId", "department"]) {
+    const field = form.elements.namedItem(name);
+    if (field) field.value = String(draft[name] || "");
+  }
+  if (form.elements.active) form.elements.active.checked = draft.active !== false;
+  const summary = form.querySelector(".access-role-summary");
+  if (summary) summary.outerHTML = roleAccessSummary(draft.role);
+  if (focusName) {
+    revealMobileTarget(form);
+    form.elements.namedItem(focusName)?.focus({ preventScroll: true });
+  }
+}
+
+function roleAccessSummary(role) {
+  const summary = getRoleAccessSummary(role);
+  return `<dl class="access-role-summary">
+    <div><dt>${SmartIcon("access-view")}<span>Uvidí</span></dt><dd>${escapeHtml(summary.sees)}</dd></div>
+    <div><dt>${SmartIcon("access-action")}<span>Může</span></dt><dd>${escapeHtml(summary.can)}</dd></div>
+    <div><dt>${SmartIcon("access-approve")}<span>Schvaluje</span></dt><dd>${escapeHtml(summary.approves)}</dd></div>
+  </dl>`;
+}
+
 function accessUserForm(user, canEditUsers) {
   if (!user) {
-    return `
-      <section class="users-panel access-editor">
-        <h2>Detail uživatele</h2>
-        <p>Zatím tu není žádný uživatel. Přidejte prvního uživatele a nastavte mu roli.</p>
-      </section>
-    `;
+    return '<section class="users-panel access-editor"><h2>Detail uživatele</h2><p>Přidejte uživatele a vyberte jeho pracovní roli a přímého nadřízeného.</p></section>';
   }
-
-  const effectivePermissions = user.permissions?.length ? user.permissions : userDefaultPermissions(user.role);
   const disabled = canEditUsers ? "" : "disabled";
-  const activeChecked = user.active !== false ? "checked" : "";
-  const roleHasFullAccess = isFullAccessRole({ role: user.role, active: true });
-
+  const hasRestrictions = user.permissions?.some((permission) => permission.allowed === false) || user.deniedModules?.length || user.modules?.length;
   return `
     <section class="users-panel access-editor" id="access-user-editor" aria-labelledby="access-user-title">
-      <div class="users-panel__head">
-        <div>
-          <h2 id="access-user-title">Detail / editace uživatele</h2>
-          <p>Individuální oprávnění uživatele mají přednost před výchozí rolí.</p>
-        </div>
-      </div>
-
+      <div class="users-panel__head"><div>
+        <h2 id="access-user-title">Přístup uživatele</h2>
+        <p id="access-user-help">Vyberte jednu pracovní roli a jednoho přímého nadřízeného. Přístupy mění pouze Admin.</p>
+      </div></div>
       <form class="access-form" data-access-user-form data-user-id="${escapeHtml(user.id)}">
-        <div class="access-form-grid">
-          <label>
-            <span>Jméno</span>
-            <input name="name" value="${escapeHtml(user.name)}" ${disabled} required />
-          </label>
-          <label>
-            <span>E-mail</span>
-            <input name="email" type="email" value="${escapeHtml(user.email)}" ${disabled} />
-          </label>
-          <label>
-            <span>Telefon</span>
-            <input name="phone" value="${escapeHtml(user.phone)}" ${disabled} />
-          </label>
-          <label>
-            <span>Role</span>
-            <select name="role" data-access-user-role ${disabled}>
-              ${roleOptions(user.role)}
-            </select>
-          </label>
-          <label>
-            <span>Oddělení</span>
-            <input name="department" value="${escapeHtml(user.department)}" ${disabled} />
-          </label>
-          <label class="access-switch">
-            <input name="active" type="checkbox" ${activeChecked} ${disabled} />
-            <span>Aktivní uživatel</span>
-          </label>
-        </div>
-
-        ${roleHasFullAccess ? `
-          <p class="permissions-note">Tato role má v testovacím režimu vždy plný přístup. Checkboxy jsou předvyplněné naplno.</p>
-        ` : ""}
-
-        <h3 class="access-subtitle">Oprávnění podle modulů</h3>
-        ${permissionsMatrixTable({
-          namePrefix: "userperm",
-          permissions: effectivePermissions,
-          roleId: user.role,
-          disabled: !canEditUsers
-        })}
-
+        <fieldset class="access-form-section">
+          <legend>Kontaktní údaje</legend>
+          <div class="access-form-grid">
+            <label><span>Jméno</span><input name="name" autocomplete="name" value="${escapeHtml(user.name)}" ${disabled} required /></label>
+            <label><span>E-mail</span><input name="email" type="email" autocomplete="email" value="${escapeHtml(user.email)}" ${disabled} aria-describedby="access-contact-help" /></label>
+            <label><span>Telefon</span><input name="phone" type="tel" autocomplete="tel" value="${escapeHtml(user.phone)}" ${disabled} aria-describedby="access-contact-help" /></label>
+          </div>
+          <p class="access-form-help" id="access-contact-help">Pro přihlášení vyplňte alespoň e-mail nebo telefon.</p>
+        </fieldset>
+        <fieldset class="access-form-section access-form-section--permissions">
+          <legend>Pracovní zařazení a přístup</legend>
+          <div class="access-form-grid">
+            <label><span class="access-field-label">${SmartIcon("users")}Pracovní role</span><select name="role" data-access-user-role ${disabled} aria-describedby="access-user-help">${roleOptions(user.role)}</select></label>
+            <label><span class="access-field-label">${SmartIcon("team")}Přímý nadřízený</span><select name="managerId" ${disabled} aria-describedby="access-user-help">${managerSelectOptions(user, allAccessUsers())}</select></label>
+            <label><span>Oddělení</span><input name="department" value="${escapeHtml(user.department)}" ${disabled} /></label>
+          </div>
+          <div class="access-role-preview" aria-live="polite" aria-atomic="true">
+            <h3>Co tato role umožňuje</h3>
+            ${roleAccessSummary(user.role)}
+          </div>
+          ${hasRestrictions ? '<p class="permissions-note access-restrictions-note">Účet má navíc uložená omezení. Změna role je zachová.</p>' : ""}
+          <label class="access-switch"><input name="active" type="checkbox" ${user.active !== false ? "checked" : ""} ${disabled} /><span>Povolené přihlášení</span></label>
+        </fieldset>
         <div class="access-form-actions">
-          ${canEditUsers ? `
-            <button class="primary-action" type="submit">Uložit uživatele</button>
-            <button class="secondary-link" type="button" data-access-reset-user-permissions="${escapeHtml(user.id)}">
-              Použít výchozí práva role
-            </button>
-          ` : '<p class="permissions-note">Máte pouze čtení správy uživatelů.</p>'}
+          ${canEditUsers ? '<button class="primary-action" type="submit">Uložit uživatele</button>' : '<p class="permissions-note">Přístupy může měnit pouze Admin.</p>'}
         </div>
         ${accessInlineNotice("user")}
       </form>
-    </section>
-  `;
+    </section>`;
 }
 
-function rolesManagementSection(canManageRoles) {
-  const roles = orderedAccessRoles();
-  const selectedRole = selectedAccessRole();
-  const rolePermissions = selectedRole?.defaultPermissions || [];
-  const roleHasFullAccess = isFullAccessRole({ role: selectedRole?.id, active: true });
-
-  return `
-    <section class="users-panel permissions-panel access-roles" aria-labelledby="access-roles-title">
-      <div class="users-panel__head">
-        <div>
-          <h2 id="access-roles-title">Role a oprávnění</h2>
-          <p>Výchozí práva role se použijí při výběru role u uživatele. Uživatel je může mít následně ručně upravená.</p>
-        </div>
-      </div>
-
+function rolesManagementSection() {
+  return `<section class="users-panel access-roles" aria-labelledby="access-roles-title" data-access-role-catalog>
+    <div class="users-panel__head"><div><h2 id="access-roles-title">Přehled pracovních rolí</h2><p>Každá role má pevná pravidla. Nadřízený získá přehled svých přímých podřízených podle své role.</p></div></div>
+    <details class="access-role-catalog">
+      <summary>${SmartIcon("users")}<span>Porovnat všechny role <small>(${ROLE_DEFINITIONS.length})</small></span><span class="access-role-catalog__arrow" aria-hidden="true">${SmartIcon("chevron-down")}</span></summary>
       <div class="access-roles-grid">
-        ${roles.map((role) => `
-          <button
-            class="role-card ${role.id === selectedRole?.id ? "role-card--active" : ""}"
-            type="button"
-            data-access-edit-role="${escapeHtml(role.id)}"
-          >
-            <span>${escapeHtml(role.label || roleLabel(role.id))}</span>
-            <strong>${escapeHtml(role.description || "")}</strong>
-          </button>
-        `).join("")}
+        ${ROLE_DEFINITIONS.map((role) => `<article class="access-role-card"><h3>${escapeHtml(roleLabel(role.id))}</h3>${roleAccessSummary(role.id)}</article>`).join("")}
       </div>
-
-      ${selectedRole ? `
-        <form class="access-form access-role-form" data-access-role-form data-role-id="${escapeHtml(selectedRole.id)}">
-          <div class="access-form-grid access-form-grid--role">
-            <label>
-              <span>Role</span>
-              <input value="${escapeHtml(selectedRole.label || roleLabel(selectedRole.id))}" disabled />
-            </label>
-            <label>
-              <span>Popis role</span>
-              <input name="description" value="${escapeHtml(selectedRole.description || "")}" ${canManageRoles ? "" : "disabled"} />
-            </label>
-          </div>
-
-          ${roleHasFullAccess ? `
-            <p class="permissions-note">Admin a Management mají v testovacím režimu vždy všechna práva. Tuto plnou roli nejde omylem omezit.</p>
-          ` : ""}
-
-          ${permissionsMatrixTable({
-            namePrefix: "roleperm",
-            permissions: rolePermissions,
-            roleId: selectedRole.id,
-            disabled: !canManageRoles || roleHasFullAccess
-          })}
-
-          <div class="access-form-actions">
-            ${canManageRoles && !roleHasFullAccess ? `
-              <button class="primary-action" type="submit">Uložit výchozí oprávnění role</button>
-            ` : roleHasFullAccess
-              ? '<p class="permissions-note">Plnou roli v testovacím režimu nejde omezit.</p>'
-              : '<p class="permissions-note">Výchozí oprávnění role může měnit pouze uživatel s právem spravovat uživatele.</p>'}
-          </div>
-          ${accessInlineNotice("role")}
-        </form>
-      ` : ""}
-    </section>
-  `;
+    </details>
+  </section>`;
 }
 
 function loadingPage() {
@@ -7314,6 +7292,7 @@ function launcherModules(user) {
 }
 
 function homePage(user) {
+  employeeHomeSummary.ensure(user);
   const items = launcherModules(user);
   const primaryIds = new Set(items.map(item => item.id));
   const moreItems = menuModules(user).filter(item => !primaryIds.has(item.id) && item.active !== false && !item.disabled);
@@ -7324,6 +7303,7 @@ function homePage(user) {
       <section class="module-launcher" aria-labelledby="module-launcher-title">
         <label class="module-launcher-search"><span>Globální vyhledávání</span><input type="search" data-module-search aria-label="Globální vyhledávání" placeholder="Hledat v celé aplikaci…" maxlength="100" enterkeyhint="search" autocomplete="off" value="${escapeHtml(moduleLauncherQuery)}" /></label>
         <section data-global-search-results aria-label="Výsledky globálního vyhledávání">${globalSearchHtml(user)}</section>
+        ${employeeHomeSummary.markup(user)}
         <h1 id="module-launcher-title" ${moduleLauncherQuery.trim() ? "hidden" : ""}>Moduly</h1>
         <div class="module-launcher-grid" ${moduleLauncherQuery.trim() ? "hidden" : ""}>
           ${items.map(item => `<a class="module-launcher-card" href="${routeHref(item.route)}" data-link data-launcher-module>
@@ -7405,8 +7385,7 @@ function usersManagementSection() {
   const user = currentUser();
   const users = allAccessUsers();
   const selectedUser = selectedAccessUser(users);
-  const canEditUsers = hasPermission(user, "users", "edit") || hasPermission(user, "users", "manage");
-  const canManageRoles = hasPermission(user, "users", "manage");
+  const canEditUsers = canManageUserAccess(user);
   const canEditManagerColumn = canEditManagers();
   const searchQuery = accessUsersSearchState.query;
   const normalizedSearchQuery = normalizeAccessSearchText(searchQuery);
@@ -7418,7 +7397,7 @@ function usersManagementSection() {
         const matchesSearch = userMatchesAccessSearch(user, users, normalizedSearchQuery);
         return `
         <tr
-          class="${String(user.id) === String(selectedUser?.id) ? "users-table__row--selected" : ""}"
+          class="${canEditUsers && String(user.id) === String(selectedUser?.id) ? "users-table__row--selected" : ""}"
           data-access-user-row
           data-user-search="${escapeHtml(accessUserSearchText(user, users))}"
           ${matchesSearch ? "" : "hidden"}
@@ -7431,14 +7410,14 @@ function usersManagementSection() {
           <td data-label="Poslední přihlášení">${formatDateTime(user.lastLoginAt)}</td>
           <td data-label="Akce">
             <div class="users-actions">
-              <button
+              ${canEditUsers ? `<button
                 class="secondary-link secondary-link--compact"
                 type="button"
                 data-access-edit-user="${escapeHtml(user.id)}"
                 ${String(user.id) === String(selectedUser?.id) ? 'aria-current="true"' : ""}
               >
                 ${String(user.id) === String(selectedUser?.id) ? "Vybráno" : "Upravit"}
-              </button>
+              </button>` : "—"}
               ${canEditUsers ? (
                 user.active === false
                   ? `<button class="text-action text-action--compact" type="button" data-access-enable-user="${escapeHtml(user.id)}">Zapnout</button>`
@@ -7468,8 +7447,8 @@ function usersManagementSection() {
     <section class="users-panel" aria-labelledby="users-title" data-access-users-panel>
       <div class="users-panel__head">
         <div>
-          <h2 id="users-title">Přehled uživatelů</h2>
-          <p>Vidíte role, stav účtu a možnost upravit konkrétní oprávnění. Změny se ukládají do centrální správy uživatelů.</p>
+          <h2 id="users-title">Seznam uživatelů</h2>
+          <p>Pracovní role, přímý nadřízený a povolené přihlášení. Nastavení platí i v propojené zaměstnanecké kartě.</p>
         </div>
         ${canEditUsers ? '<button class="primary-action" type="button" data-access-new-user>Přidat uživatele</button>' : ""}
       </div>
@@ -7503,8 +7482,8 @@ function usersManagementSection() {
         </table>
       </div>
     </section>
-    ${accessUserForm(selectedUser, canEditUsers)}
-    ${rolesManagementSection(canManageRoles)}
+    ${canEditUsers ? accessUserForm(selectedUser, true) : ""}
+    ${canEditUsers ? rolesManagementSection() : ""}
   `;
 }
 
@@ -7729,7 +7708,7 @@ function formatAbsenceDays(value) {
     return `${formatted} dny`;
   }
 
-  return `${formatted} dne`;
+  return `${formatted} ${Number.isInteger(days) ? "dní" : "dne"}`;
 }
 
 function formatAbsenceHours(value) {
@@ -8223,6 +8202,7 @@ function quickAbsenceRecentCard(request) {
       <div>
         <strong>${escapeHtml(normalized.typeLabel || "Žádost")}</strong>
         <span>${escapeHtml(normalized.statusLabel || "")}</span>
+        ${awaitingDecision(normalized) ? `<small>${escapeHtml(decisionText(normalized, currentUser()))}</small>` : ""}
       </div>
       <small>${escapeHtml(absenceTermLabel(normalized))}</small>
     </article>
@@ -8295,8 +8275,12 @@ function canUseAbsenceTab(user, tabId) {
     return hasPermission(user, "absence", "export");
   }
 
+  if (tabId === "rules-automation") {
+    return canViewModuleOperations(user);
+  }
+
   if (tabId === "settings") {
-    return hasPermission(user, "absence", "manage");
+    return canViewModuleOperations(user) && hasPermission(user, "absence", "manage");
   }
 
   return true;
@@ -8504,7 +8488,7 @@ function absenceOperationRisk(availability) {
 }
 
 function absenceDataStatus() {
-  if (absenceApiState.loading || absenceApiState.pendingLoading || employeeCardState.employeesLoading) {
+  if (absenceApiState.loading || employeeCardState.employeesLoading) {
     return { label: "Načítám", tone: "waiting", detail: "Načítám přehled dovolených a nemocí…" };
   }
 
@@ -8613,12 +8597,12 @@ function absenceFilterPanel(user, mode = "calendar") {
           </select>
         </label>
       ` : ""}
-      <label>
+      ${mode === "own" ? "" : `<label>
         <span>Zaměstnanec</span>
         <select name="employeeId" data-absence-filter>
           ${optionList(employeeOptions, absenceUiState.employeeFilter)}
         </select>
-      </label>
+      </label>`}
       ${mode === "dashboard" ? `
         <label>
           <span>Oddělení / role</span>
@@ -8636,174 +8620,125 @@ function absenceFilterPanel(user, mode = "calendar") {
   `;
 }
 
+function absenceQueueNotice(queue) {
+  if (queue.status === "loading") return '<p class="absence-empty" role="status">Načítám žádosti…</p>';
+  if (queue.status === "error") return `<p class="absence-empty" role="alert">Žádosti se nepodařilo načíst.
+    <button class="secondary-link" type="button" data-absence-refresh>Zkusit znovu</button></p>`;
+  return "";
+}
+
+function absenceInboxSummary(user, inbox, activeTab) {
+  const { own, approvals } = inbox;
+  const waiting = own.rows.filter(awaitingDecision);
+  const assigned = approvals?.rows.filter(item => assignedToMe(item, user)) || [];
+  const otherCount = (approvals?.rows.length || 0) - assigned.length;
+  const card = (name, queue, title, count, note, icon, href, active) => {
+    const ready = queue.status === "ready";
+    const hint = ready ? note : queue.status === "loading" ? "Načítám…" : "Nepodařilo se načíst";
+    return `<a class="absence-inbox-card" data-absence-queue="${name}" href="${escapeHtml(href)}" data-link
+      ${active ? 'aria-current="page"' : ""}>
+      <span class="employee-home-summary__icon">${SmartIcon(icon)}</span>
+      <span class="employee-home-summary__content">
+        <strong>${title}</strong>
+        <span class="employee-home-summary__status">${escapeHtml(hint)}</span>
+        ${ready && queue.limited ? `<small>${name === "own" ? "Z posledních" : "Z prvních"} ${INBOX_LIMIT} žádostí</small>` : ""}
+      </span>
+      <strong class="absence-inbox-count" data-count="${ready ? count : ""}">${ready ? count : "–"}</strong>
+      <span class="employee-home-summary__arrow">${SmartIcon("chevron-right")}</span>
+    </a>`;
+  };
+  const directNote = assigned.length
+    ? "Rozhodujete vy"
+    : approvals?.limited ? "V načtených žádostech vám nic není přiděleno"
+      : otherCount ? "Nemáte přidělené žádosti" : "Nemáte co schvalovat";
+  const ownNote = waiting.length
+    ? (waiting.every(item => item.managerName && item.managerName === waiting[0].managerName)
+      ? `Schvaluje ${waiting[0].managerName}` : "Čekáte na rozhodnutí")
+    : own.limited ? "Mezi načtenými žádná nečeká" : "Žádná vaše žádost nečeká";
+  return `<section class="absence-inbox" aria-label="Čekající žádosti" aria-live="polite">
+    <div class="employee-home-summary__grid">
+      ${approvals ? card("assigned", approvals, "Žádosti, které mám schválit", assigned.length,
+        otherCount ? `${directNote} · Můžete rozhodnout i o dalších žádostech (${otherCount})` : directNote,
+        "access-approve", routeHref(absenceRouteForTab("approval")), activeTab === "approval") : ""}
+      ${card("own", own, "Moje žádosti čekající na schválení", waiting.length, ownNote, "calendar",
+        routeHref(absenceRouteForTab("my") + "?stav=ceka"), activeTab === "my" && absenceListScope(user) === "waiting")}
+    </div>
+    <div class="absence-inbox-meta"><span>Čekající žádosti za všechna období</span>
+      <button class="text-action" type="button" data-absence-refresh>Obnovit</button>
+    </div>
+  </section>`;
+}
+
+function absenceListScope(user) {
+  const params = new URLSearchParams(location.search);
+  if (["zamestnanci", "tym"].includes(params.get("prehled")) && canBrowseTeam(user)) return "team";
+  return params.get("stav") === "ceka" ? "waiting" : "own";
+}
+
+function absenceDetailHref(id) {
+  const url = new URL(location.href);
+  url.searchParams.set("request", id);
+  return escapeHtml(url.pathname + url.search);
+}
+
 function absenceRequestActions(request, user) {
-  const approveButton = canApproveAbsence(request, user)
-    ? `
-        <button class="absence-icon-button absence-icon-button--approve" type="button" data-absence-approve="${escapeHtml(request.id)}" title="Schválit" aria-label="Schválit">
-          ${SmartIcon("check")}
-        </button>
-        <button class="absence-icon-button absence-icon-button--reject" type="button" data-absence-reject="${escapeHtml(request.id)}" title="Zamítnout" aria-label="Zamítnout">
-          ${SmartIcon("close")}
-        </button>
-      `
-    : "";
-  const cancelButton = canCancelAbsence(request, user)
-    ? `
-        <button class="absence-icon-button" type="button" data-absence-cancel="${escapeHtml(request.id)}" title="Zrušit">
-          Zrušit
-        </button>
-      `
-    : "";
-
-  return approveButton || cancelButton
-    ? `<div class="absence-actions">${approveButton}${cancelButton}</div>`
-    : '<span class="absence-muted">bez akce</span>';
-}
-
-function absenceApprovalCard(request, user) {
-  const normalized = normalizeAbsenceRequestForUi(request);
-  const isLoading = absenceUiState.actionLoadingId === normalized.id;
-  const isRejecting = absenceUiState.rejectRequestId === normalized.id;
-  const canApprove = canApproveAbsence(normalized, user);
-
-  return `
-    <article class="absence-approval-card">
-      <div class="absence-approval-card__main">
-        <div>
-          <strong>${employeeNameLink(normalized.employeeId, normalized.employeeName)}</strong>
-          <span>${escapeHtml(normalized.team || normalized.department || "Provoz")}</span>
-        </div>
-        <div>${absenceTypeBadge(normalized.type)}</div>
-        <div>
-          <strong>${escapeHtml(absenceTermLabel(normalized))}</strong>
-          <span>${escapeHtml(absenceDurationLabel(normalized))}</span>
-        </div>
-        <div>${absenceStatusBadge(normalized.status)}</div>
+  const id = escapeHtml(request.id);
+  const saving = absenceUiState.actionLoadingId ? "disabled" : "";
+  const decide = !personalRequest(request, user) && request.accessScope !== "self" && canApproveAbsence(request, user);
+  const cancel = canCancelAbsence(request, user);
+  if (!decide && !cancel) return "";
+  return `<div class="absence-approval-card__actions">
+    ${decide ? `
+      <button class="primary-action" type="button" data-absence-approve="${id}" ${saving}>Schválit</button>
+      <button class="secondary-link" type="button" data-absence-reject-toggle="${id}" ${saving}>Zamítnout</button>` : ""}
+    ${cancel ? `<button class="text-action" type="button" data-absence-cancel="${id}" ${saving}>Zrušit žádost</button>` : ""}
+  </div>
+  ${decide && absenceUiState.rejectRequestId === request.id ? `
+    <div class="absence-reject-box">
+      <label>Důvod zamítnutí (nepovinný)
+        <textarea rows="3" data-absence-reject-reason>${escapeHtml(absenceUiState.rejectReason)}</textarea>
+      </label>
+      <div class="absence-approval-card__actions">
+        <button class="absence-icon-button absence-icon-button--reject" type="button" data-absence-reject="${id}" ${saving}>Potvrdit zamítnutí</button>
+        <button class="text-action" type="button" data-absence-reject-cancel ${saving}>Zpět</button>
       </div>
-      <dl class="absence-approval-card__details">
-        <div>
-          <dt>Poznámka</dt>
-          <dd>${escapeHtml(normalized.note || "bez poznámky")}</dd>
-        </div>
-        <div>
-          <dt>Odesláno</dt>
-          <dd>${escapeHtml(formatDateTime(normalized.submittedAt || normalized.createdAt))}</dd>
-        </div>
-        <div>
-          <dt>Schvaluje</dt>
-          <dd>${escapeHtml(normalized.managerName || "Bez nadřízeného")}</dd>
-        </div>
-      </dl>
-      ${canApprove ? `
-        <div class="absence-approval-card__actions">
-          <button class="primary-action" type="button" data-absence-approve="${escapeHtml(normalized.id)}" ${isLoading ? "disabled" : ""}>
-            ${isLoading ? "Ukládám..." : "Schválit"}
-          </button>
-          <button class="secondary-link" type="button" data-absence-reject-toggle="${escapeHtml(normalized.id)}" ${isLoading ? "disabled" : ""}>
-            Zamítnout
-          </button>
-        </div>
-        ${isRejecting ? `
-          <div class="absence-reject-box">
-            <label>
-              <span>Důvod zamítnutí</span>
-              <textarea rows="3" data-absence-reject-reason placeholder="Důvod je nepovinný, ale doporučený.">${escapeHtml(absenceUiState.rejectReason)}</textarea>
-            </label>
-            <div class="absence-approval-card__actions">
-              <button class="absence-icon-button absence-icon-button--reject" type="button" data-absence-reject="${escapeHtml(normalized.id)}" ${isLoading ? "disabled" : ""}>
-                ${isLoading ? "Ukládám..." : "Potvrdit zamítnutí"}
-              </button>
-              <button class="text-action" type="button" data-absence-reject-cancel>
-                Zrušit
-              </button>
-            </div>
-          </div>
-        ` : ""}
-      ` : '<p class="absence-muted">bez akce</p>'}
-    </article>
-  `;
+    </div>` : ""}`;
 }
 
-function absenceApprovalCards(requests, user, emptyText) {
-  if (absenceApiState.pendingLoading) {
-    return '<p class="absence-empty">Načítám žádosti ke schválení...</p>';
-  }
-
-  if (absenceApiState.error) {
-    return `<p class="module-feedback__error">${escapeHtml(absenceApiState.error)}</p>`;
-  }
-
-  if (!requests.length) {
-    return `<p class="absence-empty">${emptyText}</p>`;
-  }
-
-  return `
-    <div class="absence-approval-list">
-      ${requests.map((request) => absenceApprovalCard(request, user)).join("")}
-    </div>
-  `;
-}
-
-function absenceRequestsTable(requests, user, emptyText, showActions = true) {
-  if (absenceApiState.loading) {
-    return '<p class="absence-empty">Načítám přehled dovolených a nemocí…</p>';
-  }
-
-  if (absenceApiState.error) {
-    return '<p class="absence-empty">Přehled se nepodařilo načíst. Zkuste akci opakovat.</p>';
-  }
-
-  if (!requests.length) {
-    return `<p class="absence-empty">${emptyText}</p>`;
-  }
-
-  return `
-    <div class="absence-table-wrap">
-      <table class="absence-table">
-        <thead>
-          <tr>
-            <th>Zaměstnanec</th>
-            <th>Typ</th>
-            <th>Od</th>
-            <th>Do</th>
-            <th>Rozsah</th>
-            <th>Stav</th>
-            <th>Schvaluje</th>
-            <th>Poznámka / zdroj</th>
-            ${showActions ? "<th>Akce</th>" : ""}
-          </tr>
-        </thead>
-        <tbody>
-          ${requests.map((request) => `
-            <tr class="${absenceUiState.detailRequestId === request.id ? "absence-table-row--selected" : ""}">
-              <td data-label="Zaměstnanec">
-                <strong>${employeeNameLink(request.employeeId, request.employeeName)}</strong>
-                <span>${escapeHtml(request.team || request.department || "Provoz")}</span>
-              </td>
-              <td data-label="Typ">${absenceTypeBadge(request.type)}</td>
-              <td data-label="Od"><strong>${escapeHtml(formatAbsenceDate(request.dateFrom))}</strong></td>
-              <td data-label="Do"><strong>${escapeHtml(formatAbsenceDate(request.dateTo || request.dateFrom))}</strong></td>
-              <td data-label="Rozsah">${escapeHtml(absenceDurationLabel(request))}</td>
-              <td data-label="Stav">${absenceStatusBadge(request.status)}</td>
-              <td data-label="Schvaluje">${escapeHtml(request.managerName || request.approverName || "neuvedeno")}</td>
-              <td data-label="Poznámka / zdroj">
-                <strong>${escapeHtml(request.note || "bez poznámky")}</strong>
-                <span>${escapeHtml(request.source || request.importSource || "cloud API")}</span>
-              </td>
-              ${showActions ? `
-                <td data-label="Akce">
-                  <div class="absence-actions">
-                    <button class="absence-icon-button" type="button" data-absence-detail="${escapeHtml(request.id)}">Detail</button>
-                    ${absenceRequestActions(request, user)}
-                  </div>
-                </td>
-              ` : ""}
-            </tr>
-          `).join("")}
-        </tbody>
-      </table>
-    </div>
-  `;
+function absenceRequestsTable(requests, user, emptyText, showActions = true, queue = null, personal = false) {
+  const state = queue || {
+    status: absenceApiState.error ? "error" : absenceApiState.loading || !absenceApiState.loaded ? "loading" : "ready"
+  };
+  const notice = absenceQueueNotice(state);
+  if (notice) return notice;
+  if (!requests.length) return `<p class="absence-empty">${escapeHtml(emptyText)}</p>`;
+  const today = toIsoDate(new Date());
+  return `<div class="absence-table-wrap">
+    <table class="absence-table absence-table--inbox">
+      <thead><tr>
+        ${personal ? "" : '<th scope="col">Zaměstnanec</th>'}
+        <th scope="col">Typ</th><th scope="col">Termín a rozsah</th>
+        <th scope="col">Stav žádosti</th>
+        ${showActions ? '<th scope="col">Detail</th>' : '<th scope="col">Poznámka</th>'}
+      </tr></thead>
+      <tbody>${requests.map(item => {
+        const owner = decisionText(item, user);
+        const past = awaitingDecision(item) && (item.dateTo || item.dateFrom) < today;
+        return `<tr>
+          ${personal ? "" : `<td data-label="Zaměstnanec"><strong>${employeeNameLink(item.employeeId, item.employeeName)}</strong>
+            ${personalRequest(item, user) ? "<small>Moje žádost</small>" : ""}</td>`}
+          <td data-label="Typ">${absenceTypeBadge(item.type)}</td>
+          <td data-label="Termín"><strong>${escapeHtml(absenceTermLabel(item))}</strong>
+            <small>${escapeHtml(absenceDurationLabel(item))}${past ? " · Termín už proběhl" : ""}</small></td>
+          <td data-label="Stav">${absenceStatusBadge(item.status)}
+            ${owner ? `<small class="absence-decision">${escapeHtml(owner)}</small>` : ""}</td>
+          ${showActions ? `<td data-label="Detail"><a class="secondary-link" data-link data-absence-open
+            aria-label="Detail žádosti · ${escapeHtml(item.employeeName)} · ${escapeHtml(absenceTermLabel(item))}"
+            href="${absenceDetailHref(item.id)}">Detail</a></td>` : `<td data-label="Poznámka">${escapeHtml(item.note || "–")}</td>`}
+        </tr>`;
+      }).join("")}</tbody>
+    </table>
+  </div>`;
 }
 
 function absenceDetailPanel(request, user) {
@@ -8816,11 +8751,7 @@ function absenceDetailPanel(request, user) {
     `;
   }
 
-  const nextStep = requestStatusLabel(request) === "Čeká na schválení"
-    ? (canApproveAbsence(request, user) ? "Schválit nebo zamítnout." : "Čeká na schválení.")
-    : requestStatusLabel(request) === "Zamítnuto"
-      ? "Zkontrolovat důvod."
-      : "Evidováno.";
+  const nextStep = decisionText(request, user);
 
   const history = Array.isArray(request.history) ? request.history : [];
 
@@ -8838,8 +8769,8 @@ function absenceDetailPanel(request, user) {
         <article><span>Termín</span><strong>${escapeHtml(absenceTermLabel(request))}</strong></article>
         <article><span>Rozsah</span><strong>${escapeHtml(absenceDurationLabel(request))}</strong></article>
         <article><span>Stav</span><strong>${absenceStatusBadge(request.status)}</strong></article>
+        ${nextStep ? `<article><span>Rozhodnutí</span><strong>${escapeHtml(nextStep)}</strong></article>` : ""}
         <article><span>Zadal</span><strong>${escapeHtml(request.createdByName || request.employeeName || "neuvedeno")}</strong></article>
-        <article><span>Schvaluje</span><strong>${escapeHtml(request.managerName || request.approverName || "neuvedeno")}</strong></article>
         <article><span>Datum žádosti</span><strong>${escapeHtml(formatDateTime(request.submittedAt || request.createdAt))}</strong></article>
         <article><span>Zdroj</span><strong>${escapeHtml(request.source || request.importSource || "cloud API")}</strong></article>
       </div>
@@ -8855,10 +8786,8 @@ function absenceDetailPanel(request, user) {
           </ul>
         ` : "<p>Historie není k dispozici.</p>"}
       </div>
-      <div class="absence-detail-next">
-        <span>Další krok</span>
-        <strong>${escapeHtml(nextStep)}</strong>
-      </div>
+      ${request.rejectionReason ? `<div class="absence-detail-note"><span>Důvod zamítnutí</span><p>${escapeHtml(request.rejectionReason)}</p></div>` : ""}
+      ${linkedAbsenceId() ? absenceRequestActions(request, user) : ""}
     </section>
   `;
 }
@@ -8941,135 +8870,70 @@ function absenceTimeline(user, range) {
 }
 
 function absenceDashboard(user) {
-  const displayState = absenceDisplayState();
-  const pending = absenceApiState.pendingLoaded
-    ? normalizedApiAbsenceRequests(absenceApiState.pendingRequests)
-    : approvalAbsenceRequests(displayState, user);
   const today = toIsoDate(new Date());
   const thisWeek = absenceRangeForFilter("this-week");
-  const visibleRequests = visibleAbsenceRequests(displayState, user);
-  const activeToday = visibleRequests.filter((request) => isActiveAbsenceRequest(request) && requestOverlapsDate(request, today));
-  const vacationToday = activeToday.filter((request) => requestTypeLabel(request) === "Dovolená");
-  const sickToday = activeToday.filter((request) => requestTypeLabel(request) === "Nemoc");
-  const thisWeekCount = visibleRequests.filter((request) => isActiveAbsenceRequest(request) && requestOverlapsRange(request, thisWeek)).length;
-  const weekRequests = visibleRequests
-    .filter((request) => isActiveAbsenceRequest(request) && requestOverlapsRange(request, thisWeek))
-    .slice(0, 8);
-  const selectedRequest = activeToday.find((request) => request.id === absenceUiState.detailRequestId) ||
-    pending.find((request) => request.id === absenceUiState.detailRequestId) ||
-    weekRequests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    pending[0] ||
-    activeToday[0] ||
-    weekRequests[0] ||
-    null;
-  const quickRequestButton = hasPermission(user, "absence", "create")
-    ? `<a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová dovolená</a>`
-    : "";
-  const newRequestButton = hasPermission(user, "absence", "create")
-    ? '<button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>'
-    : "";
-
+  const visible = visibleAbsenceRequests(absenceDisplayState(), user);
+  const active = visible.filter(item => ["Schváleno", "Evidováno"].includes(requestStatusLabel(item)));
+  const absentToday = active.filter(item => requestOverlapsDate(item, today));
+  const week = active.filter(item => requestOverlapsRange(item, thisWeek))
+    .sort((a, b) => a.dateFrom.localeCompare(b.dateFrom));
   return `
     <section class="absence-dashboard absence-dashboard--app" aria-label="Dnes">
-      <div class="absence-kpis absence-kpis--compact">
-        ${absenceKpiCard({ label: "Dnes chybí", value: activeToday.length, note: "mimo práci", tone: "neutral" })}
-        ${absenceKpiCard({ label: "Čeká", value: pending.length, note: "ke schválení", tone: "pending" })}
-        ${absenceKpiCard({ label: "Nemoc", value: sickToday.length, note: "dnes", tone: "illness" })}
-        ${absenceKpiCard({ label: "Dovolená", value: vacationToday.length, note: "dnes", tone: "vacation" })}
-      </div>
-
-      <div class="absence-workspace absence-workspace--app">
-        <section class="absence-panel absence-panel--worklist absence-panel--primary-list">
-          <div class="absence-panel__head">
-            <div>
-              <h2>Dnes nepřítomní</h2>
-              <p>${activeToday.length ? `${activeToday.length} záznamů dnes` : "Dnes nikdo nechybí."}</p>
-            </div>
-            <a class="secondary-link" href="${routeHref(absenceRouteForTab("calendar"))}" data-link>Kalendář</a>
-          </div>
-          ${absenceRequestsTable(activeToday, user, absenceApiState.loaded ? "Dnes nejsou žádné absence." : "Čeká se na data.")}
-        </section>
-        <aside class="absence-side-rail">
-          <section class="absence-panel absence-panel--quick">
-            <div>
-              <h2>Rychlé akce</h2>
-              <p>Nejčastější práce.</p>
-            </div>
-            <div class="absence-command-actions">
-              ${quickRequestButton}
-              ${newRequestButton}
-              ${canUseAbsenceTab(user, "approval") ? `<a class="secondary-link" href="${routeHref(absenceRouteForTab("approval"))}" data-link>Schvalování</a>` : ""}
-            </div>
-          </section>
-          ${absenceDetailPanel(selectedRequest, user)}
-        </aside>
-      </div>
-
-      <div class="absence-panels absence-panels--compact">
-        <section class="absence-panel">
-          <div class="absence-panel__head">
-            <div>
-              <h2>Čeká na schválení</h2>
-              <p>${pending.length ? `${pending.length} čeká` : "Nic nečeká."}</p>
-            </div>
-            ${canUseAbsenceTab(user, "approval") ? `<a class="secondary-link" href="${routeHref(absenceRouteForTab("approval"))}" data-link>Otevřít</a>` : ""}
-          </div>
-          ${absenceRequestsTable(pending.slice(0, 5), user, "Teď tu není žádná žádost ke schválení.")}
-        </section>
-        <section class="absence-panel">
-          <div class="absence-panel__head">
-            <div>
-              <h2>Tento týden</h2>
-              <p>${thisWeekCount ? `${thisWeekCount} absencí` : "Týden je zatím volný."}</p>
-            </div>
-            <a class="secondary-link" href="${routeHref(absenceRouteForTab("calendar"))}" data-link>Zobrazit</a>
-          </div>
-          ${absenceMiniList(weekRequests, user, "Tento týden nejsou žádné absence.")}
-        </section>
-      </div>
+      <section class="absence-panel absence-panel--worklist">
+        <div class="absence-panel__head">
+          <div><h2>Dnes nepřítomní</h2><p>Schválené a evidované absence</p></div>
+          <a class="secondary-link" href="${routeHref(absenceRouteForTab("calendar"))}" data-link>Kalendář</a>
+        </div>
+        ${absenceRequestsTable(absentToday, user, "Dnes tu není žádná potvrzená absence.")}
+      </section>
+      <section class="absence-panel">
+        <div class="absence-panel__head"><h2>Tento týden</h2></div>
+        ${absenceRequestsTable(week, user, "Tento týden tu není žádná potvrzená absence.")}
+      </section>
     </section>
   `;
 }
 
-function absenceMyRequests(user) {
-  const displayState = absenceDisplayState();
-  const baseRequests = canSeeAllAbsences(user)
-    ? visibleAbsenceRequests(displayState, user)
-    : ownAbsenceRequests(displayState, user);
-  const requests = filterAbsenceRequests(baseRequests, {
+function absenceMyRequests(user, inbox) {
+  const scope = absenceListScope(user);
+  const team = scope === "team";
+  const waiting = scope === "waiting";
+  const base = team ? visibleAbsenceRequests(absenceDisplayState(), user) : normalizedApiAbsenceRequests(inbox.own.rows);
+  const requests = waiting ? base.filter(awaitingDecision) : filterAbsenceRequests(base, {
     type: absenceUiState.typeFilter,
-    employeeId: absenceUiState.employeeFilter,
+    employeeId: team ? absenceUiState.employeeFilter : "",
     month: absenceUiState.monthFilter
-  }).sort((a, b) => String(a.dateFrom || "").localeCompare(String(b.dateFrom || "")));
-  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    requests[0] ||
-    null;
-  const quickRequestButton = hasPermission(user, "absence", "create")
-    ? `<a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová žádost</a>`
-    : "";
-  const newRequestButton = hasPermission(user, "absence", "create")
-    ? '<button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>'
-    : "";
-
+  });
+  requests.sort((a, b) => Number(awaitingDecision(b)) - Number(awaitingDecision(a)) || b.dateFrom.localeCompare(a.dateFrom));
+  const widerScope = canSeeAllAbsences(user) ? "Žádosti všech zaměstnanců" : "Moje žádosti a žádosti podřízených";
+  const switcher = canBrowseTeam(user) ? `<label class="absence-scope">
+    <span>Zobrazit</span>
+    <select data-absence-scope>
+      <option value="own" ${team ? "" : "selected"}>Pouze moje žádosti</option>
+      <option value="employees" ${team ? "selected" : ""}>${widerScope}</option>
+    </select>
+  </label>` : "";
+  const month = formatAbsenceMonth(absenceUiState.monthFilter);
+  if (!team) {
+    return absenceRequestsView.personal({
+      user, inbox, requests, waiting, state: absenceUiState.requestView,
+      period: [month, absenceUiState.typeFilter].filter(Boolean).join(" · "),
+      canCreate: canUseAbsenceTab(user, "new"),
+      filters: waiting ? "" : switcher + absenceFilterPanel(user, "own")
+    });
+  }
+  const limited = absenceApiState.requests.length >= INBOX_LIMIT;
   return `
-    <section class="absence-panel absence-panel--worklist">
+    <section class="absence-panel absence-panel--worklist" aria-labelledby="absence-list-title" data-absence-list="team">
       <div class="absence-panel__head">
         <div>
-          <h2>Žádosti</h2>
-          <p>${requests.length ? `${requests.length} záznamů` : "Žádné záznamy."}</p>
+          <h2 id="absence-list-title">${widerScope}</h2>
+          <p>${escapeHtml(month)}${limited ? ` · Z posledních ${INBOX_LIMIT} žádostí` : ""}</p>
         </div>
-        <div class="absence-quick-actions">
-          ${quickRequestButton}
-          ${newRequestButton}
-        </div>
+        <div class="absence-list-links">${switcher}</div>
       </div>
       ${absenceFilterPanel(user, "calendar")}
-      <div class="absence-workspace absence-workspace--app">
-        <div>
-          ${absenceRequestsTable(requests, user, "Filtrům neodpovídá žádná žádost.")}
-        </div>
-        ${absenceDetailPanel(selectedRequest, user)}
-      </div>
+      ${absenceRequestsTable(requests, user, "Pro zvolené období a filtry tu nejsou žádné žádosti.")}
     </section>
   `;
 }
@@ -9274,32 +9138,23 @@ function absenceNewRequest(user) {
   `;
 }
 
-function absenceApproval(user) {
-  if (!hasPermission(user, "absence", "approve")) {
-    return permissionInlineNotice();
-  }
-
-  const requests = absenceApiState.pendingLoaded
-    ? normalizedApiAbsenceRequests(absenceApiState.pendingRequests)
-    : [];
-  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    requests[0] ||
-    null;
-
+function absenceApproval(user, inbox) {
+  if (!inbox?.approvals || !canUseAbsenceTab(user, "approval")) return permissionInlineNotice();
+  const queue = inbox.approvals;
+  const requests = normalizedApiAbsenceRequests(queue.rows);
+  const assigned = requests.filter(item => assignedToMe(item, user));
+  const others = requests.filter(item => !assignedToMe(item, user));
   return `
-    <section class="absence-panel absence-panel--worklist">
+    <section class="absence-panel absence-panel--worklist" data-absence-list="assigned">
       <div class="absence-panel__head">
-        <div>
-          <h2>Schvalování</h2>
-          <p>${requests.length ? `${requests.length} čeká` : "Nic nečeká."}</p>
-        </div>
+        <div><h2>Žádosti, které mám schválit</h2><p>${queue.limited ? `Z prvních ${INBOX_LIMIT} žádostí` : "Všechna období"}</p></div>
       </div>
-      <div class="absence-workspace absence-workspace--app">
-        <div>
-          ${absenceRequestsTable(requests, user, "Teď tu není žádná žádost ke schválení.")}
+      ${absenceRequestsTable(assigned, user, queue.limited ? "Mezi načtenými vám není nic přiděleno." : "Nemáte žádnou žádost přidělenou ke schválení.", true, queue)}
+      ${others.length ? `
+        <div class="absence-panel__head">
+          <div><h2>Další žádosti, o kterých mohu rozhodnout</h2><p>Tyto žádosti nejsou přidělené vám.</p></div>
         </div>
-        ${absenceDetailPanel(selectedRequest, user)}
-      </div>
+        ${absenceRequestsTable(others, user, "", true, queue)}` : ""}
     </section>
   `;
 }
@@ -9330,9 +9185,7 @@ function absenceCalendar(user) {
     month: absenceUiState.monthFilter
   });
   const agenda = [...requests].sort((a, b) => a.dateFrom.localeCompare(b.dateFrom));
-  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId) ||
-    agenda[0] ||
-    null;
+  const selectedRequest = requests.find((request) => request.id === absenceUiState.detailRequestId);
   const weekRange = absenceRangeForFilter("this-week");
   const days = absenceCalendarDays(absenceUiState.monthFilter);
   const weekdays = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"];
@@ -9348,7 +9201,7 @@ function absenceCalendar(user) {
       </div>
       ${absenceFilterPanel(user, "calendar")}
       ${absenceTimeline(user, weekRange)}
-      <div class="absence-workspace absence-workspace--app">
+      <div class="absence-workspace absence-workspace--app ${selectedRequest ? "" : "absence-calendar-wide"}">
         <section class="absence-panel absence-panel--worklist">
           <div class="absence-calendar">
             ${weekdays.map((day) => `<div class="absence-calendar__weekday">${day}</div>`).join("")}
@@ -9379,7 +9232,7 @@ function absenceCalendar(user) {
             ${absenceMiniList(agenda, user, "Pro vybraný měsíc nejsou žádné nepřítomnosti.")}
           </div>
         </section>
-        ${absenceDetailPanel(selectedRequest, user)}
+        ${selectedRequest ? absenceDetailPanel(selectedRequest, user) : ""}
       </div>
     </section>
   `;
@@ -10033,6 +9886,7 @@ function moduleRulesAutomationPanel({
   toggleOnly = false,
   toggleRuleIds = []
 }) {
+  if (!canViewModuleOperations(user)) return permissionInlineNotice();
   const canManage = !readOnly && (hasPermission(user, moduleKey, "manage") || isFullAccessRole(user));
   const canEdit = canManage && !toggleOnly;
   const allowedToggleIds = new Set(toggleRuleIds.map((value) => String(value || "")));
@@ -10221,6 +10075,7 @@ function moduleRulesAutomationPanel({
 }
 
 function absenceRulesAutomation(user) {
+  if (!canViewModuleOperations(user)) return permissionInlineNotice();
   ensureModuleRulesData("absence");
   return `
     ${medicalExamRulesOverviewPanel()}
@@ -10376,14 +10231,14 @@ function employeeCardKpis(employee) {
         <span>Čeká na schválení</span>
         <strong>${escapeHtml(formatAbsenceDays(balance.vacationPendingDays ?? employee.vacationPendingDays ?? 0))}</strong>
       </article>
-      <article class="employee-card-kpi">
+      ${canViewEmployeePrivateDetails(employee) ? `<article class="employee-card-kpi">
         <span>Nemoc tento rok</span>
         <strong>${escapeHtml(formatAbsenceDays(absence.sickDaysCurrentYear ?? employee.sickDaysCurrentYear ?? 0))}</strong>
       </article>
       <article class="employee-card-kpi">
         <span>Aktuální stav</span>
         <strong>${escapeHtml(absence.status || employee.currentAbsenceStatus || "v práci")}</strong>
-      </article>
+      </article>` : ""}
     </div>
   `;
 }
@@ -11097,7 +10952,7 @@ function employeeMedicalExamEditor(employee, exam, canEdit) {
 }
 
 function employeeMedicalExamSection(employee, canEdit) {
-  if (!canManageEmployeeMedicalExams()) {
+  if (!canViewEmployeeMedicalExam(employee)) {
     return "";
   }
 
@@ -11118,6 +10973,7 @@ function employeeMedicalExamSection(employee, canEdit) {
 }
 
 function employeeDocumentsSection(employee, canEdit) {
+  if (!canViewEmployeeDocuments(employee)) return permissionInlineNotice();
   const documents = employeeCardState.documents;
   const uploadReady = employeeCardState.documentsUploadStatus === "ready";
   const uploadForm = canEdit && uploadReady && employeeCardState.documentUploadOpen
@@ -11228,6 +11084,7 @@ function employeeDocumentsSection(employee, canEdit) {
 }
 
 function employeeWorkHistorySection(employee, canEdit) {
+  if (!canViewEmployeePrivateDetails(employee)) return permissionInlineNotice();
   const rows = employeeCardState.workHistory.length
     ? employeeCardState.workHistory.map((item) => `
         <tr>
@@ -11392,18 +11249,18 @@ function employeeOverviewDeadlines(employee, exam, canViewMedicalExam) {
             <button class="text-action" type="button" data-employee-detail-tab="medical">Otevřít prohlídky</button>
           </article>
         ` : ""}
-        <article>
+        ${canViewEmployeeDocuments(employee) ? `<article>
           <span>Platnost dokumentu</span>
           <strong>${escapeHtml(expiringDocument?.expiresAt ? formatAbsenceDate(expiringDocument.expiresAt) : "Bez blízkého termínu")}</strong>
           <small>${escapeHtml(expiringDocument?.name || "Žádný dokument s termínem")}</small>
           <button class="text-action" type="button" data-employee-detail-tab="documents">Otevřít dokumenty</button>
-        </article>
-        <article>
+        </article>` : ""}
+        ${canViewEmployeePrivateDetails(employee) ? `<article>
           <span>Poslední absence</span>
           <strong>${escapeHtml(employee.lastAbsenceDate ? formatAbsenceDate(employee.lastAbsenceDate) : "Bez záznamu")}</strong>
           <small>${escapeHtml(employee.currentAbsenceStatus || "v práci")}</small>
           <button class="text-action" type="button" data-employee-detail-tab="absence">Otevřít absence</button>
-        </article>
+        </article>` : ""}
       </div>
     </section>
   `;
@@ -11419,28 +11276,13 @@ function employeeOverviewTab(employee, canEdit, canViewMedicalExam) {
 
   return `
     <div class="employee-overview-tab">
-      <section class="employee-overview-identity">
-        <div>
-          <span class="employee-overview-identity__label">Zaměstnanec</span>
-          <h2>${escapeHtml(employeeFullName(employee))}</h2>
-          <p>${escapeHtml(employee.position || roleLabel(employee.role))} · ${escapeHtml(employee.department || "Bez oddělení")}</p>
-          <div class="employee-overview-identity__meta">
-            <span class="employee-card-status ${employee.employmentStatus === "inactive" ? "employee-card-status--blocked" : "employee-card-status--ready"}">
-              ${escapeHtml(employeeEmploymentStatusLabel(employee.employmentStatus || "active"))}
-            </span>
-            ${employee.email ? `<a href="mailto:${escapeHtml(employee.email)}">${escapeHtml(employee.email)}</a>` : ""}
-            ${employee.phone ? `<a href="tel:${escapeHtml(employee.phone)}">${escapeHtml(employee.phone)}</a>` : ""}
-          </div>
-        </div>
-        ${canEdit ? `<button class="primary-action" type="button" data-employee-edit-open>Upravit</button>` : ""}
-      </section>
       ${employeeCardKpis(employee)}
       ${missing.length ? `
         <p class="employee-overview-missing" role="status">
           <strong>Chybí doplnit:</strong> ${escapeHtml(missing.join(", "))}.
         </p>
       ` : ""}
-      ${employeeOverviewDeadlines(employee, exam, canViewMedicalExam)}
+      ${canViewEmployeePrivateDetails(employee) ? employeeOverviewDeadlines(employee, exam, canViewMedicalExam) : '<p class="permissions-note">Přehled přímého podřízeného obsahuje pracovní zařazení a podklady pro plánování nepřítomnosti.</p>'}
     </div>
   `;
 }
@@ -11460,10 +11302,12 @@ function employeeWorkTab(employee, canEdit) {
         ["Oddělení", employee.department],
         ["Role", roleLabel(employee.role)],
         ["Místo výkonu práce", employee.workplace],
-        ["Datum nástupu", employee.startDate ? formatAbsenceDate(employee.startDate) : ""],
-        ["Typ pracovního vztahu", employee.employmentType],
-        ["Pracovní úvazek", employee.workload ? String(employee.workload) : ""],
-        ["Týdenní hodiny", employee.weeklyHours ? String(employee.weeklyHours) : ""],
+        ...(canViewEmployeePrivateDetails(employee) ? [
+          ["Datum nástupu", employee.startDate ? formatAbsenceDate(employee.startDate) : ""],
+          ["Typ pracovního vztahu", employee.employmentType],
+          ["Pracovní úvazek", employee.workload ? String(employee.workload) : ""],
+          ["Týdenní hodiny", employee.weeklyHours ? String(employee.weeklyHours) : ""]
+        ] : []),
         ["Nadřízený", employee.managerName || "Bez nadřízeného"],
         ["Stav zaměstnance", employeeEmploymentStatusLabel(employee.employmentStatus || "active")]
       ])}
@@ -11536,6 +11380,8 @@ function employeeEditorDialog(employee, canEdit) {
   }
   const formEmployee = employeeCardDraftFor(employee);
   const disabled = employeeCardState.saving;
+  const accessDisabled = disabled || !canManageUserAccess(currentUser());
+  const directoryDisabled = disabled || (employee.hasLogin !== false && !canManageUserAccess(currentUser()));
 
   return `
     <div class="employee-editor-backdrop" data-employee-editor-backdrop>
@@ -11556,9 +11402,9 @@ function employeeEditorDialog(employee, canEdit) {
               ${employeeCardField("Příjmení", employeeCardInput("lastName", formEmployee.lastName, { disabled }))}
               ${employeeCardField("E-mail", employeeCardInput("email", formEmployee.email, { type: "email", disabled }))}
               ${employeeCardField("Telefon", employeeCardInput("phone", formEmployee.phone, { disabled }))}
-              ${employeeCardField("Role", employeeCardSelect("role", ROLE_DEFINITIONS.map((role) => ({ value: role.id, label: role.label })), normalizeRole(formEmployee.role), disabled))}
-              ${employeeCardField("Oddělení", employeeCardInput("department", formEmployee.department, { disabled }))}
-              ${employeeCardField("Pracovní pozice", employeeCardInput("position", formEmployee.position, { disabled }))}
+              ${employeeCardField("Role", employeeCardSelect("role", ROLE_DEFINITIONS.map((role) => ({ value: role.id, label: role.label })), normalizeRole(formEmployee.role), accessDisabled))}
+              ${employeeCardField("Oddělení", employeeCardInput("department", formEmployee.department, { disabled: directoryDisabled }))}
+              ${employeeCardField("Pracovní pozice", employeeCardInput("position", formEmployee.position, { disabled: directoryDisabled }))}
               ${employeeCardField("Bydliště", employeeCardInput("address", employeeResidenceAddress(formEmployee), { disabled }))}
               ${employeeCardField("Místo výkonu práce", employeeCardInput("workplace", formEmployee.workplace || "", { disabled }))}
               ${employeeCardField("Stav zaměstnance", employeeCardSelect("employmentStatus", EMPLOYMENT_STATUS_OPTIONS, formEmployee.employmentStatus || "active", disabled))}
@@ -11566,14 +11412,7 @@ function employeeEditorDialog(employee, canEdit) {
               ${employeeCardField("Pracovní úvazek", employeeCardInput("workload", formEmployee.workload, { type: "number", step: "0.1", min: "0", disabled }))}
               ${employeeCardField("Týdenní hodiny", employeeCardInput("weeklyHours", formEmployee.weeklyHours || (Number(formEmployee.workload || 0) * 40), { type: "number", step: "0.5", min: "0", disabled }))}
               ${employeeCardField("Typ pracovního vztahu", employeeCardSelect("employmentType", EMPLOYMENT_TYPE_SELECT_OPTIONS, formEmployee.employmentType, disabled))}
-              ${employeeCardField("Nadřízený", employeeCardSelect(
-                "managerId",
-                [{ value: "", label: "Bez nadřízeného" }, ...employeeCardState.employees
-                  .filter((item) => item.id !== employee.id && item.employmentStatus !== "inactive")
-                  .map((item) => ({ value: item.id, label: employeeFullName(item) }))],
-                formEmployee.managerId || "",
-                disabled
-              ))}
+              ${employeeCardField("Přímý nadřízený", `<select name="managerId" ${accessDisabled ? "disabled" : ""}>${employeeManagerOptions(formEmployee, formEmployee.managerId || "")}</select>`)}
             </div>
           </section>
           <section class="employee-editor-form-section">
@@ -11600,16 +11439,20 @@ function employeeEditorDialog(employee, canEdit) {
   `;
 }
 
-function employeeDetailTabs(canEdit, canEditMedicalExam) {
+function employeeDetailTabs(canEdit, canViewMedicalExam, canViewPrivateDetails = true) {
   return [
-    { id: "overview", label: "Přehled" },
-    { id: "work", label: "Pracovní údaje" },
-    { id: "absence", label: "Absence" },
-    ...(canEditMedicalExam ? [{ id: "medical", label: "Lékařské prohlídky" }] : []),
-    { id: "documents", label: "Dokumenty" },
-    { id: "history", label: "Historie" },
-    ...(canEdit ? [{ id: "sensitive", label: "Citlivé údaje" }] : [])
+    { id: "overview", label: "Přehled", icon: "dashboard" },
+    { id: "work", label: "Pracovní údaje", icon: "jobs" },
+    { id: "absence", label: "Absence", icon: "calendar" },
+    ...(canViewMedicalExam ? [{ id: "medical", label: "Lékařské prohlídky", icon: "health" }] : []),
+    ...(canViewPrivateDetails ? [{ id: "documents", label: "Dokumenty", icon: "attachment" }, { id: "history", label: "Historie", icon: "time" }] : []),
+    ...(canEdit ? [{ id: "sensitive", label: "Citlivé údaje", icon: "settings" }] : [])
   ];
+}
+
+function employeeCardMatchesId(employee, employeeId) {
+  // Both identifiers come from the authorized API card; this only matches its route alias.
+  return Boolean(employee && employeeId && (employee.id === employeeId || employee.userId === employeeId));
 }
 
 function employeeCardContent(employeeId, user) {
@@ -11617,12 +11460,13 @@ function employeeCardContent(employeeId, user) {
 
   const employee = employeeCardState.employee;
   const loading = employeeCardState.loadingId === employeeId || employeeCardState.employeesLoading;
+  const matchesEmployee = employeeCardMatchesId(employee, employeeId);
 
-  if (loading && (!employee || employee.id !== employeeId)) {
+  if (loading && !matchesEmployee) {
     return '<section class="absence-panel"><p class="absence-empty">Načítám kartu zaměstnance...</p></section>';
   }
 
-  if (!employee || employee.id !== employeeId) {
+  if (!matchesEmployee) {
     return `
       <section class="absence-panel">
         <p class="absence-empty">${employeeCardState.error || "Kartu zaměstnance se nepodařilo otevřít."}</p>
@@ -11630,17 +11474,20 @@ function employeeCardContent(employeeId, user) {
     `;
   }
 
-  const canEdit = canEditEmployeeCards(user);
-  const canEditMedicalExam = canManageEmployeeMedicalExams(user);
-  const tabs = employeeDetailTabs(canEdit, canEditMedicalExam);
+  const canEdit = canEditEmployeeCards(user) && employee.access?.canEdit !== false;
+  const canEditMedicalExam = canManageEmployeeMedicalExams(user) && employee.access?.canEditMedicalExam !== false;
+  const canViewMedicalExam = canViewEmployeeMedicalExam(employee, user);
+  const tabs = employeeDetailTabs(canEdit, canViewMedicalExam, canViewEmployeePrivateDetails(employee, user));
+  const canSwitchEmployee = employeeCardState.employees.length > 1;
+  const addEmployeeButton = employeeAddButton(user, "employee-add-button--compact");
   const activeTab = tabs.some((tab) => tab.id === employeeCardState.activeDetailTab)
     ? employeeCardState.activeDetailTab
     : "overview";
   const tabContent = {
-    overview: employeeOverviewTab(employee, canEdit, canEditMedicalExam),
+    overview: employeeOverviewTab(employee, canEdit, canViewMedicalExam),
     work: employeeWorkTab(employee, canEdit),
     absence: employeeAbsenceWorkflowSection(employee),
-    medical: canEditMedicalExam ? employeeMedicalExamSection(employee, canEditMedicalExam) : "",
+    medical: canViewMedicalExam ? employeeMedicalExamSection(employee, canEditMedicalExam) : "",
     documents: employeeDocumentsSection(employee, canEdit),
     history: employeeWorkHistorySection(employee, canEdit),
     sensitive: canEdit ? employeeSensitiveTab(employee, canEdit) : ""
@@ -11653,39 +11500,49 @@ function employeeCardContent(employeeId, user) {
           <p class="module-detail__eyebrow">Karta zaměstnance</p>
           <h2 id="employee-card-title">${escapeHtml(employeeFullName(employee))}</h2>
           <p>${escapeHtml(employee.position || roleLabel(employee.role))} · ${escapeHtml(employee.department || "bez oddělení")}</p>
+          <div class="employee-overview-identity__meta">
+            <span class="employee-card-status ${employee.employmentStatus === "inactive" ? "employee-card-status--blocked" : "employee-card-status--ready"}">
+              ${escapeHtml(employeeEmploymentStatusLabel(employee.employmentStatus || "active"))}
+            </span>
+            ${employee.email ? `<a href="mailto:${escapeHtml(employee.email)}">${SmartIcon("mail")}<span>${escapeHtml(employee.email)}</span></a>` : ""}
+            ${employee.phone ? `<a href="tel:${escapeHtml(employee.phone)}">${escapeHtml(employee.phone)}</a>` : ""}
+          </div>
         </div>
         <div class="employee-card-header__actions">
-          <a class="secondary-link" href="${routeHref(EMPLOYEE_CARD_ROUTE_PREFIX)}" data-link>Zpět na zaměstnance</a>
+          <a class="secondary-link" href="${routeHref(EMPLOYEE_CARD_ROUTE_PREFIX)}" data-link>${SmartIcon("arrow-left")}<span>Zpět na zaměstnance</span></a>
           ${canEdit ? `<button class="primary-action" type="button" data-employee-edit-open>Upravit</button>` : ""}
         </div>
-        <div class="employee-card-header__toolbar">
-          <label class="employee-card-header__switcher" for="employee-card-switcher">
+        ${canSwitchEmployee || addEmployeeButton ? `<div class="employee-card-header__toolbar">
+          ${canSwitchEmployee ? `<label class="employee-card-header__switcher" for="employee-card-switcher">
             <span id="employee-card-switcher-label">Přejít na zaměstnance</span>
             <select id="employee-card-switcher" class="employee-card-switcher" data-employee-card-select aria-labelledby="employee-card-switcher-label">
               ${employeeOptionList(employee.id)}
             </select>
-          </label>
-          ${employeeAddButton(user, "employee-add-button--compact")}
-        </div>
+          </label>` : ""}
+          ${addEmployeeButton}
+        </div>` : ""}
       </div>
 
       ${employeeAddPanel(user)}
       ${employeeCardState.message ? `<p class="module-feedback__notice">${escapeHtml(employeeCardState.message)}</p>` : ""}
       ${employeeCardState.error ? `<p class="module-feedback__error">${escapeHtml(employeeCardState.error)}</p>` : ""}
-      <nav class="employee-detail-tabs" aria-label="Detail zaměstnance">
+      <nav class="employee-detail-tabs" role="tablist" aria-label="Detail zaměstnance">
         ${tabs.map((tab) => `
           <button
             class="employee-detail-tab ${tab.id === activeTab ? "is-active" : ""}"
             type="button"
             role="tab"
+            id="employee-detail-tab-${escapeHtml(tab.id)}"
+            aria-controls="employee-detail-panel"
             aria-selected="${tab.id === activeTab ? "true" : "false"}"
+            tabindex="${tab.id === activeTab ? "0" : "-1"}"
             data-employee-detail-tab="${escapeHtml(tab.id)}"
           >
-            ${escapeHtml(tab.label)}
+            ${SmartIcon(tab.icon)}<span>${escapeHtml(tab.label)}</span>
           </button>
         `).join("")}
       </nav>
-      <div class="employee-detail-tab-content" role="tabpanel" data-employee-detail-active-tab="${escapeHtml(activeTab)}">
+      <div class="employee-detail-tab-content" id="employee-detail-panel" role="tabpanel" tabindex="0" aria-labelledby="employee-detail-tab-${escapeHtml(activeTab)}" data-employee-detail-active-tab="${escapeHtml(activeTab)}">
         ${tabContent}
       </div>
       ${employeeEditorDialog(employee, canEdit)}
@@ -11697,7 +11554,7 @@ function absenceActiveContent(activeTab, user, context = {}) {
   const safeTab = resolveAbsenceTab(user, activeTab);
 
   if (safeTab === "my") {
-    return absenceMyRequests(user);
+    return absenceMyRequests(user, context.inbox);
   }
 
   if (safeTab === "quick") {
@@ -11709,7 +11566,7 @@ function absenceActiveContent(activeTab, user, context = {}) {
   }
 
   if (safeTab === "approval") {
-    return absenceApproval(user);
+    return absenceApproval(user, context.inbox);
   }
 
   if (safeTab === "calendar") {
@@ -11757,7 +11614,13 @@ function linkedAbsenceId() { return new URLSearchParams(location.search).get("re
 async function loadLinkedAbsenceRequest() {
   const id = linkedAbsenceId();
   const key = `${authState.user?.id || ""}:${id}`;
-  if (!id || linkedAbsence.key === key) return;
+  if (!id) {
+    linkedAbsence = { key: "", loading: false, request: null, error: "" };
+    return;
+  }
+  if (linkedAbsence.key === key) return;
+  absenceUiState.rejectRequestId = "";
+  absenceUiState.rejectReason = "";
   linkedAbsence = { key, loading: true, request: null, error: "" };
   try {
     const result = await apiJson(`/api/absence-requests/${encodeURIComponent(id)}`);
@@ -11784,20 +11647,31 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
       ? "quick"
       : isDashboard
         ? "dashboard"
-        : normalizeRole(user?.role) === "ridic"
+        : ["ridic", "pracovnik"].includes(normalizeRole(user?.role))
           ? "quick"
           : absenceUiState.tab;
   const activeTab = resolveAbsenceTab(user, requestedTab);
   const tabs = absenceTabsForUser(user);
   const isQuickTab = activeTab === "quick";
-  const heroDataStatus = isQuickTab ? null : absenceDataStatus();
+  const showInbox = !linkedAbsenceId() && ["dashboard", "my", "approval"].includes(activeTab);
+  const inbox = showInbox ? absenceInbox.ensure(user) : null;
+  const heroDataStatus = isQuickTab || showInbox ? null : absenceDataStatus();
   const pageClass = [
     "app-shell",
     "module-page",
     "module-theme-scope",
     "absence-page",
-    isQuickTab ? "absence-page--quick" : ""
+    isQuickTab ? "absence-page--quick" : "absence-page--central"
   ].filter(Boolean).join(" ");
+
+  if (activeTab === "my" && inbox && absenceListScope(user) !== "team") {
+    return `<main class="${pageClass} absence-page--personal" ${moduleThemeStyleAttribute()}>
+      ${absenceRequestsView.header(user, userBar(user), routeHref("/"), tabs, inbox)}
+      ${absenceUiState.message ? `<p class="module-feedback__notice" role="status">${escapeHtml(absenceUiState.message)}</p>` : ""}
+      ${absenceUiState.error ? `<p class="module-feedback__error" role="alert">${escapeHtml(absenceUiState.error)}</p>` : ""}
+      ${absenceMyRequests(user, inbox)}
+    </main>`;
+  }
 
   return `
     <main class="${pageClass}" ${moduleThemeStyleAttribute()}>
@@ -11811,12 +11685,11 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
         <div class="module-detail__icon">${renderModuleIcon(moduleItem)}</div>
         <div>
           <h1 id="absence-title">${isQuickTab ? "Nepřítomnost" : "Dovolená / Nemoc"}</h1>
-          <p>${isQuickTab ? "Typ, datum, odeslat." : "Stav: "}${isQuickTab ? "" : `<strong>${escapeHtml(heroDataStatus.label)}</strong> · ${escapeHtml(heroDataStatus.detail)}`}</p>
+          ${isQuickTab ? "<p>Typ, datum, odeslat.</p>" : heroDataStatus ? `<p>${escapeHtml(heroDataStatus.detail)}</p>` : ""}
         </div>
-        ${isQuickTab ? "" : `<div class="absence-command-actions absence-command-actions--hero">
-          ${hasPermission(user, "absence", "create") ? `<a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová dovolená</a>` : ""}
-          ${hasPermission(user, "absence", "create") ? '<button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>' : ""}
-          ${canUseAbsenceTab(user, "approval") ? `<a class="secondary-link" href="${routeHref(absenceRouteForTab("approval"))}" data-link>Schvalování</a>` : ""}
+        ${isQuickTab || activeTab === "new" || !hasPermission(user, "absence", "create") ? "" : `<div class="absence-command-actions absence-command-actions--hero">
+          <a class="primary-action" href="${routeHref(absenceRouteForTab("new"))}" data-link>Nová dovolená</a>
+          <button class="secondary-link" type="button" data-absence-tab="new" data-absence-new-type="Nemoc">Přidat nemoc</button>
         </div>`}
       </section>
 
@@ -11825,6 +11698,7 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
           <a
             class="absence-tab ${tab.id === activeTab ? "absence-tab--active" : ""}"
             href="${routeHref(absenceRouteForTab(tab.id))}"
+            ${tab.id === activeTab ? 'aria-current="page"' : ""}
             data-link
           >
             ${escapeHtml(tab.label)}
@@ -11834,7 +11708,8 @@ function absenceModulePage(moduleItem, user, isDashboard = false, context = {}) 
 
       ${absenceUiState.message ? `<p class="module-feedback__notice">${escapeHtml(absenceUiState.message)}</p>` : ""}
       ${absenceUiState.error ? `<p class="module-feedback__error">${escapeHtml(absenceUiState.error)}</p>` : ""}
-      ${linkedAbsenceId() ? linkedAbsenceContent(user) : absenceActiveContent(activeTab, user, context)}
+      ${inbox ? absenceInboxSummary(user, inbox, activeTab) : ""}
+      ${linkedAbsenceId() ? linkedAbsenceContent(user) : absenceActiveContent(activeTab, user, { ...context, inbox })}
     </main>
   `;
 }
@@ -37158,13 +37033,14 @@ function driverReportTabs(items) {
       ${driverReportTabButton("reports", "Hlášení", reports)}
       ${driverReportTabButton("parts", "Náhradní díly", parts)}
       ${driverReportTabButton("archive", "Archiv", archive)}
-      ${driverReportTabButton("rules", "Pravidla a automatizace", "Cloud")}
-      ${driverReportTabButton("settings", "Nastavení", "Log")}
+      ${canViewModuleOperations() ? driverReportTabButton("rules", "Pravidla a automatizace", "Cloud") : ""}
+      ${canViewModuleOperations() ? driverReportTabButton("settings", "Nastavení", "Log") : ""}
     </div>
   `;
 }
 
 function driverReportsSettingsSection() {
+  if (!canViewModuleOperations()) return permissionInlineNotice();
   return `
     <section class="driver-report-settings" aria-labelledby="driver-report-settings-title">
       <div class="driver-report-panel__head">
@@ -38197,6 +38073,9 @@ async function validateDriverReportLicensePlate(form, value) {
 }
 
 function driverReportsPage(moduleItem, user, isDashboard = false) {
+  if (!canViewModuleOperations(user) && ["rules", "settings"].includes(driverReportsState.activeTab)) {
+    driverReportsState.activeTab = "reports";
+  }
   ensureDriverReportsData();
   if (driverReportsState.activeTab === "rules") {
     ensureModuleRulesData("driver-reports");
@@ -38527,6 +38406,7 @@ async function submitDriverReportSearch(form) {
 }
 
 function setDriverReportTab(tab) {
+  if (!canViewModuleOperations() && ["rules", "settings"].includes(tab)) return;
   driverReportsState.activeTab = ["reports", "parts", "archive", "rules", "settings"].includes(tab) ? tab : "reports";
   driverReportsState.selected = null;
   render();
@@ -44280,6 +44160,7 @@ function appErrorPage() {
 }
 
 async function apiJson(path, options = {}) {
+  const requestEpoch = sessionDataEpoch;
   const isFormData = options.body instanceof FormData;
   let response;
   try {
@@ -44297,6 +44178,11 @@ async function apiJson(path, options = {}) {
   }
   if (response.status === 401) sessionGuard.unauthorized();
   const payload = await response.json().catch(() => ({}));
+  if (requestEpoch !== sessionDataEpoch) {
+    const error = new Error("Relace se změnila. Obnovte stránku.");
+    error.code = "session_changed";
+    throw error;
+  }
 
   if (!response.ok) {
     const error = new Error(payload.error || "Požadavek se nepodařilo dokončit.");
@@ -53124,56 +53010,29 @@ async function loadAbsenceRequests(options = {}) {
     !authState.user ||
     !hasPermission(currentUser(), "absence", "view") ||
     absenceApiState.loading ||
-    (absenceApiState.loaded && options.force !== true)
+    ((absenceApiState.loaded || absenceApiState.error) && options.force !== true)
   ) {
     return;
   }
 
+  const epoch = sessionDataEpoch;
   absenceApiState.loading = true;
   absenceApiState.error = "";
 
   try {
-    const result = await apiJson("/api/absence-requests?limit=100");
-    absenceApiState.requests = Array.isArray(result.requests) ? result.requests : [];
+    const result = await apiJson("/api/absence-requests?limit=" + INBOX_LIMIT);
+    if (epoch !== sessionDataEpoch) return;
+    if (!Array.isArray(result.requests) || (result.apiStatus && result.apiStatus !== "ready")) throw new Error("Missing absence data");
+    absenceApiState.requests = result.requests;
     absenceApiState.apiStatus = result.apiStatus || "ready";
     absenceApiState.loaded = true;
     absenceApiState.loadedAt = new Date().toISOString();
   } catch (error) {
+    if (epoch !== sessionDataEpoch) return;
     absenceApiState.apiStatus = error.payload?.apiStatus || "waiting";
     absenceApiState.error = error.payload?.error || "Žádosti se teď nepodařilo načíst.";
   } finally {
-    absenceApiState.loading = false;
-  }
-
-  if (options.renderAfter !== false) {
-    render();
-  }
-}
-
-async function loadAbsenceApprovalRequests(options = {}) {
-  if (
-    authState.status !== "authenticated" ||
-    !authState.user ||
-    !hasPermission(currentUser(), "absence", "view") ||
-    absenceApiState.pendingLoading ||
-    (absenceApiState.pendingLoaded && options.force !== true)
-  ) {
-    return;
-  }
-
-  absenceApiState.pendingLoading = true;
-  absenceApiState.error = "";
-
-  try {
-    const result = await apiJson("/api/absence-requests/pending?limit=100");
-    absenceApiState.pendingRequests = Array.isArray(result.requests) ? result.requests : [];
-    absenceApiState.apiStatus = result.apiStatus || "ready";
-    absenceApiState.pendingLoaded = true;
-  } catch (error) {
-    absenceApiState.apiStatus = error.payload?.apiStatus || "waiting";
-    absenceApiState.error = error.payload?.error || "Žádosti ke schválení se teď nepodařilo načíst.";
-  } finally {
-    absenceApiState.pendingLoading = false;
+    if (epoch === sessionDataEpoch) absenceApiState.loading = false;
   }
 
   if (options.renderAfter !== false) {
@@ -53187,18 +53046,13 @@ function mergeAbsenceRequest(request) {
   }
 
   if (linkedAbsence.request?.id === request.id) linkedAbsence.request = normalizedApiAbsenceRequests([request])[0];
-  const pendingWasLoaded = absenceApiState.pendingLoaded;
+  absenceInbox.clear();
+  employeeHomeSummary.clear();
   absenceApiState.requests = [
     request,
     ...absenceApiState.requests.filter((item) => item.id !== request.id)
   ];
-  if (pendingWasLoaded) {
-    absenceApiState.pendingRequests = [
-      request,
-      ...absenceApiState.pendingRequests.filter((item) => item.id !== request.id)
-    ].filter((item) => requestStatusLabel(item) === "Čeká na schválení");
-  }
-  absenceApiState.loaded = true;
+  // A single saved item does not constitute a loaded company list.
 }
 
 function applyQuickDateChoice(choiceId) {
@@ -53344,6 +53198,7 @@ async function submitQuickAbsenceRequest() {
     quickAbsenceState.apiStatus = result.apiStatus || "ready";
     quickAbsenceState.missingEndpoint = "";
     mergeQuickAbsenceRecent(result.request);
+    mergeAbsenceRequest(result.request);
     quickAbsenceState.success = true;
   } catch (error) {
     quickAbsenceState.apiStatus = error.payload?.apiStatus || "waiting";
@@ -53377,7 +53232,7 @@ async function loadEmployeeList(options = {}) {
     !authState.user ||
     (employeeCardState.employeesLoaded && options.force !== true) ||
     employeeCardState.employeesLoading ||
-    !hasPermission(currentUser(), "absence", "view")
+    !canViewModule(currentUser(), "employees")
   ) {
     return;
   }
@@ -53417,7 +53272,7 @@ async function loadEmployeeCard(employeeId, options = {}) {
   employeeCardState.error = "";
   employeeCardState.message = "";
 
-  if (options.clearCurrent !== false && employeeCardState.employee?.id !== employeeId) {
+  if (options.clearCurrent !== false && !employeeCardMatchesId(employeeCardState.employee, employeeId)) {
     employeeCardState.employee = null;
     employeeCardState.absence = null;
     employeeCardState.vacationBalance = null;
@@ -53454,12 +53309,14 @@ async function loadEmployeeCard(employeeId, options = {}) {
       upsertEmployeeCardInList(detail.employee);
     }
 
-    const shouldLoadMedicalExam = canManageEmployeeMedicalExams(authState.user);
+    const shouldLoadMedicalExam = canViewEmployeeMedicalExam(detail.employee, authState.user);
+    const shouldLoadPrivateDetails = canViewEmployeePrivateDetails(detail.employee, authState.user);
+    const shouldLoadDocuments = canViewEmployeeDocuments(detail.employee, authState.user);
     const [vacation, absence, history, documents, medicalExam] = await Promise.allSettled([
       apiJson(`/api/employees/${encodeURIComponent(employeeId)}/vacation-balance`),
       apiJson(`/api/employees/${encodeURIComponent(employeeId)}/absence`),
-      apiJson(`/api/employees/${encodeURIComponent(employeeId)}/work-history`),
-      apiJson(`/api/employees/${encodeURIComponent(employeeId)}/documents`),
+      shouldLoadPrivateDetails ? apiJson(`/api/employees/${encodeURIComponent(employeeId)}/work-history`) : Promise.resolve({ items: [] }),
+      shouldLoadDocuments ? apiJson(`/api/employees/${encodeURIComponent(employeeId)}/documents`) : Promise.resolve({ documents: [], uploadStatus: "forbidden" }),
       shouldLoadMedicalExam
         ? apiJson(`/api/employees/${encodeURIComponent(employeeId)}/medical-exam`)
         : Promise.resolve(null)
@@ -53514,7 +53371,7 @@ function ensureEmployeeCardData(employeeId) {
 
   if (
     employeeId &&
-    employeeCardState.employee?.id !== employeeId &&
+    !employeeCardMatchesId(employeeCardState.employee, employeeId) &&
     employeeCardState.loadingId !== employeeId &&
     employeeCardState.failedId !== employeeId
   ) {
@@ -54485,7 +54342,7 @@ function resetModuleRulesState() {
 }
 
 function ensureModuleRulesData(moduleKey = "absence") {
-  if (!authState.user || moduleRulesState.loading) {
+  if (!canViewModuleOperations(authState.user) || moduleRulesState.loading) {
     return;
   }
 
@@ -54500,7 +54357,7 @@ function ensureModuleRulesData(moduleKey = "absence") {
 }
 
 async function loadModuleRules(moduleKey = moduleRulesState.moduleKey, options = {}) {
-  if (!authState.user || moduleRulesState.loading) {
+  if (!canViewModuleOperations(authState.user) || moduleRulesState.loading) {
     return;
   }
 
@@ -54545,7 +54402,7 @@ async function loadModuleRules(moduleKey = moduleRulesState.moduleKey, options =
 }
 
 async function loadModuleRuleAudit(moduleKey, ruleId, options = {}) {
-  if (!authState.user || !ruleId) {
+  if (!canViewModuleOperations(authState.user) || !ruleId) {
     return;
   }
 
@@ -55021,7 +54878,25 @@ async function logout() {
   await sessionGuard.signOut();
 }
 
+function clearSensitiveHrState() {
+  Object.keys(employeeCardState).forEach((key) => delete employeeCardState[key]);
+  Object.assign(employeeCardState, JSON.parse(JSON.stringify(initialEmployeeCardState)));
+  Object.assign(absenceApiState, { requests: [], loaded: false, loading: false, error: "", apiStatus: "waiting", loadedAt: "" });
+  absenceInbox.clear();
+  absenceUiState.requestView = null;
+  Object.assign(absenceUiState, { detailRequestId: "", rejectRequestId: "", rejectReason: "", actionLoadingId: "", employeeFilter: "", typeFilter: "", message: "", error: "", monthFilter: currentMonthKey() });
+  accessState = loadAccessState();
+  adminUsersState.users = [];
+  adminUsersState.loaded = false;
+  linkedAbsence = { key: "", loading: false, request: null, error: "" };
+  quickAbsenceState.recent = [];
+  quickAbsenceState.recentLoaded = false;
+  employeeHomeSummary.clear();
+}
+
 function clearLocalSession() {
+  sessionDataEpoch += 1;
+  clearSensitiveHrState();
   if (collectionRoutesPilotState.myDailyRouteNavigationActive) {
     stopCollectionDailyDriverNavigation({ renderAfter: false });
   }
@@ -55316,6 +55191,11 @@ function renderAuthenticatedApp(user) {
   }
 
   if (path === "/dashboard") {
+    if (!canViewModule(user, "dashboard")) {
+      app.innerHTML = forbiddenPage(user);
+      document.title = `Bez oprávnění | ${APP_NAME}`;
+      return;
+    }
     ensureCollectionRoutesSvozKaiserWatchdog(user);
     app.innerHTML = companyDashboardPage(user);
     ensureDataBoxPlusHomeStatus(user);
@@ -55387,17 +55267,16 @@ function renderAuthenticatedApp(user) {
     absenceUiState.tab = routeTab;
     void loadLinkedAbsenceRequest();
     const moduleItem = absenceModuleItem();
-    loadEmployeeList();
+    const needsList = !linkedAbsenceId() && routeTab !== "approval" &&
+      (routeTab !== "my" || absenceListScope(user) === "team");
+    if (needsList) loadEmployeeList();
     app.innerHTML = absenceModulePage(moduleItem, user, false, { tab: routeTab });
     const tabLabel = ABSENCE_TABS.find((tab) => tab.id === routeTab)?.label || "Dovolená / Nemoc";
     document.title = `${tabLabel} | ${APP_NAME}`;
     if (routeTab === "quick") {
       loadQuickAbsenceRequests();
-    } else {
+    } else if (needsList) {
       loadAbsenceRequests();
-      if (routeTab === "approval" || routeTab === "dashboard") {
-        loadAbsenceApprovalRequests();
-      }
     }
     return;
   }
@@ -55481,7 +55360,6 @@ function renderAuthenticatedApp(user) {
     if (moduleItem.id === "absence") {
       loadEmployeeList();
       loadAbsenceRequests();
-      loadAbsenceApprovalRequests();
       if (absenceUiState.tab === "quick" || normalizeRole(user?.role) === "ridic") {
         loadQuickAbsenceRequests();
       }
@@ -55556,7 +55434,6 @@ function renderAuthenticatedApp(user) {
     if (moduleItem.id === "absence") {
       loadEmployeeList();
       loadAbsenceRequests();
-      loadAbsenceApprovalRequests();
     }
     if (moduleItem.id === "fleet") {
       loadFleetVehicles();
@@ -55812,6 +55689,7 @@ function render() {
   const draftOwner = authState.status === "authenticated" ? authState.user?.id : null;
   if (formDraftOwner !== draftOwner) {
     absenceRequestDraft = null; absenceRequestDirty = false; tyresServiceDirty = false; fuelModuleFilters.clear();
+    absenceUiState.requestView = null;
     fleetUiState.assignmentDraft = null; fleetUiState.assignmentDirty = false; fleetUiState.assignmentEditorId = "";
     formDraftOwner = draftOwner;
     linkedAbsence = { key: "", loading: false, request: null, error: "" };
@@ -57186,6 +57064,10 @@ async function submitAbsenceRequest(form) {
     absenceRequestDraft = null; absenceRequestDirty = false;
     mergeAbsenceRequest(result.request);
     absenceUiState.tab = "my";
+    absenceUiState.typeFilter = "";
+    absenceUiState.employeeFilter = "";
+    absenceUiState.monthFilter = dateFrom.slice(0, 7);
+    absenceUiState.requestView = { id: result.request.id, weeks: 0 };
     const isApprovalRequest = requestStatusLabel(result.request) === "Čeká na schválení";
     setAbsenceNotice(
       requestStatusLabel(result.request) === "Evidováno"
@@ -57195,7 +57077,8 @@ async function submitAbsenceRequest(form) {
         ? absenceNotificationWarning(result.notification, "e-mail nadřízenému", user)
         : ""
     );
-    navigateToUrl(routeHref(absenceRouteForTab("my")));
+    const target = !personalRequest(result.request, user) && canBrowseTeam(user) ? "?prehled=zamestnanci" : "";
+    navigateToUrl(routeHref(absenceRouteForTab("my") + target));
     return true;
   } catch (error) {
     setAbsenceNotice("", error.payload?.error || "Žádost se nepodařilo uložit přes cloud API.");
@@ -57248,6 +57131,7 @@ function applyAbsenceFilters(form) {
   absenceUiState.departmentFilter = form.elements.department?.value || "";
   absenceUiState.problemOnly = Boolean(form.elements.problemOnly?.checked);
   absenceUiState.monthFilter = form.elements.month?.value || currentMonthKey();
+  absenceUiState.requestView = null;
   render();
 }
 
@@ -57381,7 +57265,7 @@ async function approveAbsenceRequest(requestId) {
     setAbsenceNotice("", error.payload?.error || "Žádost se nepodařilo schválit.");
   } finally {
     absenceUiState.actionLoadingId = "";
-    await loadAbsenceApprovalRequests({ force: true, renderAfter: false });
+    absenceInbox.clear();
     await loadAbsenceRequests({ force: true, renderAfter: false });
     render();
   }
@@ -57424,7 +57308,7 @@ async function rejectAbsenceRequest(requestId) {
     setAbsenceNotice("", error.payload?.error || "Žádost se nepodařilo zamítnout.");
   } finally {
     absenceUiState.actionLoadingId = "";
-    await loadAbsenceApprovalRequests({ force: true, renderAfter: false });
+    absenceInbox.clear();
     await loadAbsenceRequests({ force: true, renderAfter: false });
     render();
   }
@@ -58054,12 +57938,11 @@ async function applyEmployeeExcelImport() {
 }
 
 function canEditAccessUsers() {
-  const user = currentUser();
-  return hasPermission(user, "users", "edit") || hasPermission(user, "users", "manage");
+  return canManageUserAccess(currentUser());
 }
 
 function canManageAccessRoles() {
-  return hasPermission(currentUser(), "users", "manage");
+  return canManageUserAccess(currentUser());
 }
 
 function setAccessError(error, feedbackTarget = "") {
@@ -58096,13 +57979,13 @@ async function saveAccessUserForm(form) {
 
   if (!payload.name) {
     setAccessError("Vyplňte jméno uživatele.", "user");
-    render();
+    renderAccessUserDraft(payload, "name");
     return false;
   }
 
   if (!payload.email && !payload.phone) {
     setAccessError("Vyplňte alespoň e-mail nebo telefon.", "user");
-    render();
+    renderAccessUserDraft(payload, "email");
     return false;
   }
 
@@ -58110,7 +57993,7 @@ async function saveAccessUserForm(form) {
   const targetUserId = String(payload.id || form.dataset.userId || "").trim().toLowerCase();
   if (!payload.active && signedUserId && signedUserId === targetUserId) {
     setAccessError("Vlastní účet nejde vypnout, abyste se nezamkli mimo správu.", "user");
-    render();
+    renderAccessUserDraft(payload, "active");
     return false;
   }
 
@@ -58120,8 +58003,8 @@ async function saveAccessUserForm(form) {
     isFullAccessRole(currentUser()) &&
     !isFullAccessRole({ role: payload.role, active: true })
   ) {
-    setAccessError("Vlastní účet s plným přístupem nejde v testovacím režimu změnit na omezenou roli.", "user");
-    render();
+    setAccessError("Vlastní roli Admin nejde odebrat, abyste neztratili přístup ke správě.", "user");
+    renderAccessUserDraft(payload, "role");
     return false;
   }
 
@@ -58132,14 +58015,15 @@ async function saveAccessUserForm(form) {
     error: "",
     feedbackTarget: "user"
   });
-  render();
+  renderAccessUserDraft(payload);
 
   try {
     const savedSourceUser = findSavedAccessUser(form.dataset.userId);
     const isNewUser = !savedSourceUser?.id || String(payload.id || "").startsWith("draft-user-");
+    const requestPayload = isNewUser ? payload : accessUserPatchPayload(payload, savedSourceUser);
     const result = await apiJson(isNewUser ? "/api/users" : `/api/users/${encodeURIComponent(payload.id)}`, {
       method: isNewUser ? "POST" : "PATCH",
-      body: JSON.stringify(payload)
+      body: JSON.stringify(requestPayload)
     });
     const savedUser = result.user || payload;
     adminUsersState.users = mergeAccessUsers(adminUsersState.users, [savedUser]);
@@ -58165,18 +58049,19 @@ async function saveAccessUserForm(form) {
     return true;
   } catch (error) {
     console.error("smart_odpady_user_save_failed", error);
-    setAccessError("Změny se teď nepodařilo uložit. Zkuste to prosím znovu za chvíli.", "user");
-    render();
+    const validationMessage = error.status === 400 && typeof error.payload?.error === "string"
+      ? error.payload.error.trim()
+      : "";
+    setAccessError(validationMessage || "Změny se teď nepodařilo uložit. Zkuste to prosím znovu za chvíli.", "user");
+    renderAccessUserDraft(payload);
     return false;
   }
 }
 
 async function saveAccessUserStatus(user, active) {
   const payload = {
-    ...user,
     active,
-    status: active ? "active" : "disabled",
-    updatedAt: new Date().toISOString()
+    status: active ? "active" : "disabled"
   };
 
   setAccessState({
@@ -58193,7 +58078,7 @@ async function saveAccessUserStatus(user, active) {
       method: "PATCH",
       body: JSON.stringify(payload)
     });
-    const savedUser = result.user || payload;
+    const savedUser = result.user || { ...user, ...payload };
     adminUsersState.users = mergeAccessUsers(adminUsersState.users, [savedUser]);
     if (String(authState.user?.id || "") === String(savedUser.id || "")) {
       authState = {
@@ -58542,7 +58427,7 @@ function createAccessUser() {
   }
 
   const now = new Date().toISOString();
-  const role = "ridic";
+  const role = "pracovnik";
   upsertAccessUserInMemory({
     id: nextDraftUserId(),
     name: "Nový uživatel",
@@ -58555,7 +58440,7 @@ function createAccessUser() {
     managerName: "",
     active: true,
     status: "active",
-    permissions: userDefaultPermissions(role),
+    permissions: [],
     createdAt: now,
     updatedAt: now,
     lastLoginAt: null
@@ -58669,23 +58554,23 @@ function changeAccessUserRole(select) {
     isFullAccessRole(currentUser()) &&
     !isFullAccessRole({ role, active: true })
   ) {
-    setAccessError("Vlastní účet s plným přístupem nejde v testovacím režimu změnit na omezenou roli.", "user");
-    render();
+    setAccessError("Vlastní roli Admin nejde odebrat, abyste neztratili přístup ke správě.", "user");
+    renderAccessUserDraft({ ...accessUserFormData(form), role: user.role }, "role");
     return;
   }
 
   const sourceUser = accessUserFormData(form, {
     role,
-    permissions: userDefaultPermissions(role),
+    permissions: (user.permissions || []).filter((permission) => permission.allowed === false),
     updatedAt: new Date().toISOString()
   });
 
   upsertAccessUserInMemory({
     ...sourceUser,
     role,
-    permissions: userDefaultPermissions(role)
+    allowedModules: []
   }, "Role je změněná jen ve formuláři. Pro trvalou změnu použijte Uložit uživatele.");
-  render();
+  renderAccessUserDraft(sourceUser, "role");
 }
 
 document.addEventListener("submit", async (event) => {
@@ -59936,6 +59821,15 @@ document.addEventListener("change", async (event) => {
       employeeCardState.medicalExamDraft = normalizeEmployeeMedicalExamFormData(employeeMedicalExamFormData(form));
       render();
     }
+    return;
+  }
+
+  const absenceScope = event.target.closest("[data-absence-scope]");
+  if (absenceScope && canBrowseTeam(currentUser())) {
+    const query = absenceScope.value === "employees" ? "?prehled=zamestnanci" : "";
+    absenceUiState.employeeFilter = "";
+    absenceUiState.requestView = null;
+    navigateToUrl(routeHref(absenceRouteForTab("my") + query));
     return;
   }
 
@@ -62159,9 +62053,16 @@ document.addEventListener("click", async (event) => {
   const employeeDetailTab = event.target.closest("[data-employee-detail-tab]");
   if (employeeDetailTab) {
     const nextTab = employeeDetailTab.dataset.employeeDetailTab || "overview";
+    const fromTab = employeeDetailTab.matches(".employee-detail-tab");
     guardedAccessAction(() => {
       employeeCardState.activeDetailTab = nextTab;
       render();
+      if (fromTab) {
+        const focusTarget = isMobileViewport()
+          ? document.querySelector('.employee-card .mobile-section-select select')
+          : document.getElementById(`employee-detail-tab-${nextTab}`);
+        focusTarget?.focus({ preventScroll: true });
+      }
     });
     return;
   }
@@ -62406,6 +62307,32 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
+  const requestControl = event.target.closest(".leave-request :is([data-request-toggle], [data-week-step])");
+  if (requestControl) {
+    const id = requestControl.closest(".leave-request").dataset.requestId;
+    const step = requestControl.dataset.weekStep;
+    const previous = absenceUiState.requestView;
+    const weeks = previous?.id === id ? previous.weeks : 0;
+    absenceUiState.requestView = {
+      id, weeks: step === "0" ? 0 : weeks + Number(step || 0),
+      collapsed: step === undefined && requestControl.getAttribute("aria-expanded") === "true"
+    };
+    render();
+    const card = app.querySelector(`.leave-request[data-request-id="${CSS.escape(id)}"]`);
+    const target = step === undefined || step === "0" ? "[data-request-toggle]" : `[data-week-step="${step}"]`;
+    card?.querySelector(target)?.focus({ preventScroll: true });
+    return;
+  }
+
+  if (event.target.closest("[data-absence-refresh]")) {
+    absenceInbox.clear();
+    if (absenceUiState.tab === "dashboard" || absenceListScope(currentUser()) === "team") {
+      void loadAbsenceRequests({ force: true });
+    }
+    render();
+    return;
+  }
+
   const absenceDetail = event.target.closest("[data-absence-detail]");
   if (absenceDetail) {
     event.preventDefault();
@@ -62413,6 +62340,9 @@ document.addEventListener("click", async (event) => {
     if (linkedAbsenceId() && !absenceUiState.detailRequestId) {
       const url = new URL(location.href); url.searchParams.delete("request");
       history.replaceState({}, "", url); lastRenderedUrl = location.href;
+      linkedAbsence = { key: "", loading: false, request: null, error: "" };
+      absenceUiState.rejectRequestId = "";
+      absenceUiState.rejectReason = "";
     }
     render();
     return;
@@ -63184,6 +63114,17 @@ document.addEventListener("click", async (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  const employeeTab = event.target.closest?.(".employee-detail-tabs [role='tab']");
+  if (employeeTab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+    const tabs = [...employeeTab.closest("[role='tablist']").querySelectorAll("[role='tab']")];
+    const currentIndex = tabs.indexOf(employeeTab);
+    const nextIndex = event.key === "Home" ? 0
+      : event.key === "End" ? tabs.length - 1
+      : (currentIndex + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    event.preventDefault();
+    tabs[nextIndex]?.click();
+    return;
+  }
   const feedbackRow = event.target.closest?.("[data-feedback-case-open]");
   if (feedbackRow && ["Enter", " "].includes(event.key) && event.target === feedbackRow) {
     event.preventDefault();

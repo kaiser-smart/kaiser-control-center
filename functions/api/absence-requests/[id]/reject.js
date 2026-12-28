@@ -1,6 +1,7 @@
 import { getUsers, json, readJson, requireUserPermission } from "../../../_lib/auth.js";
 import {
   AbsenceRequestStoreError,
+  absenceRequestForNotification,
   rejectAbsenceRequestRecord
 } from "../../../_lib/absence-requests-store.js";
 import { sendAbsenceDecisionSms } from "../../../_lib/notification-service.js";
@@ -29,7 +30,7 @@ export async function onRequestPost({ request, env, params }) {
     const users = await getUsers(env);
     const payload = await readJson(request);
     const absenceRequest = await rejectAbsenceRequestRecord(env, users, user, requestId(request, params), payload);
-    const notification = await sendAbsenceDecisionSms(env, absenceRequest, "rejected");
+    const notification = await sendAbsenceDecisionSms(env, absenceRequestForNotification({ ...absenceRequest, rejectionReason: String(payload.reason || "").trim() }, users), "rejected");
     return json({ request: absenceRequest, notification, apiStatus: "ready" });
   } catch (error) {
     return absenceRequestError(error);

@@ -49,6 +49,8 @@ test("every business outcome has its own metadata tick without changing its resu
     const returned=await tick(f.env,options(),async()=>{calls++;return original;});
     assert.equal(returned,original); assert.equal(calls,1);
     assert.equal(f.rows().length,1); assert.ok(f.rows()[0].finished_at);
+    assert.equal(f.rows()[0].d1_binding,"DB_AUDIT");
+    assert.equal(f.rows()[0].database_name,"SMART_ODPADY_AUDIT");
     assert.equal((await heartbeat(f.env)).state,expected);
     assert.ok(!JSON.stringify(f.rows()).includes("privateField"));
     assert.ok(!JSON.stringify(f.rows()).includes("must not be persisted"));

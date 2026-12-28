@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { createSessionCookie, verifySession, clearSessionCookie, isMockEnabled } from '../functions/_lib/auth.js';
 import { onRequestPost } from '../functions/api/auth/verify.js';
-import { DEFAULT_USERS } from '../functions/_lib/default-users.js';
-
-const env = { AUTH_MODE: 'mock', AUTH_SESSION_TTL_SECONDS: '43200' };
-const user = DEFAULT_USERS[0];
+const user = { id: 'auth-session-fixture', name: 'Synthetic account', email: 'auth-session@example.test', role: 'admin', active: true, status: 'active' };
+const env = { AUTH_MODE: 'mock', AUTH_SESSION_TTL_SECONDS: '43200', AUTH_USERS_JSON: JSON.stringify([user]) };
 const realNow = Date.now;
 const issuedAt = 1800000000000;
 const requestFor = cookie => new Request('https://example.test/', { headers: { Cookie: cookie.split(';')[0] } });

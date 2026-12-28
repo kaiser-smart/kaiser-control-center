@@ -1,3 +1,4 @@
+import { attemptSummary } from "../functions/_lib/vistos-leadhub-writer.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -257,6 +258,30 @@ globalThis.fetch = originalFetch;
 assert.equal(preparedInitialization.historicalProfilesImported, 0);
 assert.ok(preparedR2.values.has("protected-sync/vistos-leadhub-profiles/state.json"));
 
+{
+  const start = new Date("2026-11-26T12:30:50.144Z");
+  const end = new Date("2026-11-26T12:45:00.000Z");
+  const contact = { Id: "private-example-id", Modified: "2026-11-26T12:30:50.000Z" };
+  assert.doesNotThrow(() => __test.assertModifiedWindow([contact], start, end));
+  assert.equal(start.toISOString(), "2026-11-26T12:30:50.144Z");
+  assert.throws(() => __test.assertModifiedWindow([contact,
+    { ...contact, Modified: "2026-11-26T12:30:49.999Z" },
+    { ...contact, Modified: "2026-11-26T12:46:00.001Z" },
+    { Id: contact.Id }, { Modified: "invalid" }
+  ], start, end, "control"), error => {
+    assert.equal(error.code, "vistos_contact_modified_filter_unreliable");
+    const diagnostic = attemptSummary({ owner: "fixture" }, {}, error);
+    assert.deepEqual(diagnostic.modifiedWindow,
+      { phase: "control", invalidWindow: false, checked: 5, missing: 2, before: 1, after: 1 });
+    assert.ok(!JSON.stringify(diagnostic).includes(contact.Id));
+    return true;
+  });
+  assert.throws(() => __test.assertModifiedWindow([], end, start), error => error.modifiedWindow.invalidWindow);
+  assert.throws(() => __test.assertModifiedWindow([contact], null, end), error => error.modifiedWindow.invalidWindow);
+  assert.throws(() => __test.assertModifiedWindow([{ Modified: "2025-01-01" }], start, end),
+    error => error.modifiedWindow.phase === "delta" && error.modifiedWindow.before === 1);
+  assert.ok(!("modifiedWindow" in attemptSummary({ owner: "fixture" }, {})));
+}
 assert.doesNotThrow(() => __test.assertModifiedWindow(
   [{ Id: "2", Modified: "2026-09-10T10:01:00Z" }],
   new Date("2026-09-10T09:50:00Z"),

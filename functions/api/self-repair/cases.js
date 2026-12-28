@@ -3,9 +3,11 @@ import {
   SelfRepairStoreError,
   SELF_REPAIR_ATTACHMENT_MAX_SIZE_BYTES,
   createUserReportedSelfRepairCase,
+  isPersonalFeedbackUser,
   listSelfRepairCases,
   selfRepairApiStatus
 } from "../../_lib/self-repair-store.js";
+import { getFeedbackCase } from "../../_lib/feedback-case-store.js";
 
 function selfRepairError(error, operation = "GET /api/self-repair/cases") {
   if (error instanceof SelfRepairStoreError) {
@@ -93,6 +95,15 @@ export async function onRequestPost({ request, env }) {
   try {
     const { input, attachment } = await selfRepairReportInput(request);
     const result = await createUserReportedSelfRepairCase(env, user, input, { attachment });
+    if (isPersonalFeedbackUser(user)) {
+      // A retry can return a case already triaged by a resolver. Keep the same
+      // public projection as the normal feedback detail response.
+      result.case = (await getFeedbackCase(env, user, result.case.id)).case;
+      if (result.feedback) {
+        const { internalNote, ...feedback } = result.feedback;
+        result.feedback = feedback;
+      }
+    }
     return json({
       ...result,
       apiStatus: selfRepairApiStatus(env),

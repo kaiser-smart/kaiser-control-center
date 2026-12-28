@@ -1,4 +1,5 @@
 import { json, requireUserPermission } from "../../../_lib/auth.js";
+import { isPersonalCollectionRouteRole, companyCollectionRouteReadResponse } from "../../../_lib/collection-route-access.js";
 import {
   CollectionRouteDriverEventsError,
   getCollectionRouteDriverRun
@@ -18,13 +19,17 @@ function errorResponse(error) {
 }
 
 export async function onRequestGet({ request, env, params }) {
-  const { response } = await requireUserPermission(env, request, "collection-routes", "view");
+  const { user, response } = await requireUserPermission(env, request, "collection-routes", "view");
   if (response) {
     return response;
   }
 
   try {
     const run = await getCollectionRouteDriverRun(env, routeId(request, params));
+    if (isPersonalCollectionRouteRole(user) &&
+        String(run.driverUserId || "").toLowerCase() !== String(user.id || "").toLowerCase()) {
+      return companyCollectionRouteReadResponse(user);
+    }
     return json({ run, apiStatus: "ready" });
   } catch (error) {
     return errorResponse(error);

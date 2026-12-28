@@ -2344,6 +2344,9 @@ body:has(.employee-editor-backdrop) {
   .employee-editor__footer > div {
     display: grid;
     grid-template-columns: 1fr;
+  }
+
+  .employee-editor__footer > div {
     width: 100%;
   }
 
@@ -18570,6 +18573,139 @@ body:has(.ai-assistant-promo-modal) {
   align-items: center;
 }
 
+/* Span only the rendered users sections. The shared 100-row sidebar would
+   otherwise add empty desktop grid gaps after the last section. */
+@media (min-width: 901px) {
+  #app .ui-system-v2[data-ui-module="users"] {
+    --access-layout-rows: 4;
+    --access-feedback-rows: 0;
+    --access-error-rows: 0;
+  }
+  #app .ui-system-v2[data-ui-module="users"]:has(> .access-editor) {
+    --access-layout-rows: 6;
+  }
+  #app .ui-system-v2[data-ui-module="users"]:has(> .access-notice) {
+    --access-feedback-rows: 1;
+  }
+  #app .ui-system-v2[data-ui-module="users"]:has(> .users-panel > .login-error) {
+    --access-error-rows: 1;
+  }
+  #app .ui-system-v2[data-ui-module="users"]:has(> [data-access-users-panel]) > .ui-pilot-sidebar {
+    grid-row: 1 / span calc(var(--access-layout-rows) + var(--access-feedback-rows) + var(--access-error-rows));
+  }
+
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(th, td) {
+    padding-inline: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(1) { width: 15%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(2) { width: 20%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(3) { width: 10%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(4) { width: 17%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(5) { width: 11%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(6) { width: 13%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) th:nth-child(7) { width: 14%; }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.users-contact, .manager-cell, .users-actions) {
+    min-width: 0;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .manager-cell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.manager-select, .users-actions > button, .access-status) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .users-actions > button {
+    padding-inline: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .access-status {
+    padding-inline: 6px;
+  }
+}
+
+/* Keep every user field readable before seven columns have enough space.
+   The mobile workspace continues to own its compact records below 721px. */
+@media (min-width: 721px) and (max-width: 1200px) {
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) {
+    position: relative;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    table-layout: auto;
+    background: transparent;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    clip-path: inset(50%);
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) tbody {
+    display: grid;
+    gap: 12px;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) tbody > tr:not([hidden]) {
+    display: block;
+    min-width: 0;
+    border: 1px solid var(--ui-v2-line, var(--line));
+    border-radius: var(--ui-v2-control-radius, 14px);
+    background: var(--ui-v2-surface-strong, #fff);
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) tbody > tr.users-table__row--selected:not([hidden]) {
+    background: var(--ui-v2-primary-pale, rgba(117, 189, 37, 0.08));
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td {
+    display: block;
+    min-width: 0;
+    padding: 10px 12px;
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(8rem, 0.35fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 8px 16px;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td[data-label]::before {
+    content: attr(data-label);
+    color: var(--ui-v2-muted, var(--muted));
+    font-size: 0.72rem;
+    font-weight: 900;
+    line-height: 1.2;
+    text-transform: uppercase;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) td:last-child {
+    border-bottom: 0;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.users-contact, .manager-cell, .users-actions) {
+    min-width: 0;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .manager-cell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) .access-status {
+    justify-self: start;
+  }
+  #app .ui-system-v2[data-ui-module="users"] .users-table:not(.mobile-records) :is(.manager-select, .users-actions > button) {
+    min-width: 44px;
+    max-width: 100%;
+    min-height: 44px;
+  }
+}
+
 .secondary-link--compact,
 .text-action--compact {
   min-height: 40px;
@@ -18760,6 +18896,285 @@ body:has(.ai-assistant-promo-modal) {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-top: 18px;
+}
+
+.access-role-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-card-radius, 18px);
+  background: var(--ui-v2-surface-strong, #fff);
+}
+
+.access-role-card h3 { margin: 0 0 12px; }
+.access-role-summary {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+
+.access-role-summary > div { min-width: 0; }
+.access-role-summary dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--theme-text, var(--ink));
+  font-weight: 700;
+}
+.access-role-summary dd {
+  margin: 7px 0 0;
+  color: var(--theme-muted, var(--muted));
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.access-form-section {
+  min-width: 0;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-card-radius, 18px);
+}
+.access-form-section legend {
+  padding: 0 6px;
+  color: var(--theme-text, var(--ink));
+  font-size: 1rem;
+  font-weight: 700;
+}
+.access-form .access-field-label {
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 8px;
+}
+.access-form-section .access-form-grid { align-items: end; }
+.access-form .access-form-help {
+  margin: 12px 0 0;
+  color: var(--theme-muted, var(--muted));
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.access-role-preview { margin-top: 20px; }
+.access-role-preview h3 {
+  margin: 0 0 12px;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.access-role-preview .access-role-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.access-role-preview .access-role-summary > div {
+  padding: 14px;
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-button-radius, 14px);
+  background: var(--ui-v2-surface-strong, #fff);
+}
+.access-form-section .access-switch {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 16px;
+  padding-block: 10px;
+  border-radius: var(--theme-button-radius, 14px);
+}
+.access-form-section .access-switch input { margin: 0; }
+.access-form .access-restrictions-note {
+  margin: 12px 0 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--theme-primary, var(--kaiser-green));
+}
+.access-editor .access-form-actions {
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+.access-role-catalog { margin-top: 16px; }
+.access-role-catalog > summary {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-button-radius, 14px);
+  background: var(--ui-v2-surface-strong, #fff);
+  color: var(--theme-text, var(--ink));
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.access-role-catalog > summary::-webkit-details-marker { display: none; }
+.access-role-catalog > summary > span:not(.access-role-catalog__arrow) { flex: 1; }
+.access-role-catalog > summary small { color: var(--theme-muted, var(--muted)); }
+.access-role-catalog__arrow { display: inline-flex; }
+.access-role-catalog[open] .access-role-catalog__arrow { transform: rotate(180deg); }
+.access-role-catalog > summary:focus-visible {
+  outline: 3px solid var(--theme-text, var(--ink));
+  outline-offset: 3px;
+}
+
+.employee-home-summary {
+  margin: 20px 0;
+  padding: 18px;
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-card-radius, 18px);
+  background: var(--theme-card, #fff);
+  color: var(--theme-text, var(--ink));
+}
+.employee-home-summary__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.employee-home-summary__heading h2 { margin: 0; font-size: 1.2rem; }
+.employee-home-summary__heading > span {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--ui-v2-primary-pale, #f3f8ee);
+  color: var(--theme-text, var(--ink));
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.employee-home-summary__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.employee-home-summary__grid > a {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 20px;
+  align-items: start;
+  gap: 12px;
+  min-width: 0;
+  min-height: 100px;
+  padding: 16px;
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-button-radius, 14px);
+  background: var(--ui-v2-surface-strong, #fff);
+  color: var(--theme-text, var(--ink));
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.employee-home-summary__grid > a:hover {
+  border-color: var(--theme-primary, var(--kaiser-green));
+  background: var(--ui-v2-primary-pale, #f3f8ee);
+}
+.employee-home-summary__icon,
+.employee-home-summary__arrow { display: inline-flex; align-items: center; justify-content: center; }
+.employee-home-summary__content { display: grid; min-width: 0; gap: 6px; }
+.employee-home-summary__content > strong { font-size: 0.95rem; line-height: 1.3; }
+.employee-home-summary__status { font-size: 0.875rem; font-weight: 600; line-height: 1.4; }
+.employee-home-summary__hint,
+.employee-home-summary__grid small { color: var(--theme-muted, var(--muted)); font-size: 0.78rem; line-height: 1.45; }
+.employee-home-summary a:focus-visible { outline: 3px solid var(--theme-text, var(--ink)); outline-offset: 3px; }
+.employee-home-deadlines { display: grid; gap: 6px; padding: 0; margin: 14px 0 0; list-style: none; }
+.employee-home-deadlines a {
+  display: flex;
+  min-height: 44px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--theme-button-radius, 14px);
+  color: var(--theme-text, var(--ink));
+  text-decoration: none;
+}
+.employee-home-deadlines a:hover { background: var(--ui-v2-surface-strong, #fff); }
+.employee-home-deadlines a > span { color: var(--theme-muted, var(--muted)); font-size: 0.85rem; }
+#app .employee-home-summary__icon svg.smart-icon { width: 32px; height: 32px; }
+#app .employee-home-summary__arrow svg.smart-icon { width: 20px; height: 20px; }
+
+/* Employee cards share the same neutral surfaces and section navigation as the other modules. */
+#app .employees-page :is(.employee-card-header, .employee-card-section, .employee-card-kpi) {
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-card-radius, 18px);
+  background: var(--theme-card, #fff);
+  box-shadow: var(--theme-shadow-card, none);
+}
+#app .employees-page .employee-card-header { gap: 16px; padding: 20px; }
+#app .employees-page .employee-card-header h2 { font-size: clamp(1.45rem, 2.4vw, 2rem); }
+#app .employees-page .employee-card-header p { font-weight: 600; }
+#app .employees-page .employee-overview-identity__meta { margin-top: 12px; gap: 8px 14px; }
+#app .employees-page .employee-overview-identity__meta a {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  color: var(--theme-text, var(--ink));
+}
+#app .employees-page .employee-overview-identity__meta a > span { min-width: 0; overflow-wrap: anywhere; }
+#app .employees-page .employee-overview-identity__meta svg.smart-icon { width: 20px; height: 20px; }
+#app .employees-page .employee-card-header__actions { flex-wrap: wrap; }
+#app .employees-page .employee-card-header__actions a { display: inline-flex; align-items: center; gap: 8px; }
+#app .employees-page .employee-card-header__actions svg.smart-icon { width: 20px; height: 20px; }
+#app .employees-page .employee-detail-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 5px;
+  border: 1px solid var(--theme-border, var(--line));
+  border-radius: var(--theme-card-radius, 18px);
+  background: var(--ui-v2-surface-soft, var(--theme-bg-surface));
+  box-shadow: var(--ui-v2-shadow-inset, none);
+  scrollbar-width: thin;
+}
+#app .employees-page .employee-detail-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 13px;
+  border: 1px solid transparent;
+  border-radius: var(--theme-button-radius, 14px);
+  background: transparent;
+  color: var(--theme-muted, var(--muted));
+  box-shadow: none;
+  font-weight: 700;
+  white-space: nowrap;
+}
+#app .employees-page .employee-detail-tab:hover { background: var(--ui-v2-surface-strong, #fff); }
+#app .employees-page .employee-detail-tab.is-active {
+  border-color: var(--theme-primary, var(--kaiser-green));
+  background: var(--ui-v2-primary-soft, #edf5e6);
+  color: var(--theme-text, var(--ink));
+}
+#app .employees-page .employee-detail-tab:focus-visible,
+#app .employees-page .employee-detail-tab-content:focus-visible {
+  outline: 2px solid var(--theme-text, var(--ink));
+  outline-offset: -2px;
+}
+
+@media (max-width: 1100px) {
+  .access-role-preview .access-role-summary { grid-template-columns: 1fr; }
+  .access-roles-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) {
+  .access-form-section { padding: 12px; border-radius: 12px; }
+  .access-form-section .access-form-grid,
+  .access-role-preview .access-role-summary,
+  .access-roles-grid { grid-template-columns: minmax(0, 1fr); }
+  .access-role-preview { margin-top: 16px; }
+  .access-form-section .access-switch { width: 100%; }
+  .access-editor .access-form-actions > .primary-action { width: 100%; }
+  .employee-home-summary { margin: 16px 0; padding: 12px; border-radius: 12px; }
+  .employee-home-summary__grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .employee-home-summary__grid > a { min-height: 88px; padding: 12px; gap: 10px; border-radius: 12px; }
+  #app .employees-page :is(.employee-card-header, .employee-card-section, .employee-card-kpi) { border-radius: 12px; box-shadow: none; }
+  #app .employees-page .employee-card-header { padding: 12px; gap: 12px; }
+  #app .employees-page .employee-card-header h2 { font-size: 1.35rem; }
+  #app .employees-page .employee-overview-identity__meta a { min-height: 44px; }
+  #app .employees-page .employee-card-header__toolbar { padding-top: 12px; gap: 12px; }
 }
 
 .role-card {

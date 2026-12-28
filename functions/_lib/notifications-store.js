@@ -112,7 +112,7 @@ function defaultDateTo() {
 
 export function canViewCentralNotifications(user) {
   const role = normalizeRole(user?.role);
-  return isFullAccessRole(user) || role === "kancelar";
+  return isFullAccessRole(user) || role === "management" || role === "kancelar";
 }
 
 function normalizeFilters(params) {

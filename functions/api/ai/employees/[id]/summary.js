@@ -29,7 +29,7 @@ function employeeSummaryError(error) {
 
 async function safeAbsenceSummary(env, users, user, employee) {
   try {
-    const absence = await employeeAbsenceDetail(env, users, user, employee.id);
+    const absence = await employeeAbsenceDetail(env, users, user, employee.userId || employee.id);
     const items = Array.isArray(absence.items) ? absence.items : [];
 
     return {

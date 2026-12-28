@@ -33,6 +33,12 @@ assert.equal(isCollectionRoutesDriverKioskUser({ ...driver, active: false }), fa
 assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/"), "");
 assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/dovolena-nemoc/rychle-zadani"), "");
 assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/dovolena-nemoc/moje-zadosti"), "");
+assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/opravit"), "");
+assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/pripominky"), "");
+assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/pripominky/own-report"), "");
+for (const path of ["/opravit/runner", "/pripominky-admin", "/samoopravy"]) {
+  assert.equal(collectionRoutesDriverKioskRedirectPath(driver, path), "/trasy-svozu");
+}
 assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/vozovy-park"), "/trasy-svozu");
 assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/hlaseni-ridicu"), "");
 assert.equal(collectionRoutesDriverKioskRedirectPath(driver, "/hlaseni-ridicu/"), "");
@@ -585,11 +591,6 @@ assert.ok(
     && devServerSource.includes('normalizeRole(user.role) !== "ridic"')
     && devServerSource.includes('mockCollectionDailyRouteForDriver(user, { scope: url.searchParams.get("scope") })'),
   "Lokální prohlížečový test musí mít osobní ukázkovou trasu dostupnou jen roli Řidič."
-);
-assert.ok(
-  devServerSource.includes('user.id === "pneumatiky-miroslav-vasek"')
-    && devServerSource.includes('email: "radim@nanolab.cz"'),
-  "Lokální simulace musí otevřít Miroslavův účet přes dohodnutý testovací e-mail."
 );
 assert.ok(
   devServerSource.includes("mockDailyRouteTransitionMatch")

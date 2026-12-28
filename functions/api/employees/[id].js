@@ -1,4 +1,5 @@
 import { getUsers, json, readJson, requireUserPermission } from "../../_lib/auth.js";
+import { UserStoreError } from "../../_lib/users-store.js";
 import {
   EmployeeStoreError,
   employeeApiStatus,
@@ -11,7 +12,7 @@ function employeeId(request, params) {
 }
 
 function employeeError(error) {
-  if (error instanceof EmployeeStoreError) {
+  if (error instanceof EmployeeStoreError || error instanceof UserStoreError) {
     return json({ error: error.message, code: error.code }, error.status);
   }
 
@@ -39,7 +40,7 @@ export async function onRequestGet({ request, env, params }) {
 }
 
 export async function onRequestPatch({ request, env, params }) {
-  const { user, response } = await requireUserPermission(env, request, "absence", "view");
+  const { user, response } = await requireUserPermission(env, request, "absence", "edit");
 
   if (response) {
     return response;

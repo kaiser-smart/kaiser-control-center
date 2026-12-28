@@ -209,6 +209,11 @@ if (localRelease && !process.env.VITE_GOOGLE_MAPS_API_KEY) {
 runVisible("node", ["scripts/pwa-release.test.mjs"]);
 runVisible("node", ["scripts/pwa-package-integrity.test.mjs"]);
 runVisible("node", ["scripts/auth-session.test.mjs"]);
+runVisible("npm", ["run", "test:simple-access"]);
+runVisible("node", ["scripts/employees-module.test.mjs"]);
+runVisible("node", ["scripts/employees-routes.test.mjs"]);
+runVisible("node", ["scripts/employee-detail-ui.test.mjs"]);
+runVisible("node", ["scripts/absence-modular-databases.test.mjs"]);
 runVisible("node", ["scripts/driver-parts-vin-pilot.test.mjs"]);
 runVisible("node", ["scripts/build.mjs"], {
   env: {

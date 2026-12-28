@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMetaModuleSource, resolveBuildMeta } from "./build-meta.mjs";
 import { materializeReceivablesUiSource, RECEIVABLES_UI_PATCH_URL } from "./receivables-ui-source.mjs";
+import { materializeEmployeeEditorUiSource } from "./employee-editor-ui-source.mjs";
 import { DEFAULT_USERS } from "../functions/_lib/default-users.js";
 import { normalizeUserInput } from "../functions/_lib/users-store.js";
 import {
@@ -11246,7 +11247,7 @@ const server = createServer(async (request, response) => {
       const [source, patch] = await Promise.all([
         readFile(filePath, "utf8"), readFile(RECEIVABLES_UI_PATCH_URL, "utf8")
       ]);
-      response.end(materializeReceivablesUiSource(source, patch));
+      response.end(materializeEmployeeEditorUiSource(materializeReceivablesUiSource(source, patch)));
     } catch (error) {
       console.error("Receivables UI source verification failed:", error.message);
       response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });

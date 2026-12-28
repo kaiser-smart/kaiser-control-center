@@ -38,7 +38,7 @@ export async function withReceivablesInvoiceHeartbeat(env, options, action) {
       if (!audit) throw new Error("audit unavailable");
       const result = await audit.prepare(`INSERT OR IGNORE INTO module_automation_runner_runs
         (id,module_key,runner_name,started_at,scheduled_at,triggered_by,status,message,d1_binding,database_name,cron,time_zone,created_at)
-        VALUES (?,'receivables',?,?,?,?,'running','invoice_tick_running','DB_AUDIT','smart-odpady','*/15 * * * *','Europe/Prague',?)`)
+        VALUES (?,'receivables',?,?,?,?,'running','invoice_tick_running','DB_AUDIT','SMART_ODPADY_AUDIT','*/15 * * * *','Europe/Prague',?)`)
         .bind(id, RUNNER, startedAt, new Date(scheduledMs).toISOString(), TRIGGER, startedAt).run();
       claimed = Number(result.meta?.changes) === 1;
     } catch { auditFailure(); }

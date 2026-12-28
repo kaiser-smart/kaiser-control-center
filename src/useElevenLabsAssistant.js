@@ -29,10 +29,8 @@ function signedUrlEndpoint(apiBaseUrl, assistantId, options = {}) {
   if (options.omitDriverReportVehicleContext === true) {
     query.set("diagnosticMode", DRIVER_REPORT_NO_VEHICLE_DIAGNOSTIC_MODE);
   }
-  const currentRoute = String(options.currentRoute || "").trim();
-  if (currentRoute === "/datove-schranky-plus" || currentRoute.startsWith("/trasy-svozu")) {
-    query.set("currentRoute", currentRoute);
-  }
+  const currentRoute = String(options.currentRoute ?? "").trim() || "/";
+  query.set("currentRoute", currentRoute);
   const tabletTestSession = String(options.tabletTestSession || "").trim();
   if (currentRoute.startsWith("/trasy-svozu") && tabletTestSession) {
     query.set("tabletTestSession", tabletTestSession);
