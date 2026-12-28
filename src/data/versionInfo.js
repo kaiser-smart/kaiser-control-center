@@ -20,6 +20,7 @@ export const versionInfo = {
 };
 
 export const versionNews = [
+  { title: "Kontrola systému: výsledky a neuzavřená evidence", text: "Přehled rozlišuje poslední výsledky automatizací od neuzavřených auditních záznamů. Bez doložené lease a heartbeatu zůstává aktivita neověřená; skutečné chyby a částečné neúspěchy jsou viditelné." },
   { title: "Zaměstnanci: zavření nezměněné karty", text: "Pouhé otevření importované karty nevyvolá upozornění na neuložené změny. Skutečné úpravy včetně vymazání pole zůstávají chráněné a uložené údaje o importu se zachovají. Potvrzení odchodu je dostupné nad otevřeným editorem." },
   { title: "Jednoduché role a vlastní údaje", text: "Admin nastavuje jednu pracovní roli a přímého nadřízeného. Pracovníci vidí vlastní personální údaje, řidiči také přidělené trasy a vozidla. Vedoucí mají pracovní přehled přímých podřízených; soukromé dokumenty zůstávají chráněné." },
   { title: "Párování jízd: menší dávky a přesnější diagnostika", text: "Kontrola jízd zpracovává celé sedmidenní období po menších dávkách. Neúspěšný přepočet má dohledatelný důvod; kandidátní výsledky zůstávají v kontrolním režimu." },

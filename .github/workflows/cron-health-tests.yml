@@ -1,0 +1,32 @@
+name: Cron health evidence
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/cron-run-health.js'
+      - 'functions/_lib/production-monitor-store.js'
+      - 'functions/api/system-check/**'
+      - 'src/system-check-cron-items.js'
+      - 'src/app.js'
+      - 'scripts/cron-health.test.mjs'
+      - 'scripts/system-check-modular-status.test.mjs'
+      - 'scripts/*-ui-source.mjs'
+      - 'scripts/simple-access-editor-source.test.mjs'
+      - 'patches/receivables-current-finance.patch'
+      - '.github/workflows/cron-health-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test scripts/cron-health.test.mjs
+      - run: node scripts/system-check-modular-status.test.mjs
+      - run: node --test scripts/receivables-ui-source.test.mjs scripts/simple-access-editor-source.test.mjs
+      - run: npm run lint
+      - run: npm run build

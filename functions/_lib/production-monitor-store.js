@@ -1,3 +1,4 @@
+import { classifyCronRun, summarizeCronHealth } from "./cron-run-health.js";
 import { getModuleDatabase } from "./databases.js";
 import { getAuditDatabase } from "./databases.js";
 
@@ -151,41 +152,95 @@ async function latestDatabaseCapacity(env) {
   }
 }
 
-const TERMINAL_CRON_STATUSES = new Set([
-  "blocked",
-  "completed",
-  "dry_run",
-  "error",
-  "failed",
-  "invalidated",
-  "ok",
-  "partial",
-  "partial_error",
-  "partial_failure",
-  "processed",
-  "requires_confirmation",
-  "skipped",
-  "success"
-]);
-
-function cronItem(key, label, row, options = {}) {
-  const status = cleanString(row?.status).toLowerCase() || "missing";
-  const finishedAt = cleanString(row?.finished_at || row?.recorded_at);
-  const terminal = TERMINAL_CRON_STATUSES.has(status) && Boolean(finishedAt);
+function cronItem(key, label, row, observedAt, options = {}) {
+  const state = classifyCronRun(row, { observedAt });
   return {
     key,
     label,
-    status,
-    terminal,
+    status: cleanString(row?.status).toLowerCase() || "missing",
+    ...state,
     startedAt: cleanString(row?.started_at || row?.recorded_at),
-    finishedAt,
+    finishedAt: cleanString(row?.finished_at || row?.recorded_at),
     message: cleanString(row?.message || row?.errors || options.message),
     errorCode: cleanString(row?.error_code),
     schedule: cleanString(options.schedule)
   };
 }
 
-async function latestCronHealth(env) {
+const CRON_EVIDENCE_SOURCES = [
+  ["moduleRunners", "module_automation_runner_runs"],
+  ["moduleAutomations", "module_automation_runs"],
+  ["dataBoxPlus", "data_box_plus_sync_runs"],
+  ["vehicleHistory", "vehicle_tracking_history_runs"],
+  ["vehicleAnalytics", "vehicle_tracking_analytics_runs"],
+  ["tripPairing", "fleet_trip_job_pairing_runs"],
+  ["orwii", "fleet_orwii_fuel_sync_runs"],
+  ["archives", "archive_runs"]
+];
+const CRON_EVIDENCE_LIMIT = 100;
+
+async function nonTerminalEvidence(auditDb, counts, observedAt) {
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  try {
+    const groups = await Promise.all(CRON_EVIDENCE_SOURCES.map(async ([source, table]) => {
+      if (!counts[source]) return [];
+      // Only a known producer's exact resource + rule + unique dedupe key can
+      // corroborate an unclosed automation row. Similar times/messages cannot.
+      const pairing = source === "moduleAutomations";
+      const result = await auditDb.prepare(pairing ? `
+        SELECT r.id, r.status, r.started_at, r.finished_at, r.dedupe_key,
+          r.module_key AS resource_key, p.id AS counterpart_id,
+          p.dedupe_key AS counterpart_dedupe_key, p.started_at AS counterpart_started_at,
+          p.finished_at AS counterpart_finished_at, p.status AS counterpart_status
+        FROM module_automation_runs r
+        LEFT JOIN fleet_trip_job_pairing_runs p
+          ON r.module_key = 'vehicle-tracking'
+          AND r.rule_id = 'vehicle-tracking-trip-job-pairing-phase1a'
+          AND p.dedupe_key = r.dedupe_key AND r.dedupe_key <> ''
+        WHERE r.status = 'running' OR r.finished_at IS NULL
+        ORDER BY r.started_at DESC, r.id
+        LIMIT ?
+      ` : `
+        SELECT r.id, r.status, r.started_at, r.finished_at
+        FROM ${table} r
+        WHERE r.status = 'running' OR r.finished_at IS NULL
+        ORDER BY r.started_at DESC, r.id
+        LIMIT ?
+      `).bind(CRON_EVIDENCE_LIMIT).all();
+      return (result.results || []).map((row) => {
+        const counterpart = row.counterpart_id ? {
+          id: row.counterpart_id, resource_key: "vehicle-tracking",
+          dedupe_key: row.counterpart_dedupe_key, status: row.counterpart_status,
+          started_at: row.counterpart_started_at, finished_at: row.counterpart_finished_at
+        } : null;
+        const state = classifyCronRun({ ...row, counterpart }, { observedAt });
+        return { source, id: row.id, status: row.status, startedAt: row.started_at,
+          finishedAt: row.finished_at || "", ...state };
+      });
+    }));
+    const rows = groups.flat();
+    const classificationCounts = {};
+    for (const row of rows) {
+      classificationCounts[row.classification] = (classificationCounts[row.classification] || 0) + 1;
+    }
+    const sampledBySource = Object.fromEntries(CRON_EVIDENCE_SOURCES.map(([source], index) => [source, groups[index].length]));
+    const truncated = CRON_EVIDENCE_SOURCES.some(([source]) => counts[source] > CRON_EVIDENCE_LIMIT);
+    const changedDuringRead = CRON_EVIDENCE_SOURCES.some(([source]) =>
+      sampledBySource[source] !== Math.min(counts[source], CRON_EVIDENCE_LIMIT));
+    return { status: rows.some((row) => row.classification === "unverified") || truncated || changedDuringRead
+        ? "NEOVĚŘENO" : total ? "WARNING" : "OK",
+      rows, classificationCounts, sampledBySource, sampleLimitPerSource: CRON_EVIDENCE_LIMIT,
+      sampledCount: rows.length, totalCount: total, truncated, changedDuringRead,
+      snapshot: "independent_reads",
+      note: "Počty označují řádky evidence, nikoli počet aktivních spuštění. Bez lease a heartbeatu nelze ověřit aktivitu ani osiření. Čtení zdrojů není společná transakce." };
+  } catch {
+    return { status: "NEOVĚŘENO", rows: [], totalCount: total, sampledCount: 0,
+      sampleLimitPerSource: CRON_EVIDENCE_LIMIT, truncated: total > 0, snapshot: "independent_reads",
+      note: "Podrobnosti neuzavřené evidence se nepodařilo načíst; počty nejsou důkazem aktivního běhu ani chyby." };
+  }
+}
+
+export async function latestCronHealth(env) {
   const auditDb = getAuditDatabase(env, { required: false });
   if (!auditDb) {
     return {
@@ -221,6 +276,7 @@ async function latestCronHealth(env) {
       `).all(),
       auditDb.prepare(`
         SELECT
+          strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS observed_at,
           (SELECT COUNT(*) FROM module_automation_runner_runs WHERE status = 'running' OR finished_at IS NULL) AS module_runners,
           (SELECT COUNT(*) FROM module_automation_runs WHERE status = 'running' OR finished_at IS NULL) AS module_automations,
           (SELECT COUNT(*) FROM data_box_plus_sync_runs WHERE status = 'running' OR finished_at IS NULL) AS data_box_plus,
@@ -256,25 +312,27 @@ async function latestCronHealth(env) {
       `).bind(JSON.stringify(expectedCapacityDomains), env.COLLECTION_ARCHIVE_DATABASE_ID || "").first()
     ]);
 
+    const observedAt = cleanString(nonTerminalCounts?.observed_at);
+    const item = (key, label, row, options) => cronItem(key, label, row, observedAt, options);
     const items = [
       ...(runnersResult.results || []).map((row) =>
-        cronItem(`runner:${cleanString(row.runner_name)}`, cleanString(row.runner_name), row, {
+        item(`runner:${cleanString(row.runner_name)}`, cleanString(row.runner_name), row, {
           schedule: row.cron
         })
       ),
-      cronItem("data-box-plus-sync", "Datové schránky Plus – synchronizace", dataBoxPlus, {
+      item("data-box-plus-sync", "Datové schránky Plus – synchronizace", dataBoxPlus, {
         schedule: "každých 30 minut"
       }),
-      cronItem("vehicle-tracking-history", "GPS historie vozidel", history, { schedule: "* * * * *" }),
-      cronItem("vehicle-tracking-analytics", "GPS analytika", analytics, { schedule: "*/5 * * * *" }),
-      cronItem("fleet-trip-job-pairing", "Párování jízd a zakázek", pairing, { schedule: "*/15 * * * *" }),
-      cronItem("orwii-fuel-sync", "ORWII palivo", orwii, { schedule: "17 * * * *" }),
+      item("vehicle-tracking-history", "GPS historie vozidel", history, { schedule: "* * * * *" }),
+      item("vehicle-tracking-analytics", "GPS analytika", analytics, { schedule: "*/5 * * * *" }),
+      item("fleet-trip-job-pairing", "Párování jízd a zakázek", pairing, { schedule: "*/15 * * * *" }),
+      item("orwii-fuel-sync", "ORWII palivo", orwii, { schedule: "17 * * * *" }),
       ...(archiveResult.results || []).map((row) =>
-        cronItem(`archive:${cleanString(row.source_table)}`, `Archivace ${cleanString(row.source_table)}`, row, {
+        item(`archive:${cleanString(row.source_table)}`, `Archivace ${cleanString(row.source_table)}`, row, {
           schedule: "*/5 * * * *"
         })
       ),
-      cronItem("database-capacity", "Kapacita databází", capacityResult
+      item("database-capacity", "Kapacita databází", capacityResult
         ? {
             status: Number(capacityResult.database_count || 0) === expectedCapacityDomains.length ? "completed" : "partial_failure",
             recorded_at: capacityResult.recorded_at
@@ -293,25 +351,26 @@ async function latestCronHealth(env) {
     };
     const nonTerminalCount = Object.values(nonTerminalBySource)
       .reduce((sum, count) => sum + count, 0);
-    const allTerminal = nonTerminalCount === 0 && items.length > 0 && items.every((item) => item.terminal);
-    const failed = items.some((item) => ["error", "failed", "partial_error", "partial_failure"].includes(item.status));
+    const summary = summarizeCronHealth(items, nonTerminalCount);
+    const evidence = await nonTerminalEvidence(auditDb, nonTerminalBySource, observedAt);
     return {
-      status: allTerminal ? (failed ? "WARNING" : "OK") : "ERROR",
+      ...summary,
+      observedAt,
       items,
       nonTerminalCount,
       nonTerminalBySource,
-      allTerminal,
-      note: allTerminal
-        ? "Všechny evidované cloudové běhy mají terminální stav."
-        : `${nonTerminalCount} evidovaných běhů nemá terminální stav.`
+      nonTerminalEvidence: evidence,
+      note: nonTerminalCount
+        ? `${nonTerminalCount} neuzavřených řádků evidence; nejsou automaticky aktuální chybou ani aktivní prací.`
+        : "Nejsou evidované neuzavřené běhy. Poslední výsledky samy neprokazují aktuální aktivitu plánovače."
     };
-  } catch (error) {
+  } catch {
     return {
       status: "NEOVĚŘENO",
       items: [],
       nonTerminalCount: null,
       allTerminal: false,
-      note: `Stavy cronů nelze načíst: ${cleanString(error?.message) || "neznámá chyba"}`
+      note: "Stavy cronů nelze načíst. Výsledek ani aktuální aktivita nejsou ověřené."
     };
   }
 }
