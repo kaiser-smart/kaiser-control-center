@@ -1,3 +1,4 @@
+import { systemCheckCronItems } from "./system-check-cron-items.js";
 import { ccsFuelMarkup, mountCcsFuel } from "./components/CcsFuel.js";
 import { RepairModule } from "./components/RepairModule.js";
 import { isMobileViewport } from "./mobileViewport.js";
@@ -35720,31 +35721,6 @@ function systemCheckDatabaseCapacityItems(data) {
   }] : []);
 }
 
-function systemCheckCronItems(data) {
-  const health = data?.cronHealth || {};
-  const items = Array.isArray(health.items) ? health.items : [];
-  if (!items.length) {
-    return [{
-      label: "Cloudové crony",
-      status: health.status || "NEOVĚŘENO",
-      detail: health.note || "Stavy cloudových běhů zatím nejsou dostupné."
-    }];
-  }
-  return items.map((item) => {
-    const status = String(item.status || "").toLowerCase();
-    const displayStatus = !item.terminal
-      ? "WARNING"
-      : ["error", "failed", "partial_error", "partial_failure"].includes(status)
-        ? "WARNING"
-        : "OK";
-    return {
-      label: item.label || item.key || "Cloudový cron",
-      status: displayStatus,
-      detail: `${item.status || "neznámý"} · ukončeno ${formatDateTime(item.finishedAt)}${item.schedule ? ` · plán ${item.schedule}` : ""}${item.message ? ` · ${item.message}` : ""}`
-    };
-  });
-}
-
 function systemCheckAccountsItems(data) {
   const accounts = Array.isArray(data?.dataBox?.accounts) ? data.dataBox.accounts : [];
   if (!accounts.length) {
@@ -35832,7 +35808,7 @@ function systemCheckPage(moduleItem, user) {
         ${systemCheckSection("Mobil", systemCheckMobileItems())}
         ${systemCheckSection("Automatizace", systemCheckAutomationItems(data))}
         ${systemCheckSection("Kapacita databází", systemCheckDatabaseCapacityItems(data))}
-        ${systemCheckSection("Ukončení cloudových cronů", systemCheckCronItems(data))}
+        ${systemCheckSection("Běhy cloudových automatizací", systemCheckCronItems(data, formatDateTime))}
         ${systemCheckSection("DS účty", systemCheckAccountsItems(data))}
         ${systemCheckExternalCard(data)}
       </section>
