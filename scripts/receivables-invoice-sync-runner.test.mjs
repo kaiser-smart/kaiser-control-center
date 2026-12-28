@@ -182,3 +182,67 @@ assert.equal(mostRecentReceivablesSourceSlot(new Date("2026-10-25T02:15:00Z")), 
 assert.equal(mostRecentReceivablesSourceSlot(new Date("2026-03-29T02:15:00Z")), "2026-03-28T17:30:00.000Z", "spring transition uses previous day's winter offset");
 assert.equal(mostRecentReceivablesSourceSlot(new Date("2026-12-06T05:45:00Z")), "2026-12-06T05:30:00.000Z");
 console.log("Four daily Prague slots, DST, missed-slot catch-up, source barriers, ARCHIVE acknowledgement and resumable publication passed");
+
+// Reproduce a 35k-row master within the 15 publication-only slots between
+// scheduled imports. The external source must never be polled by this loop.
+{
+  const original = globalThis.fetch;
+  const clock = Date.now;
+  const at = Date.parse("2026-09-25T08:45:00Z");
+  const opts = { triggeredBy: "invoice-cloudflare-cron", scheduledTime: at };
+  const page = (processedRows, overrides = {}, version = "rev1") => {
+    const done = processedRows >= 35581;
+    const ledgerPublication = { currentSourceVersion: version, processedRows, totalRows: 35581,
+      publishing: !done, resumeRequired: !done, status: done ? "published" : "publishing", reviewCount: 0 };
+    return Response.json({ action: "publish", apiStatus: "ready", writesLedger: true, ledgerPublication,
+      result: { persisted: true, writesLedger: true, done, pages: 10, attempts: 10,
+        recoveredPages: 0, overloadRecoveries: 0, ...overrides } });
+  };
+  function setup(handler) {
+    const f = runnerFixture();
+    delete f.state.summary.ledgerPublication;
+    globalThis.fetch = async (_, options) => {
+      const body = JSON.parse(options.body);
+      f.state.calls.push(body);
+      return handler(f.state.calls.length);
+    };
+    return f;
+  }
+  try {
+    let count = 0;
+    const f = setup(() => page(count = Math.min(count + 500, 35581)));
+    for (let slot = 0; slot < 15; slot++) {
+      const before = f.state.calls.length;
+      const result = await runReceivablesInvoiceSyncAutomation(f.env, { ...opts, scheduledTime: at + slot * 900000 });
+      assert.equal(result.ledgerPublication.processedRows, count);
+      assert.equal(f.state.calls.length - before, slot === 14 ? 2 : 5);
+    }
+    assert.equal(count, 35581);
+    assert.ok(f.state.calls.every(c => c.action === "publish"));
+    assert.equal((await runReceivablesInvoiceSyncAutomation(f.env, { ...opts, scheduledTime: at + 15 * 900000 })).action,
+      "incremental", "the next source slot still has priority");
+    assert.equal(f.state.calls.length, 73);
+    for (const [label, expected, handler] of [
+      ["no progress", 2, () => page(500)],
+      ["changed source", 2, i => page(i * 500, {}, "rev" + i)],
+      ["overload", 1, i => page(i * 500, { overloadRecoveries: 1 })],
+      ["lost reply", 1, i => page(i * 500, { recoveredPages: 1 })],
+      ["waiting", 1, () => Response.json({ apiStatus: "waiting", writesLedger: false })],
+      ["unconfirmed", 1, () => page(250, { writesLedger: false })],
+      ["error", 2, i => i === 1 ? page(500) : Response.json({ error: "busy" }, { status: 503 })],
+      ["clock", 1, i => { Date.now = () => clock() + 101000; return page(i * 500); }],
+      ["other worker", 1, i => page(i * 500)]
+    ]) {
+      const example = setup(handler);
+      const result = await runReceivablesInvoiceSyncAutomation(example.env,
+        label === "other worker" ? { ...opts, triggeredBy: "cloudflare-cron" } : opts);
+      Date.now = clock;
+      assert.equal(example.state.calls.length, expected, label);
+      if (label === "error") {
+        assert.equal(result.status, "error");
+        assert.equal(result.writesLedger, true, "retain earlier commits on a failed continuation");
+      }
+    }
+  } finally { globalThis.fetch = original; Date.now = clock; }
+}
+console.log("Bounded invoice publication, source slots, partial failures and backpressure passed.");
