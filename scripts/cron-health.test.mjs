@@ -100,6 +100,15 @@ test("unknown, future and contradictory timestamps never become green", () => {
   }
   assert.equal(classify(row, proof, "").healthStatus, "NEOVĚŘENO");
 });
+test("a reported failure cannot disappear just because its finish record is missing", () => {
+  for (const [status, expected] of [["error", "ERROR"], ["failed", "ERROR"], ["partial", "WARNING"]]) {
+    const state = classify({ ...row, status });
+    assert.equal(state.classification, "unverified");
+    assert.equal(state.terminal, false);
+    assert.equal(state.healthStatus, expected);
+    assert.equal(summarizeCronHealth([state], 107).currentStatus, expected);
+  }
+});
 test("107 unclosed rows cannot erase a genuine error or imply a healthy scheduler", () => {
   assert.equal(summarizeCronHealth([classify(counterpart)], 107).status, "WARNING");
   assert.equal(summarizeCronHealth([classify(counterpart)], 107).currentStatus, "OK");

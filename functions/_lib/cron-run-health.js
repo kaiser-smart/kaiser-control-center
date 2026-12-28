@@ -28,16 +28,24 @@ function completed(row, now) {
 }
 export function classifyCronRun(row, { observedAt, evidence = null, heartbeatMaxAgeMs = 120000 } = {}) {
   const now = time(observedAt);
-  const unknown = (reason) => ({ classification: "unverified", healthStatus: "NEOVĚŘENO",
+  let chronologyVerified = false;
+  const reportedStatus = text(row?.status).toLowerCase();
+  const unknown = (reason) => ({ classification: "unverified",
+    healthStatus: chronologyVerified && (FAILURES.has(reportedStatus) || WARNINGS.has(reportedStatus))
+      ? outcome(reportedStatus) : "NEOVĚŘENO",
     terminal: false, activityVerified: false, reason });
   if (!row || !Number.isFinite(now)) return unknown("Chybí záznam nebo ověřený čas databáze.");
   const start = time(row.started_at || row.recorded_at);
   if (!Number.isFinite(start) || start > now) return unknown("Čas zahájení chybí, je neplatný nebo leží v budoucnosti.");
+  chronologyVerified = true;
   if (completed(row, now)) return { classification: "completed", terminal: true,
     healthStatus: outcome(text(row.status).toLowerCase()), activityVerified: false,
     reason: "Doložený ukončený výsledek; neprokazuje aktuální aktivitu plánovače." };
   if (text(row.finished_at)) return unknown("Stav a čas ukončení si odporují nebo nejsou ověřitelné.");
 
+  if (FAILURES.has(reportedStatus) || WARNINGS.has(reportedStatus)) {
+    return unknown("Běh hlásí neúspěch nebo omezení; ukončení není doložené.");
+  }
   const counterpart = row.counterpart;
   if (text(row.dedupe_key) && text(row.resource_key)
       && text(counterpart?.dedupe_key) === text(row.dedupe_key)
