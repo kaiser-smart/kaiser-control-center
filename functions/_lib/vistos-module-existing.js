@@ -80,7 +80,12 @@ function invoiceProjection(row, columns, financeOptions) {
   const savedFlags = (() => { try { return JSON.parse(row.data_quality_flags_json || '[]'); } catch { return []; } })();
   const flags = invoiceFlags({ issueCode: Array.isArray(savedFlags) && savedFlags.includes('SOURCE_DETAIL_UNAVAILABLE') ? 'SOURCE_DETAIL_UNAVAILABLE' : '' }, invoice, amounts);
   const quality = invoiceQuality(flags, amounts.quality);
-  const safeAmounts = quality.amountsKnown && !quality.contradictory && quality.status !== 'review';
+  // Missing document metadata keeps the row in review but does not invalidate
+  // independently preserved, consistent monetary evidence. Source/detail or
+  // financial uncertainty still blocks these values, as before.
+  const metadataOnlyFlags = ['MISSING_DUE_DATE', 'MISSING_INVOICE_NUMBER', 'MISSING_VARIABLE_SYMBOL'];
+  const safeAmounts = quality.amountsKnown && !quality.contradictory
+    && quality.blockingFlags.every(flag => metadataOnlyFlags.includes(flag));
   const exactAmount = (key, sourceField) => {
     const evidence = amounts.evidence[key];
     if (!safeAmounts || evidence.field !== sourceField) return null;

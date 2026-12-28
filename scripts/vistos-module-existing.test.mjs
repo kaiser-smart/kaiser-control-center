@@ -151,6 +151,36 @@ test('source null/no-payment is supported; missing, derived, contradictory and l
   } finally { f.close(); }
 });
 
+test('missing invoice metadata retains review while consistent source monetary values remain readable', async () => {
+  for (const [field, flag] of [['dueDate','MISSING_DUE_DATE'], ['invoiceNumber','MISSING_INVOICE_NUMBER'], ['variableSymbol','MISSING_VARIABLE_SYMBOL']]) {
+    const f = fixture();
+    try {
+      f.alterPayload('1', payload => ({ ...payload, [field]: null }));
+      const { rows } = await f.read('id=1');
+      assert.equal(rows[0].quality.status, 'review');
+      assert.ok(rows[0].quality.flags.includes(flag));
+      assert.equal(rows[0].quality.amountsKnown, true);
+      assert.equal(rows[0].quality.contradictory, false);
+      assert.equal(rows[0].values.PriceWithTax, '1234.5600');
+      assert.equal(rows[0].values.AmountPaid, '234.5600');
+      assert.equal(rows[0].values.RemainToPay, '1000.0000');
+    } finally { f.close(); }
+  }
+  const f = fixture();
+  try {
+    f.alterPayload('1', payload => {
+      const { RemainToPay, ...raw } = payload.raw;
+      return { ...payload, dueDate: null, raw };
+    });
+    const { rows } = await f.read('id=1');
+    assert.equal(rows[0].quality.status, 'review');
+    assert.ok(rows[0].quality.flags.includes('MISSING_DUE_DATE'));
+    assert.equal(rows[0].values.PriceWithTax, '1234.5600');
+    assert.equal(rows[0].values.AmountPaid, '234.5600');
+    assert.equal(rows[0].values.RemainToPay, null, 'A computed balance remains distinct from source evidence');
+  } finally { f.close(); }
+});
+
 test('finance parser aliases are never relabeled as different original Vistos source fields', async () => {
   const f = fixture();
   try {
