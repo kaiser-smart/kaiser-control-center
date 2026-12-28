@@ -14,7 +14,7 @@ const proof = { authoritative: true, runId: row.id, resourceKey: row.resource_ke
   owner: "owner-1", generation: 7, leaseOwner: "owner-1", leaseGeneration: 7,
   heartbeatAt: "2026-12-28T09:59:30.000Z", leaseExpiresAt: "2026-12-28T10:01:00.000Z" };
 const classify = (value = row, evidence = null, clock = observedAt) =>
-  classifyCronRun(value, { observedAt: clock, evidence });
+  classifyCronRun(value, { observedAt: clock, evidence, heartbeatMaxAgeMs: 120000 });
 const counterpart = { ...row, id: "business-1", status: "ok", finished_at: "2026-12-28T09:59:00.000Z" };
 
 test("current run requires a matched owner, generation, lease and fresh heartbeat", () => {
@@ -33,6 +33,20 @@ test("waiting requires explicit reason, current checkpoint and future continuati
   for (const patch of [{ reason: "" }, { checkpointCurrent: false }, { checkpointGeneration: 6 },
     { checkpointId: "" }, { nextAttemptAt: observedAt }, { since: "2026-12-28T10:01:00.000Z" }]) {
     assert.equal(classify(row, { ...proof, leaseOwner: null, wait: { ...wait, ...patch } }).classification, "unverified");
+  }
+});
+test("waiting cannot ignore a competing owner or newer generation", () => {
+  const wait = { reason: "rate_limit", checkpointId: "cursor-42", checkpointCurrent: true,
+    checkpointGeneration: 7, since: "2026-12-28T09:59:00.000Z", nextAttemptAt: "2026-12-28T10:05:00.000Z" };
+  for (const patch of [{ leaseOwner: "other-owner" }, { leaseOwner: null, leaseGeneration: 8 },
+    { leaseOwner: undefined }, { leaseExpiresAt: "invalid" }]) {
+    assert.equal(classify(row, { ...proof, wait, ...patch }).classification, "unverified");
+  }
+});
+test("activity and orphan classification require an explicit per-resource heartbeat policy", () => {
+  assert.equal(classifyCronRun(row, { observedAt, evidence: proof }).classification, "unverified");
+  for (const heartbeatMaxAgeMs of [0, -1, NaN, Infinity]) {
+    assert.equal(classifyCronRun(row, { observedAt, evidence: proof, heartbeatMaxAgeMs }).classification, "unverified");
   }
 });
 test("orphaned requires expired lease, stale heartbeat and enforced fencing", () => {

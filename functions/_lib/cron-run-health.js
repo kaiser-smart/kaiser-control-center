@@ -1,6 +1,8 @@
 // Read-only evidence model. A schedule or an old "running" row is not a lease.
 // Lease evidence must be supplied by a trusted, run-scoped adapter; legacy audit
 // tables currently provide none. This module never acquires, renews or repairs it.
+// A trusted adapter must explicitly supply the reviewed per-resource heartbeat
+// threshold. There is deliberately no production default or recovery permission.
 const TERMINAL = new Set(["blocked", "completed", "dry_run", "error", "failed",
   "invalidated", "ok", "partial", "partial_error", "partial_failure", "processed",
   "requires_confirmation", "skipped", "success"]);
@@ -26,7 +28,7 @@ function completed(row, now) {
     && Number.isFinite(start) && Number.isFinite(end)
     && start <= end && end <= now;
 }
-export function classifyCronRun(row, { observedAt, evidence = null, heartbeatMaxAgeMs = 120000 } = {}) {
+export function classifyCronRun(row, { observedAt, evidence = null, heartbeatMaxAgeMs } = {}) {
   const now = time(observedAt);
   let chronologyVerified = false;
   const reportedStatus = text(row?.status).toLowerCase();
@@ -64,8 +66,12 @@ export function classifyCronRun(row, { observedAt, evidence = null, heartbeatMax
       || !text(e.owner) || !Number.isSafeInteger(e.generation) || e.generation < 1) {
     return unknown("Chybí autoritativní důkaz vlastníka, generace a pokračování tohoto běhu.");
   }
+  // The trusted adapter must provide the current generation even when a
+  // waiting task has deliberately released its lease. Absence is explicit null.
+  const noConcurrentOwner = e.leaseGeneration === e.generation
+    && (e.leaseOwner === null || (e.leaseOwner === e.owner && time(e.leaseExpiresAt) > now));
   const wait = e.wait;
-  if (wait && text(wait.reason) && text(wait.checkpointId)
+  if (noConcurrentOwner && wait && text(wait.reason) && text(wait.checkpointId)
       && wait.checkpointGeneration === e.generation && wait.checkpointCurrent === true
       && Number.isFinite(time(wait.since)) && time(wait.since) >= start && time(wait.since) <= now
       && time(wait.nextAttemptAt) > now && time(wait.nextAttemptAt) > time(wait.since)) {
