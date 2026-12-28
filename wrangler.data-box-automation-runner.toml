@@ -17,4 +17,6 @@ database_name = "SMART_ODPADY_AUDIT"
 database_id = "5abc8fa4-c155-4bf0-9c46-2db73d6d98e0"
 
 [triggers]
-crons = ["*/30 * * * *"]
+# KAI-45 / S01: keep the rule definitions and run history, retire only
+# scheduled rule execution. DS+ ingestion and digest have separate Workers.
+crons = []
