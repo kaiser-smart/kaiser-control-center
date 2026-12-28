@@ -134,6 +134,21 @@ export function auditPressure(bytes, ceiling) {
   return { band: null, level: "ok" };
 }
 
+async function recordCapacityWarning(db, snapshot) {
+  const { databaseId, domain, sizeBytes, maxBytes, recordedAt } = snapshot;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw Error("Invalid capacity limit");
+  const threshold = sizeBytes * 100 >= maxBytes * 90 ? 90 : sizeBytes * 100 >= maxBytes * 85 ? 85 : 0;
+  if (!threshold) return;
+  const key = ["s13", databaseId, recordedAt.slice(0, 10), threshold].join(":");
+  const detail = "S13 · " + domain + " dosáhla hranice " + threshold + " % provozního limitu.";
+  await db.prepare(`
+    INSERT INTO audit_events (id, event_type, module_key, severity, idempotency_key, detail, metadata_json, created_at)
+    VALUES (?, 'database_capacity_threshold', 'integrations', ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO NOTHING
+  `).bind(key, threshold === 90 ? "error" : "warning", key, detail,
+    JSON.stringify({ domain, threshold, sizeBytes, maxBytes }), recordedAt).run();
+}
+
 async function notifyPressure(db, snapshot, pressure) {
   if (!pressure.band) return;
   const day = snapshot.recordedAt.slice(0, 10);
@@ -163,17 +178,6 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
     id: env.COLLECTION_ARCHIVE_DATABASE_ID, get: () => env.DB_COLLECTION_ARCHIVE
   }] : [];
   for (const definition of [...DATABASES, ...dedicated]) {
-    if (definition.domain === "legacy" && !legacyProbeDue) {
-      results.push({
-        ok: true,
-        skipped: true,
-        domain: definition.domain,
-        name: definition.name,
-        reason: "legacy_daily_probe_deferred",
-        recordedAt
-      });
-      continue;
-    }
     try {
       const db = definition.get(env);
       const pages = await pageStats(db);
@@ -209,6 +213,7 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
         estimatedDaysToFull
       };
       await persistSnapshot(auditDb, snapshot, indexes);
+      await recordCapacityWarning(auditDb, snapshot);
       if (pressure) await notifyPressure(auditDb, snapshot, pressure);
       results.push({ ok: true, ...snapshot, objectCount: indexes.length,
         payloadProbeDeferred: true, indexInventoryDeferred: !legacyProbeDue, jobsCapacityBand: pressure?.band });
@@ -229,4 +234,4 @@ export async function runDatabaseCapacityMonitor(env, options = {}) {
   };
 }
 
-export const __test = { DATABASES, pageStats, legacyDailyProbeDue };
+export const __test = { recordCapacityWarning, DATABASES, pageStats, legacyDailyProbeDue };

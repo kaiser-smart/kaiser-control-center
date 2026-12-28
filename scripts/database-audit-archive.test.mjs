@@ -1,3 +1,4 @@
+import { mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -44,6 +45,8 @@ const bucket = {
 };
 const env = { DB_CORE:db, DB_MESSAGES:db, DB_AUDIT:db, DB_ARCHIVE:db, SMART_ODPADY_DB:db, R2_ARCHIVE:bucket };
 const now = Date.parse("2026-07-25T10:00:00Z");
+// The audited legacy read stamps new Date(), independently of the archive clock.
+mock.timers.enable({ apis: ["Date"], now });
 const originalNow = Date.now;
 Date.now = () => now + 101*86400000;
 for (const [size,band] of [[3999999999,null],[4000000000,"80"],[4500000000,"90"],
@@ -52,7 +55,8 @@ assert.equal(auditPressure(1,null).level,"warning");
 const tick = async scheduledTime => runDatabaseCapacityMonitor(env, {scheduledTime});
 const result = await tick(now);
 assert.equal(result.status, "completed");
-assert.equal(result.results.filter(x=>!x.skipped).length,4);
+assert.equal(result.results.filter(x=>!x.skipped).length,5);
+assert.ok(result.results.some(x=>x.domain==="legacy" && x.ok && !x.skipped && x.indexInventoryDeferred));
 assert.ok(result.results.filter(x=>!x.skipped).every(x=>x.payloadProbeDeferred && x.indexInventoryDeferred));
 assert.equal(result.results.find(x=>x.domain==="audit").jobsCapacityBand, "80");
 assert.ok(!queries.some(q=>/SUM\s*\(|COUNT\s*\(|sqlite_schema/i.test(q)));
@@ -96,4 +100,5 @@ for(const receipt of sql.prepare("SELECT * FROM archive_runs").all()) {
 }
 assert.ok(!queries.some(q=>/\b(DELETE|UPDATE|DROP)\b/i.test(q)));
 Date.now = originalNow;
+mock.timers.reset();
 console.log("Capacity bands, inventory cadence, R2 integrity, retention, race and retry passed.");
