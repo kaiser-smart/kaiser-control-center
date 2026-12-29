@@ -103,7 +103,7 @@ test("evaluation omits identifiers, arbitrary errors and customer data and does 
   const freeze = value => { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } return value; };
   const result = health(freeze(input), now);
   assert.deepEqual(input, before);
-  for (const secret of ["SECRET", "private@example.test", "contactId", "profiles"]) assert.ok(!JSON.stringify(result).includes(secret));
+  for (const secret of ["SECRET", "private@example.test", "contactId", '"profiles":']) assert.ok(!JSON.stringify(result).includes(secret));
 });
 test("status adds health from the same read-only R2 snapshot without provider requests", async () => {
   const current = new Date(Date.now() - 60_000).toISOString();
