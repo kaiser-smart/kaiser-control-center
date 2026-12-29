@@ -5028,8 +5028,19 @@ export async function createCollectionRoutesManualImportPreview(env, user, { tex
 // Compare field presence in the unmodified Vistos page with its enriched
 // preview. No raw identifiers, address data or proposed routes leave this check.
 export function compareKaiserSourceRows(sourceRows, preview) {
-  const key = (contract, row) => cleanString(contract) && cleanString(row)
-    ? JSON.stringify([cleanString(contract), cleanString(row)]) : null;
+  if (!Array.isArray(sourceRows) || !Array.isArray(preview?.rows)) {
+    throw new CollectionRoutesStoreError(
+      "Podklady pro čtecí porovnání zdroje nejsou dostupné.",
+      503, "collection_routes_source_comparison_unavailable"
+    );
+  }
+  // Foreign-key objects and unsafe numbers must never become shared string IDs
+  // such as "[object Object]". Only explicit, lossless scalar IDs can be paired.
+  const scalarId = value => typeof value === "string" ? value.trim()
+    : typeof value === "number" && Number.isSafeInteger(value) ? String(value) : "";
+  const firstId = (...values) => values.map(scalarId).find(Boolean) || "";
+  const key = (contract, row) => scalarId(contract) && scalarId(row)
+    ? JSON.stringify([scalarId(contract), scalarId(row)]) : null;
   const index = (rows, keyOf) => {
     const byKey = new Map();
     for (const row of rows) {
@@ -5038,15 +5049,19 @@ export function compareKaiserSourceRows(sourceRows, preview) {
     }
     return byKey;
   };
-  const pageKey = r => key(r.Contract_FK_RecordId || r.Contract_FK || r.Contract_FK_Id || r.ContractId, r.Id || r.RecordId);
-  const mappedKey = r => key(r.contractId, r.contractRowId);
-  const rows = preview.rows.filter(r => r.svozKaiserIncluded === true && r.sourceEntity === "ContractRow");
+  const pageKey = r => key(firstId(r?.Contract_FK_RecordId, r?.Contract_FK, r?.Contract_FK_Id, r?.ContractId), firstId(r?.Id, r?.RecordId));
+  const mappedKey = r => key(r?.contractId, r?.contractRowId);
+  const rows = preview.rows.filter(r => r?.svozKaiserIncluded === true && r.sourceEntity === "ContractRow");
   const source = index(sourceRows, pageKey);
   const mapped = index(rows, mappedKey);
   const field = () => ({ presentBoth: 0, pageOnly: 0, previewOnly: 0, absentBoth: 0, unavailable: 0 });
   const result = {
+    comparisonMode: "field_presence", valueEqualityVerified: false,
+    sourceStage: "get_page_before_enrichment", previewStage: "enriched_preview",
     pageRows: sourceRows.length, previewRows: rows.length, matched: 0, ambiguous: 0, missingInPreview: 0,
-    missingOnPage: rows.filter(r => !source.has(mappedKey(r))).length,
+    unkeyedPageRows: sourceRows.filter(r => !pageKey(r)).length,
+    unkeyedPreviewRows: rows.filter(r => !mappedKey(r)).length,
+    missingOnPage: rows.filter(r => mappedKey(r) && !source.has(mappedKey(r))).length,
     address: field(), days: field(), interval: field(), nonRegular: 0, possibleDuplicateRows: 0
   };
   const compare = (target, raw, value) => {
@@ -5057,8 +5072,9 @@ export function compareKaiserSourceRows(sourceRows, preview) {
   const fields = preview.metadata?.consistencyFields;
   function pageValue(row, name) {
     const spec = fields?.fields?.[name];
-    if (fields?.readFailed || !spec?.confirmed) return null;
-    const columns = (spec.columns || []).filter(c => c.entityName === "ContractRow" && c.columnName);
+    if (fields?.readFailed || spec?.confirmed !== true) return null;
+    const columns = (Array.isArray(spec.columns) ? spec.columns : [])
+      .filter(c => c?.entityName === "ContractRow" && typeof c.columnName === "string" && c.columnName.trim());
     return columns.length ? firstNonEmpty(...columns.map(c => readVistosColumnValue(row, c.columnName))) : null;
   }
   for (const raw of sourceRows) {

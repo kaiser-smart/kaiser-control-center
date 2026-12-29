@@ -1,0 +1,41 @@
+name: Collection route source comparison
+on:
+  pull_request:
+    paths:
+      - 'functions/_lib/collection-route*.js'
+      - 'functions/api/collection-routes/**'
+      - 'scripts/collection-route*.test.mjs'
+      - 'package.json'
+      - '.github/workflows/collection-route-source-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: collection-route-source-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  source-comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Source identity, field presence and privacy
+        run: node --test scripts/collection-route-source-comparison.test.mjs
+      - name: Complete source parser regressions
+        run: node scripts/collection-route-source-parser.test.mjs
+      - name: SQLite publication, concurrency and read-only routes
+        run: |
+          node scripts/collection-routes-import-publication.test.mjs
+          node scripts/collection-routes-concurrency.test.mjs
+          node scripts/collection-routes-readonly-calculator.test.mjs
+          node scripts/collection-routes-operational-contract.test.mjs
+          node scripts/collection-routes-snapshot-health.test.mjs
+      - run: npm run lint
+      - run: npm run build
+      - run: git diff --check origin/main...HEAD

@@ -94,3 +94,21 @@ assert.equal(blockedReceivables.capacityGuard, true);
 assert.equal(legacyCalls, 0);
 
 console.log("database architecture tests: ok");
+
+{
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE audit_events(id TEXT PRIMARY KEY,event_type TEXT,module_key TEXT,severity TEXT,idempotency_key TEXT UNIQUE,detail TEXT,metadata_json TEXT,created_at TEXT)");
+  const sink = { prepare: sql => ({ bind: (...args) => ({ run: () => db.prepare(sql).run(...args) }) }) };
+  const emit = (sizeBytes, databaseId = "test", day = "01") =>
+    capacityMonitorTest.recordCapacityWarning(sink, { databaseId, domain: "legacy", sizeBytes,
+      maxBytes: 10000, recordedAt: "2026-01-" + day + "T12:00:00Z" });
+  for (const n of [8499,8500,8999,9000,9999,9000]) await emit(n);
+  await emit(9500, "other");
+  await emit(9000, "test", "02");
+  assert.deepEqual(db.prepare("SELECT severity FROM audit_events ORDER BY rowid").all().map(row => row.severity),
+    ["warning","error","error","error"]);
+  assert.deepEqual(db.prepare("SELECT json_extract(metadata_json,'$.sizeBytes') AS size FROM audit_events ORDER BY rowid").all().map(row => row.size),
+    [8500,9000,9500,9000]);
+  db.close();
+}
