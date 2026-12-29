@@ -58,3 +58,16 @@ Import nikdy neposílá požadavek na změnu odběru newsletteru nebo svátků a
 Produkční Pages se nasazují pouze stávajícím `npm run deploy:pages:production` z čistého aktuálního `main`. Poté se nasadí konfigurace `wrangler.vistos-leadhub-profile-sync-runner.toml`; incidentní `RECOVERY_OWNER` už není potřebný. Doložit se musí doklad obnovy aktuální dávky a nejméně dva následující automatické běhy. Lokální test ani zelené CI toto nenahrazuje.
 
 Při návratu starší verze je nutné nejprve ověřit, že neběží obnova; starý backend neumí nové opakované claimy ani stav `RELEASED`. Návrat proto vyžaduje koordinované převedení stavu, nikoli pouhé přepnutí verze. Zámek se ručně nemaže a neověřené kontakty se znovu nespouštějí.
+
+## Čtecí podklad dohledu (KAI-64)
+
+Chráněný stav nově přidává agregát `monitoring` ze stejného čtecího snímku. Neprovádí další požadavky na Vistos/LeadHub ani zápisy do R2. Obsahuje pouze pevné kódy důvodů a agregované počty, bez identit, adres, deníků a účtenek.
+
+- `HEALTHY`: čerstvý úspěšný běh i zachycení zdroje, prázdné fronty, žádné nevyřešené karantény a potvrzený applied checkpoint.
+- `WORKING`: čerstvý běh se zbývající prací nebo platným zámkem. Samotná neprázdná fronta ani `WRITER_BUSY` nejsou výpadek.
+- `REVIEW`: karantény, odmítnuté profily nebo nedoložené úplné doručení po vyprázdnění front. Nedává oprávnění k jejich uvolnění.
+- `BLOCKED`: neověřené údaje, bezpečnostní problém, aktuální chyba, úspěch či zachycení starší 15 minut nebo neprovedená obnova zámku po jeho čekací lhůtě a další minutě na alarm. Budoucí čas za tolerancí 30 sekund není důkaz čerstvosti.
+
+`deliveryComplete` potvrzuje jen stav tohoto snímku. Není dokladem správného rozřazení celého živého zdroje ani doručení upozornění. `alertRecommended` je podklad pro dohled, nikoli výsledek odeslání. Tato změna nezřizuje automatizaci Mého Dota, nemění vypnutou kontrolu na Macu ani nepřidává druhého zapisovatele.
+
+Před uzavřením KAI-64 je nadále nutné živě doložit nejméně dva automatické běhy, zpracování změn a cílový readback, jednotlivě vyhodnotit zbývající karantény a ověřit aktivní cloudový dohled v určeném Dotovi včetně doručení Radimovi. Kontrolní zpráva nesmí jít zákazníkům. Dohled musí upozorňovat jen na změnu incidentu a jeho obnovu, aby trvalá karanténa negenerovala opakované stejné zprávy. Chyba přihlášení či nedostupný stav je neověřený dohled, nikoli zdravá synchronizace.

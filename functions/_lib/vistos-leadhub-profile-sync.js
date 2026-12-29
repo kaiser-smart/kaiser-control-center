@@ -14,6 +14,8 @@ import {
 import { WRITER_BUDGET_MS, recoveryDue, writerContext, fencedWriterEnv, writeAttempt, releaseWriter,
   attemptSummary, LAST_ATTEMPT_KEY } from "./vistos-leadhub-writer.js";
 
+import { classifyVistosLeadHubSyncHealth } from "./vistos-leadhub-sync-health.js";
+
 const AUDIT_PREFIX = "protected-audits/vistos-contact-cleanup-v4";
 const AUDIT_LATEST_KEY = `${AUDIT_PREFIX}/latest.json`;
 const SYNC_PREFIX = "protected-sync/vistos-leadhub-profiles";
@@ -2766,7 +2768,10 @@ async function runProfileSyncUnlocked(env, options, writer, initialState) {
 
 export async function readVistosLeadHubProfileSyncStatus(env) {
   const state = await getJson(bucket(env), SYNC_STATE_KEY);
-  if (!state) return { syncStatus: "BLOCKED", reason: "not_initialized" };
+  if (!state) {
+    const status = { syncStatus: "BLOCKED", reason: "not_initialized" };
+    return { ...status, monitoring: classifyVistosLeadHubSyncHealth(status) };
+  }
   const lock = await getJson(bucket(env), WRITER_LOCK_KEY);
   const business = await getJson(bucket(env), BUSINESS_STATE_KEY);
   const attempt = await getJson(bucket(env), LAST_ATTEMPT_KEY);
@@ -2797,7 +2802,7 @@ export async function readVistosLeadHubProfileSyncStatus(env) {
   } : null;
   const lockStartedAt = validDate(lock?.startedAt);
   const lockActive = Boolean(lock && lock.phase !== "RELEASED");
-  return {
+  const status = {
     syncStatus: lockActive ? "WRITER_BUSY_OR_RECONCILIATION_REQUIRED" : current ? state.status : "BLOCKED",
     storedStatus: state.status,
     lastRunCurrent: Boolean(current),
@@ -2868,6 +2873,7 @@ export async function readVistosLeadHubProfileSyncStatus(env) {
     historicalBulkImportEnabled: Boolean(state.historicalImport),
     messagesEnabled: false
   };
+  return { ...status, monitoring: classifyVistosLeadHubSyncHealth(status) };
 }
 
 export const __test = {

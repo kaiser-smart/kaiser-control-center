@@ -68,6 +68,8 @@ assert.equal(result.csvBatch.importConfirmed, false);
 assert.equal(result.lastRunSummary.readbackConfirmed, 6);
 assert.equal(result.lastRunSummary.rateLimits, 1);
 assert.equal(result.writerLock.active, true);
+assert.equal(result.monitoring.deliveryComplete, false);
+assert.ok(result.monitoring.reasonCodes.includes("CSV_QUARANTINED"));
 const serialized = JSON.stringify(result);
 assert.ok(!serialized.includes("SECRET RECEIPT"));
 assert.equal(result.writerLock.batchId, "synthetic-batch-owner");
