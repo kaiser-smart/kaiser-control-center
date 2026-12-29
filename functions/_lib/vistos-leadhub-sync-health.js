@@ -39,7 +39,9 @@ export function classifyVistosLeadHubSyncHealth(status, now = Date.now()) {
     const started = timestamp(lock.startedAt);
     const eligibleAt = next ?? (expires === null ? (started === null ? null : started + LEGACY_QUIET_MS) : expires + WRITER_QUIET_MS);
     if (eligibleAt === null || (lock.phase && lock.nextAttemptAt && next === null)) add(blocked, "WRITER_TIMING_UNVERIFIED");
-    else if (now >= eligibleAt + ALARM_GRACE_MS) add(blocked, "WRITER_RECOVERY_OVERDUE");
+    // The writer also knows private legacy claim/terminal timestamps. Its
+    // explicit not-yet-due result takes precedence over the public fallback.
+    else if (lock.recoveryDue !== false && now >= eligibleAt + ALARM_GRACE_MS) add(blocked, "WRITER_RECOVERY_OVERDUE");
   }
   const entries = [
     ["pending", status.pending],

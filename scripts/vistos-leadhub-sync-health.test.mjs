@@ -89,6 +89,12 @@ test("legacy lock uses ten minute quiet period and alarm grace", () => {
   assert.equal(health(status, now).state, "WORKING");
   assert.ok(health(status, now + 60_000).reasonCodes.includes("WRITER_RECOVERY_OVERDUE"));
 });
+test("a refreshed legacy recovery claim is not mistaken for an overdue old writer", () => {
+  const status = fixture({ writerLock: { active: true, phase: "RECONCILING",
+    startedAt: iso(-3_600_000), recoveryDue: false } });
+  assert.equal(health(status, now).state, "WORKING");
+  assert.equal(health(status, now).alertRecommended, false);
+});
 test("unknown writer timing is not healthy", () => {
   assert.ok(health(fixture({ writerLock: { active: true } }), now).reasonCodes.includes("WRITER_TIMING_UNVERIFIED"));
 });
