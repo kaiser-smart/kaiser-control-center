@@ -1,0 +1,96 @@
+name: Vistos synthetic resource measurement
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/vistos-resource-benchmark.mjs'
+      - 'scripts/lib/vistos-resource-fixtures.mjs'
+      - '.github/workflows/vistos-resource-benchmark.yml'
+
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vistos-resource-benchmark-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Immutable original archive component
+        uses: actions/checkout@v4
+        with:
+          ref: 2d63542f4f24177064554d7ae819cd5ad36a39a6
+          path: ci-vistos-bound-fixtures/original
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /functions/_lib/vistos-original-file-store.js
+            /functions/_lib/vistos-values.js
+      - name: Immutable whole-file validator
+        uses: actions/checkout@v4
+        with:
+          ref: 827412369281befbfa4c2d38435cd07479a72a84
+          path: ci-vistos-bound-fixtures/validator
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /functions/_lib/vistos-file-validator.js
+            /functions/_lib/vistos-export-preflight.js
+            /functions/_lib/vistos-values.js
+      - name: Immutable CSV reader
+        uses: actions/checkout@v4
+        with:
+          ref: b6b0de6e7f92bba0b86bd429b9d8978943e68a7f
+          path: ci-vistos-bound-fixtures/csv
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /functions/_lib/vistos-csv-reader.js
+      - name: Immutable XLSX reader
+        uses: actions/checkout@v4
+        with:
+          ref: 0dc5efde89cf9d99f61da2e12e045399092faa36
+          path: ci-vistos-bound-fixtures/xlsx
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /functions/_lib/vistos-xlsx-reader.js
+            /functions/_lib/vistos-xlsx-xml.js
+            /functions/_lib/vistos-xlsx-zip.js
+      - name: Immutable bound validation reference
+        uses: actions/checkout@v4
+        with:
+          ref: 42958aa5a0b5a11a1f95ef6542a7b1ebec2d3f60
+          path: ci-vistos-bound-fixtures/binding
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/lib/vistos-bound-validation.mjs
+            /functions/_lib/vistos-values.js
+      - name: Measure synthetic resources in fresh isolated processes
+        env:
+          VISTOS_BOUND_FIXTURES: ${{ github.workspace }}/ci-vistos-bound-fixtures
+          VISTOS_SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/vistos-resource-benchmark.mjs
+      - name: Preserve complete synthetic measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vistos-resource-measurements
+          path: artifacts/vistos-resources/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Syntax, unchanged API catalog and build
+        run: |
+          npm run lint
+          node scripts/generate-smart-connector-catalog.mjs --check
+          npm run build
+          git diff --check
